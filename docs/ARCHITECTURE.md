@@ -53,7 +53,7 @@ flowchart TB
 | **Local Browser Cache** | 1500 ms dwell thumbnails, opener chains, pending search queries, undo stack, LRU index | `chrome.storage.local` + `chrome.storage.session` | Only thumbnails/URLs/purpose notes of explicitly **Parked** groups |
 | **Local Secret Slot** | User-supplied optional Gemini Flash API key, local device UUID | `chrome.storage.local` (device-scoped key) | **Never synced to Google Drive** |
 | **On-Device AI (Gemini Nano)** | On-demand grouping proposals on eligible desktop hardware | Browser local model runtime | **Never** (0 cloud tokens) |
-| **Gemini Flash API (Optional)** | Single-batch fallback grouping when Nano is unavailable | Stateless HTTPS request (`generativelanguage.googleapis.com`) | Only tab titles, domains, parent queries, category labels for the **single group being split** |
+| **Gemini Flash API (Optional)** | Single-batch fallback grouping (Wave 1 `WF-05` & Wave 4 `WF-02`) | Stateless HTTPS request (`generativelanguage.googleapis.com`) | Only category `description`/`excludeHints`, optional W5 `recentCorrections`, and redacted tab metadata (`i`, `domain`, `title`, `searchQuery`, `opener`, `isBaseline`) |
 | **Google Drive (`drive.file`)** | Taxonomy config, lightweight parked index, immutable per-group parked snapshots, optional thumbnail blobs | User's own Google Drive (`TMTO/` folder) | Owned exclusively by the user's Google account |
 
 ---
@@ -71,7 +71,7 @@ TMTO requests **strictly `https://www.googleapis.com/auth/drive.file`**, which G
 ### Cross-Machine Discovery Subtlety (Verified Design Requirement)
 Under `drive.file`, access is scoped per **Google Cloud OAuth client / app project**, **not** per physical laptop. For Travel Laptop Chrome to discover files created by Workstation Chrome:
 - Both installations MUST authenticate against the **same Google Cloud OAuth Client ID** and share a **consistent extension ID** (via Chrome Web Store distribution, or a pinned `manifest.key` for unpacked developer installs).
-- If an unpacked copy uses a randomly generated extension ID without `manifest.key`, Chrome's `identity.getAuthToken()` fails or diverges unless using `chrome.identity.launchWebAuthFlow()` with PKCE. *(Flagged as a Wave 1 validation item below.)*
+- If an unpacked copy uses a randomly generated extension ID without `manifest.key`, Chrome's `identity.getAuthToken()` fails or diverges unless using `chrome.identity.launchWebAuthFlow()` with PKCE. *(Flagged as a Wave 2 validation item below.)*
 
 ---
 
@@ -124,7 +124,41 @@ Chrome Manifest V3 terminates idle service workers after roughly 30 seconds. TMT
 
 ---
 
-## 7. Verified Facts vs. Wave 1 Validation Hypotheses
+## 7. Five-Wave Progressive Activation Boundaries
+
+Rather than shipping every permission and surface at once, TMTO activates capabilities in five testable waves over one forward-compatible data model:
+
+```mermaid
+flowchart LR
+    W1["W1: Popup + BYOK Gemini + Rules (WF-05)"] --> W2["W2: drive.file + Bookmarks (WF-04)"]
+    W2 --> W3["W3: Side Panel + Park + Shortcuts (WF-03)"]
+    W3 --> W4["W4: Dwell Previews + Nano/Flash Splits (WF-01, WF-02)"]
+    W4 --> W5["W5: Provenance Drag Listener + Ledger (WF-06)"]
+```
+
+| Wave | Active Runtime Capabilities | Still Dormant / Excluded |
+| --- | --- | --- |
+| **Wave 1** | Toolbar popup, local Gemini BYOK + model picker, preloaded category descriptions/exclude hints, protected-tab guards, 5-step session Undo ring | No Side Panel, no Drive OAuth, no Bookmarks mutations, no `<all_urls>`, no dwell capture, no Nano, no drag listener |
+| **Wave 2** | `drive.file` OAuth (pinned `manifest.key`), synced taxonomy/rules envelope, 1:1 Bookmark pairing & baseline reload | No Side Panel, no Park snapshots, no dwell capture, no drag listener |
+| **Wave 3** | On-demand 380px Side Panel, context menu, 4 top-level shortcuts, immutable per-group Park/Reopen files | No automatic dwell thumbnails, no Nano, no drag listener |
+| **Wave 4** | Opt-in `<all_urls>` 1500 ms dwell thumbnailer, opener-graph staging, **Split by intent** (Nano first, batched Flash fallback) | Self-correction drag listener dormant unless toggled on |
+| **Wave 5** | Manual-drag provenance diffing, append-only correction ledger, prompt few-shot injection, 3-repeat rule graduation | Still zero background AI polling |
+
+---
+
+## 8. Day-One Dormant Schema Hooks (Zero Migration Cost)
+
+To avoid breaking storage migrations between Workstation Chrome and Travel Laptop Chrome as Waves 2–5 roll out, Wave 1 initializes lightweight dormant envelopes at **zero runtime token cost**:
+
+- **Versioned Unknown-Field Preservation:** Every synced and local JSON envelope carries `schemaVersion: 1`. Clients preserve unrecognized top-level and item-level keys on read-modify-write so an older Travel Laptop client never strips fields written by an upgraded Workstation client.
+- **Assignment Provenance Map (Session-Scoped):** A lightweight per-tab session record tracks `assignedBy` (`rule`, `ai`, or `user`), `assignedGroupKey`, and an in-flight extension-mutation guard. Wave 1 populates it during **Group Tabs**; Wave 5 reads it to distinguish genuine human drag-and-drop corrections from extension moves or Undo operations.
+- **Negative Category Hints & Protected-Tab Policy:** `excludeHints`, `ignorePinned`, `ignoreAudible`, `protectedDomains`, and optional `windowProfile` tags ship active in Wave 1 models and remain uniform when Drive sync arrives in Wave 2.
+- **Dormant Correction Ledger & Timestamps:** `correctionLedger` (empty capped array in Wave 1) and per-group `lastActiveAt` timestamps sit harmlessly in the envelope until Wave 3 (parking freshness) and Wave 5 (drag learning) consume them.
+- **Unified Five-Step Session Undo Ring:** One session-scoped ring buffer serves both Wave 1 category grouping Undo and Wave 4 intent-split Undo.
+
+---
+
+## 9. Verified Facts vs. Wave 1–5 Validation Hypotheses
 
 | Item | Status | Notes |
 | --- | --- | --- |
@@ -132,8 +166,9 @@ Chrome Manifest V3 terminates idle service workers after roughly 30 seconds. TMT
 | `chrome.tabGroups` has exactly 9 fixed colors; `commands` caps `suggested_key` at 4 | **Verified** | Confirmed in Chrome MV3 extension API references |
 | `chrome.storage.local` default quota is 10 MB; `captureVisibleTab` caps at 2 calls/sec globally | **Verified** | Confirmed in Chrome MV3 docs |
 | `LanguageModel.availability()` returns `'available'`, `'downloadable'`, `'downloading'`, or `'unavailable'` | **Verified (volatile)** | Single-browser Chrome API; user gesture required for `'downloadable'` / `'downloading'` |
-| `drive.file` cross-machine file visibility with identical unpacked `manifest.key` & OAuth client ID | **Hypothesis (Wave 1 spike)** | Test live between Workstation Chrome and Travel Laptop Chrome with same GCP project before finalizing auth helper |
-| Drive API v3 optimistic concurrency using `version` / `headRevisionId` refetch-and-merge | **Hypothesis (Wave 1 spike)** | Verify concurrent update race behavior across two machines; Drive v3 does not enforce HTTP `If-Match` |
-| `captureVisibleTab` latency & Wayland/Linux Chrome screenshot reliability on background/PDF tabs | **Hypothesis (Wave 1 spike)** | Measure on Linux desktop Chrome during Wave 1 `WF-01` implementation |
-| On-device Gemini Nano availability & latency on the user's travel laptop hardware | **Hypothesis (Wave 1 spike)** | Laptop may report `'unavailable'` or `'downloadable'`; Rung 2 / Rung 3 must be rock-solid |
+| `drive.file` cross-machine file visibility with identical unpacked `manifest.key` & OAuth client ID | **Hypothesis (Wave 2 spike)** | Test live between Workstation Chrome and Travel Laptop Chrome with same GCP project before finalizing auth helper |
+| Drive API v3 optimistic concurrency using `version` / `headRevisionId` refetch-and-merge | **Hypothesis (Wave 2 spike)** | Verify concurrent update race behavior across two machines; Drive v3 does not enforce HTTP `If-Match` |
+| `captureVisibleTab` latency & Wayland/Linux Chrome screenshot reliability on background/PDF tabs | **Hypothesis (Wave 4 spike)** | Measure on Linux desktop Chrome during Wave 4 `WF-01` implementation |
+| On-device Gemini Nano availability & latency on the user's travel laptop hardware | **Hypothesis (Wave 4 spike)** | Laptop may report `'unavailable'` or `'downloadable'`; Rung 2 / Rung 3 must be rock-solid |
+| Distinguishing manual Chrome tab-group drags from extension/Undo moves via `tabs.onUpdated` + session provenance mutex | **Hypothesis (Wave 5 spike)** | Verify Chrome emits consistent `groupId` update events without false positives on session restore |
 | Strip-query URL redaction before Rung 2 Gemini Flash calls & Drive parking | **Design Requirement** | Strip OAuth/session query parameters on Drive park; send `domain` + title + `searchQuery` only to Gemini Flash |

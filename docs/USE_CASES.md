@@ -30,10 +30,21 @@ This document defines **who** uses Too Many Tabs Open (TMTO), **what** problems 
 3. **Preserve Thought Context Without Consuming Memory:** Temporarily close an entire line of inquiry while keeping its short purpose note, links, and visual page snapshots ready to resume days later—even on a different laptop.
 4. **Separate Permanent Foundations from Temporary Drift:** Keep clean, curated starting tabs for recurring areas of life and work, promote genuinely valuable discoveries into that permanent set, and sweep away accumulated rabbit holes in one click.
 5. **Own Everything with Zero Subscription Lock-In:** Avoid mandatory vendor accounts, recurring monthly fees, proprietary cloud silos, or unpredictable background AI usage charges.
+6. **Leave Critical Tabs Undisturbed:** Pinned tabs, tabs playing audio or running live calls, and user-protected local admin dashboards stay untouched whenever grouping or splitting runs.
 
 ---
 
-## 3. Standing Categories vs. Ephemeral Pursuits
+## 3. Preloaded Category Descriptions & Self-Correction Feedback
+
+Bare category names like `Work` or `Reference` force guesswork on ambiguous tabs. TMTO pairs every category with human-readable guidance and learns organically from manual fixes—without asking users to write regular expressions.
+
+- **Pass-One Category Descriptions:** Each preloaded category carries a short one-sentence description explaining what belongs inside it (plus optional exclude hints stating what does *not* belong, such as keeping cloud billing portals inside `Finance` instead of `Home Lab`). Users edit these in everyday English on first launch so grouping works accurately from the very first click.
+- **Learning by Dragging (Self-Correction):** When the user drags a misplaced tab from one native Chrome Tab Group into another, TMTO treats that manual fix as feedback. Future grouping requests see recent human corrections as personal boundary examples, reducing repeat mistakes.
+- **Graduating Repeated Fixes into Permanent Rules:** Once the user corrects the same site-to-category move three times, TMTO offers to turn that pattern into a permanent instant local rule—eliminating future ambiguity and cloud token usage for that site altogether.
+
+---
+
+## 4. Standing Categories vs. Ephemeral Pursuits
 
 TMTO distinguishes two fundamentally different kinds of tab groups so permanent structure and temporary curiosity stop fighting each other.
 
@@ -43,7 +54,7 @@ TMTO distinguishes two fundamentally different kinds of tab groups so permanent 
 | **Naming Pattern** | Short canonical label (e.g., `Shopping`, `Home Lab`, `Research`) | Parent category plus intent (e.g., `Shopping - 12V Solar Panel`, `Shopping - 27in OLED Monitor`) |
 | **Visual Identity** | Anchor color chosen once | Inherits the parent category's color for instant peripheral scanning |
 | **Relationship to Bookmarks** | Paired one-to-one with a curated Bookmark folder | Temporary; promoted selectively or parked out of memory when paused |
-| **End-of-Life Action** | **Reload baseline** restores clean canonical tabs | **Park** for cross-machine resume, or close once finished |
+| **End-of-Life Action** | **Reload baseline** restores canonical tabs | **Park** for cross-machine resume, or close once finished |
 
 ### Concrete Examples
 
@@ -63,21 +74,21 @@ TMTO distinguishes two fundamentally different kinds of tab groups so permanent 
 
 ---
 
-## 4. Why Existing Approaches Fall Short
+## 5. Why Existing Approaches Fall Short
 
 | Alternative Approach | What It Gets Right | Where It Breaks Down for TMTO Users |
 | --- | --- | --- |
 | **Subscription Workspace Apps** | Polished cross-device spaces and rich card views | Lock-in behind monthly fees and vendor clouds; hijacks the entire browsing model with always-open sidebars and duplicate identities |
-| **Pure Domain-Rule Groupers** | Instant, offline, predictable, zero cost | Blind to human *intent*: a single retail, forum, or video website hosts unrelated pursuits simultaneously, lumping OLED monitors together with solar panels |
+| **Pure Domain-Rule Groupers** | Instant, offline, predictable, zero cost | Blind to human *intent* and requires hand-maintaining fragile URL rules: one retail, forum, or video site hosts unrelated pursuits simultaneously |
 | **Dumb Session Snapshots** | Quick way to close tabs and dump URLs to a list | Produces flat walls of stale page titles with no parent search context, no visual previews, no distinction between standing baselines and drift, and no safe split/undo loop |
-| **Always-On Background AI Organizers** | Automated labeling without manual drag-and-drop | Burns free-tier usage limits on every tab open, interrupts focus by reshuffling tabs unexpectedly, risks leaking browsing history to third-party servers, and degrades battery life on travel laptops |
+| **Always-On Background AI Organizers** | Automated labeling without manual drag-and-drop | Burns free-tier usage limits on every tab open, interrupts focus by reshuffling tabs unexpectedly, risks moving active calls or pinned tabs, and drains laptop battery |
 | **Scolding Tab-Limit Extensions** | Forces low open-tab counts | Treats legitimate multi-thread research as bad behavior through guilt copy, red warning counters, and aggressive auto-closing |
 
 ---
 
-## 5. Non-Goals (Explicitly Out of Scope)
+## 6. Non-Goals (Explicitly Out of Scope)
 
 - **Not a replacement browser or custom window manager:** Native horizontal/vertical Chrome tab strips stay authoritative.
 - **Not a full-text web clipper or read-it-later archive:** Only compact context (link, title, search origin, purpose note, small preview image) is kept to jog memory—not entire saved web pages or PDFs.
 - **Not a team collaboration suite or SaaS workspace:** Designed strictly for one individual across their own machines.
-- **Not an autonomous tab-closing nanny:** TMTO never closes, moves, or sends tabs to a cloud AI service without explicit user action.
+- **Not an autonomous tab-closing nanny:** TMTO never closes, moves, touches pinned/active-call tabs, or sends tabs to a cloud AI service without explicit user action.
