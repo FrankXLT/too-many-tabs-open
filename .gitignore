@@ -1,0 +1,51 @@
+# Dependencies & package caches
+node_modules/
+.pnpm-store/
+.npm/
+
+# WXT & extension build artifacts
+.wxt/
+.output/
+dist/
+build/
+web-ext-artifacts/
+*.zip
+*.crx
+*.xpi
+*.pem
+
+# TypeScript / test / lint caches
+*.tsbuildinfo
+coverage/
+.vitest/
+.eslintcache
+.cache/
+
+# Environment & secrets (never commit credentials or OAuth keys)
+.env
+.env.*
+!.env.example
+secrets.env
+*.secrets.json
+client_secret*.json
+key.pem
+
+# Local IDE, OS & scratch isolation
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+scratch/
+tmp/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Local verification artifacts (keep session screenshots in brain artifact dir)
+visual-artifacts/
+playwright-report/
+test-results/
