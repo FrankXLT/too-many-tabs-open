@@ -247,7 +247,8 @@ describe('groupExecutor', () => {
 
     expect(fetch429).toHaveBeenCalledTimes(1);
     expect(quotaResult.engine).toBe('local');
-    expect(quotaResult.fallbackReason).toBe('Gemini rate limit reached — used local domain rules.');
+    expect(quotaResult.fallbackReason).toContain('HTTP 429');
+    expect(quotaResult.fallbackReason).toContain('Rate limited');
     expect(quotaResult.fallbackReason).not.toContain(apiKey);
     expect(quotaResult.groupedCount).toBe(1);
   });

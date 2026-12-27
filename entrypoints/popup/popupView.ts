@@ -1,5 +1,13 @@
 import { DEFAULT_GEMINI_MODEL, GROUP_TITLE_MAX_LEN, TAB_GROUP_COLORS, TAB_GROUP_COLOR_HEX } from '../../src/config/constants';
-import type { CachedModelEntry, CategoryEntry, ScopeMode, TabGroupColor } from '../../src/models/types';
+import type {
+  ActiveRunKind,
+  ActiveRunState,
+  ActivityEntry,
+  CachedModelEntry,
+  CategoryEntry,
+  ScopeMode,
+  TabGroupColor,
+} from '../../src/models/types';
 
 export const SCOPE_LABELS: Record<ScopeMode, string> = {
   organize_ungrouped: 'Organize Ungrouped',
@@ -308,4 +316,51 @@ export function setStatusMessage(
   el.textContent = message;
   el.hidden = message.trim().length === 0;
   el.setAttribute('data-tone', tone);
+}
+
+const ACTIVE_RUN_LABELS: Record<ActiveRunKind, string> = {
+  organize: 'Organizing...',
+  undo: 'Undoing...',
+  verify_models: 'Verifying models...',
+};
+
+/** Formats an ISO timestamp into local 24-hour `HH:MM:SS` or empty string if invalid. */
+export function formatActivityTime(iso: string): string {
+  if (!iso || iso.trim().length === 0) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value: number): string => String(value).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** Renders the chronological activity log feed or calm empty state into the container. */
+export function renderActivityLog(container: HTMLElement, entries: ActivityEntry[]): void {
+  container.replaceChildren();
+
+  if (entries.length === 0) {
+    container.appendChild(
+      createEl('div', 'activity-empty', 'No activity yet. Run Organize, Undo, or Verify Models to see live progress.'),
+    );
+    return;
+  }
+
+  for (const entry of entries) {
+    const timeEl = createEl('time', 'activity-time', formatActivityTime(entry.at), { datetime: entry.at });
+    const msgEl = createEl('span', 'activity-msg', entry.message);
+    container.appendChild(createEl('div', 'activity-entry', undefined, { 'data-tone': entry.tone }, timeEl, msgEl));
+  }
+}
+
+/** Updates the live activity tab dot visibility and status label for the active worker run. */
+export function updateActivityIndicator(
+  dotEl: HTMLElement,
+  stateEl: HTMLElement,
+  activeRun: ActiveRunState,
+): void {
+  dotEl.hidden = !activeRun.running;
+  if (!activeRun.running) {
+    stateEl.textContent = 'Idle';
+    return;
+  }
+  stateEl.textContent = activeRun.kind ? ACTIVE_RUN_LABELS[activeRun.kind] : 'Running...';
 }

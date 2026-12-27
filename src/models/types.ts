@@ -293,3 +293,37 @@ export interface EligibleTabInfo {
   registrableDomain: string;
   signal: TabSignalContext;
 }
+
+/** Severity tone for live extension activity log entries. */
+export type ActivityTone = 'info' | 'success' | 'warning' | 'error';
+
+/** Single timestamped activity entry stored in `chrome.storage.session` (`tmto:activityLog`). */
+export type ActivityEntry = {
+  id: string;
+  at: string;
+  tone: ActivityTone;
+  message: string;
+};
+
+/** Kind of background operation currently running in the service worker. */
+export type ActiveRunKind = 'organize' | 'undo' | 'verify_models';
+
+/** Live background execution state stored in `chrome.storage.session` (`tmto:activeRun`). */
+export type ActiveRunState = {
+  running: boolean;
+  kind: ActiveRunKind | null;
+  startedAt: string | null;
+};
+
+/** Discriminated request messages sent from UI surfaces to the background service worker. */
+export type BackgroundRequest =
+  | { type: 'tmto:organize'; scopeMode: ScopeMode; freedomMode: FreedomMode }
+  | { type: 'tmto:undo' }
+  | { type: 'tmto:verifyModels' }
+  | { type: 'tmto:getStatus' };
+
+/** Standard response envelope returned by the background service worker. */
+export type BackgroundResponse<T = unknown> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; kind?: string };
+

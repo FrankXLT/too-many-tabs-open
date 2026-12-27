@@ -1,4 +1,5 @@
 import {
+  DEFAULT_GEMINI_MODEL,
   DEFAULT_PREFERENCES,
   MUTATION_LOCK_TTL_MS,
   STORAGE_KEYS,
@@ -20,6 +21,7 @@ import type {
   TaxonomyEnvelope,
   UndoSnapshot,
 } from '../models/types';
+import { filterCachedModels } from '../ai/geminiAdapter';
 import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
 
 const FORBIDDEN_EXPORT_KEYS = new Set<string>([
@@ -100,8 +102,17 @@ function createSerialQueue() {
   };
 }
 
-const runSecretsOp = createSerialQueue();
+const enqueueSecretsOp = createSerialQueue();
 const runMutationLockOp = createSerialQueue();
+
+function runSecretsOp<T>(fn: () => Promise<T>): Promise<T> {
+  return enqueueSecretsOp(async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+      return navigator.locks.request('tmto:secrets', fn);
+    }
+    return fn();
+  });
+}
 
 /** Reads `tmto:taxonomy` and parses it while preserving unknown fields verbatim. */
 export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
@@ -141,52 +152,63 @@ export async function getSecrets(): Promise<SecretsStore> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.local.secrets);
   const raw = stored[STORAGE_KEYS.local.secrets];
   const secrets: SecretsStore = {};
-  if (!isPlainObject(raw)) {
-    return secrets;
-  }
-  if (typeof raw.geminiApiKey === 'string' && raw.geminiApiKey.length > 0) {
-    secrets.geminiApiKey = raw.geminiApiKey;
-  }
-  if (typeof raw.geminiModel === 'string' && raw.geminiModel.length > 0) {
-    secrets.geminiModel = raw.geminiModel;
-  }
+  if (!isPlainObject(raw)) return secrets;
+  if (typeof raw.geminiApiKey === 'string' && raw.geminiApiKey.length > 0) secrets.geminiApiKey = raw.geminiApiKey;
+  if (typeof raw.geminiModel === 'string' && raw.geminiModel.length > 0) secrets.geminiModel = raw.geminiModel;
   return secrets;
+}
+
+async function applySecretsPatchUnlocked(patch: Partial<SecretsStore>): Promise<SecretsStore> {
+  const current = await getSecrets();
+  const next: SecretsStore = { ...current };
+  if (patch.geminiApiKey !== undefined) {
+    if (patch.geminiApiKey.length > 0) next.geminiApiKey = patch.geminiApiKey;
+    else delete next.geminiApiKey;
+  }
+  if (patch.geminiModel !== undefined) {
+    if (patch.geminiModel.length > 0) next.geminiModel = patch.geminiModel;
+    else delete next.geminiModel;
+  }
+  await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: next });
+  return next;
+}
+
+/** Runs an async critical section under the serialized `tmto:secrets` lock. */
+export function runWithSecretsLock<T>(fn: () => Promise<T>): Promise<T> {
+  return runSecretsOp(fn);
 }
 
 /** Applies a partial patch to machine-local secrets (`tmto:secrets`). */
 export async function saveSecrets(patch: Partial<SecretsStore>): Promise<SecretsStore> {
-  return runSecretsOp(async () => {
-    const current = await getSecrets();
-    const next: SecretsStore = { ...current };
-    if (patch.geminiApiKey !== undefined) {
-      if (patch.geminiApiKey.length > 0) {
-        next.geminiApiKey = patch.geminiApiKey;
-      } else {
-        delete next.geminiApiKey;
-      }
-    }
-    if (patch.geminiModel !== undefined) {
-      if (patch.geminiModel.length > 0) {
-        next.geminiModel = patch.geminiModel;
-      } else {
-        delete next.geminiModel;
-      }
-    }
-    await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: next });
-    return next;
-  });
+  return runSecretsOp(() => applySecretsPatchUnlocked(patch));
 }
 
 /** Removes `geminiApiKey` from `tmto:secrets` while leaving other fields clean. */
 export async function clearGeminiApiKey(): Promise<SecretsStore> {
+  return runSecretsOp(() => applySecretsPatchUnlocked({ geminiApiKey: '' }));
+}
+
+/** Atomically persists verified models and selected model only if `geminiApiKey` is unchanged. */
+export async function commitVerifiedModelsIfKeyMatches(
+  expectedKey: string,
+  cache: ModelCache,
+  preferredModel?: string,
+): Promise<{ saved: boolean; geminiModel?: string }> {
+  const expected = expectedKey.trim();
+  if (!expected) return { saved: false };
   return runSecretsOp(async () => {
     const current = await getSecrets();
-    const next: SecretsStore = {};
-    if (current.geminiModel !== undefined) {
-      next.geminiModel = current.geminiModel;
-    }
-    await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: next });
-    return next;
+    if ((current.geminiApiKey?.trim() ?? '') !== expected) return { saved: false };
+    const models = filterCachedModels(cache.models);
+    const candidate = preferredModel?.trim() || current.geminiModel?.trim();
+    const geminiModel = candidate && models.some((m) => m.id === candidate)
+      ? candidate
+      : (models[0]?.id ?? DEFAULT_GEMINI_MODEL);
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.local.modelCache]: { verifiedAt: cache.verifiedAt, models },
+      [STORAGE_KEYS.local.secrets]: { ...current, geminiModel },
+    });
+    return { saved: true, geminiModel };
   });
 }
 
@@ -194,9 +216,7 @@ export async function clearGeminiApiKey(): Promise<SecretsStore> {
 export async function getModelCache(): Promise<ModelCache | null> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.local.modelCache);
   const raw = stored[STORAGE_KEYS.local.modelCache];
-  if (!isPlainObject(raw) || typeof raw.verifiedAt !== 'string' || !Array.isArray(raw.models)) {
-    return null;
-  }
+  if (!isPlainObject(raw) || typeof raw.verifiedAt !== 'string' || !Array.isArray(raw.models)) return null;
   const models = raw.models.filter(
     (entry): entry is ModelCache['models'][number] =>
       isPlainObject(entry) &&
@@ -204,15 +224,14 @@ export async function getModelCache(): Promise<ModelCache | null> {
       typeof entry.displayName === 'string' &&
       typeof entry.isFastTier === 'boolean',
   );
-  return {
-    verifiedAt: raw.verifiedAt,
-    models,
-  };
+  return { verifiedAt: raw.verifiedAt, models: filterCachedModels(models) };
 }
 
-/** Saves verified Gemini models to local cache (`tmto:modelCache`). */
+/** Saves verified Gemini models to local cache (`tmto:modelCache`), filtering stale/alias entries. */
 export async function saveModelCache(cache: ModelCache): Promise<void> {
-  await chrome.storage.local.set({ [STORAGE_KEYS.local.modelCache]: cache });
+  await chrome.storage.local.set({
+    [STORAGE_KEYS.local.modelCache]: { verifiedAt: cache.verifiedAt, models: filterCachedModels(cache.models) },
+  });
 }
 
 /** Clears the locally cached Gemini models (`tmto:modelCache`). */

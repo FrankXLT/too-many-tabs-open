@@ -1,4 +1,5 @@
 import { STORAGE_KEYS } from '../src/config/constants';
+import { registerBackgroundMessageListener } from '../src/grouping/backgroundRunner';
 import { ensureDeviceInfo, getTaxonomy } from '../src/storage/localStore';
 
 async function bootstrapDefaults(): Promise<void> {
@@ -15,6 +16,7 @@ async function bootstrapDefaults(): Promise<void> {
 }
 
 export default defineBackground(() => {
+  registerBackgroundMessageListener();
   chrome.runtime.onInstalled.addListener(() => {
     void bootstrapDefaults();
   });

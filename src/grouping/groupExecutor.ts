@@ -1,6 +1,6 @@
 import { DEFAULT_GEMINI_MODEL } from '../config/constants';
 import type {
-  CategoryEntry, EligibleTabInfo, FreedomMode, GroupPlanInput, GroupingPlan,
+  ActivityTone, CategoryEntry, EligibleTabInfo, FreedomMode, GroupPlanInput, GroupingPlan,
   ManualGroupTarget, OrganizeRunResult, ProtectedConfig, ProvenanceEntry,
   ScopeMode, TabGroupColor, UndoTabRecord,
 } from '../models/types';
@@ -10,20 +10,16 @@ import {
   getTaxonomy, peekUndoStack, popUndoSnapshot, pushUndoSnapshot, releaseMutationLock,
   replaceProvenance, setProvenanceEntries,
 } from '../storage/localStore';
+import { appendActivity } from '../storage/activityLog';
 import { buildFourSignalTabs, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
-import { GeminiError, type GeminiErrorKind, requestGroupingPlan } from '../ai/geminiAdapter';
+import { GeminiError, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
 import { applyCurrentGroupGravity, buildLocalGroupPlan } from './domainMatcher';
 
 const NON_GREY_COLORS: readonly TabGroupColor[] = ['blue', 'orange', 'green', 'purple', 'cyan', 'red', 'yellow', 'pink'];
-const FALLBACK_MESSAGES: Record<GeminiErrorKind, string> = {
-  unauthorized: 'Gemini rejected the saved API key — used local domain rules.',
-  forbidden: 'Gemini rejected the saved API key — used local domain rules.',
-  quota: 'Gemini rate limit reached — used local domain rules.',
-  timeout: 'Gemini timed out — used local domain rules.',
-  network: 'Could not reach Gemini — used local domain rules.',
-  http: 'Gemini returned an unusable plan — used local domain rules.',
-  invalid_response: 'Gemini returned an unusable plan — used local domain rules.',
-};
+
+async function logStep(msg: string, tone: ActivityTone = 'info'): Promise<void> {
+  try { await appendActivity(msg, tone); } catch { /* ignore log errors */ }
+}
 
 interface OrganizeContext {
   eligibleTabs: EligibleTabInfo[];
@@ -315,16 +311,19 @@ export async function runOrganize(options?: {
   const [taxonomy, secrets, modelCache, preferences] = await Promise.all([getTaxonomy(), getSecrets(), getModelCache(), getPreferences()]);
   const scopeMode = options?.scopeMode ?? preferences.scopeMode;
   const freedomMode = options?.freedomMode ?? preferences.freedomMode;
+  await logStep(`Scanning tabs (${scopeMode}, ${freedomMode})...`);
   const enabledCategories = taxonomy.categories.filter((c) => c.enabled);
   const ctx = await collectOrganizeState(scopeMode, taxonomy.protectedTabs, enabledCategories, options?.activeWindowId);
 
   if (ctx.eligibleTabs.length === 0) {
+    const emptyReason = scopeMode === 'organize_ungrouped' ? 'No ungrouped tabs to organize.' : 'No eligible tabs to clean.';
+    await logStep(emptyReason);
     return {
       engine: 'local', scopeMode, freedomMode, groupedCount: 0, skippedProtectedCount: ctx.skippedProtectedCount,
-      unchangedCount: 0, newGroupsCreated: 0,
-      emptyReason: scopeMode === 'organize_ungrouped' ? 'No ungrouped tabs to organize.' : 'No eligible tabs to clean.',
+      unchangedCount: 0, newGroupsCreated: 0, emptyReason,
     };
   }
+  await logStep(`Found ${ctx.eligibleTabs.length} eligible tabs (${ctx.skippedProtectedCount} protected untouched).`);
 
   const input: GroupPlanInput = {
     mode: 'group', scopeMode, freedomMode, parentCategoryKey: null,
@@ -334,29 +333,44 @@ export async function runOrganize(options?: {
   };
 
   const apiKey = secrets.geminiApiKey?.trim() ?? '';
-  const modelId = secrets.geminiModel?.trim() || modelCache?.models[0]?.id || DEFAULT_GEMINI_MODEL;
+  const savedModel = secrets.geminiModel?.trim() ?? '';
+  const cachedModels = modelCache?.models ?? [];
+  const usableSaved = Boolean(savedModel && isUsableGeminiTextModel(savedModel)
+    && (cachedModels.length === 0 || cachedModels.some((m) => m.id === savedModel)));
+  const modelId = usableSaved ? savedModel : (cachedModels[0]?.id ?? DEFAULT_GEMINI_MODEL);
   let engine: 'ai' | 'local' = 'local';
   let fallbackReason: string | undefined;
   let modelUsed: string | undefined;
   let plan: GroupingPlan;
 
   if (apiKey) {
+    const startedAt = Date.now();
+    await logStep(`Calling ${modelId} (${freedomMode})...`);
     try {
-      plan = await requestGroupingPlan(apiKey, modelId, input, options?.fetchImpl);
+      plan = await requestGroupingPlan(apiKey, modelId, input, options?.fetchImpl, {
+        onSchemaRetry: (reason) => {
+          void logStep(`HTTP 400 on schema — retrying plain JSON (${redactSecret(reason, apiKey)}).`, 'warning');
+        },
+      });
       engine = 'ai';
       modelUsed = modelId;
+      await logStep(`${modelId} returned ${plan.groups.length} groups in ${Date.now() - startedAt} ms.`, 'success');
     } catch (error) {
-      fallbackReason = error instanceof GeminiError ? FALLBACK_MESSAGES[error.kind] : 'Gemini grouping unavailable — used local domain rules.';
+      const rawReason = error instanceof GeminiError ? error.message : 'Gemini grouping unavailable.';
+      fallbackReason = redactSecret(rawReason, apiKey);
+      await logStep(`${fallbackReason} Falling back to local rules.`, 'warning');
       plan = buildLocalGroupPlan(input, ctx.eligibleTabs, enabledCategories);
     }
   } else {
     fallbackReason = 'No Gemini API key saved — used local domain rules.';
+    await logStep('No Gemini API key saved — using local domain rules.', 'warning');
     plan = buildLocalGroupPlan(input, ctx.eligibleTabs, enabledCategories);
   }
 
   const finalPlan = applyCurrentGroupGravity(ctx.eligibleTabs, plan, scopeMode, enabledCategories);
   const lockToken = await acquireMutationLock();
   if (!lockToken) {
+    await logStep('Another tab operation is already in progress.', 'warning');
     return {
       engine, scopeMode, freedomMode, groupedCount: 0, skippedProtectedCount: ctx.skippedProtectedCount,
       unchangedCount: ctx.eligibleTabs.length, newGroupsCreated: 0,
@@ -373,6 +387,10 @@ export async function runOrganize(options?: {
       await pushUndoSnapshot({ kind: 'wave1-group', createdAt: new Date().toISOString(), tabs: verified.undoRecords, previousProvenance });
     }
     const newGroupsCreated = await applyPlannedMoves(verified.moves, planned.provenancePatch);
+    await logStep(
+      verified.groupedCount > 0 ? `Applied ${verified.groupedCount} tab moves (${newGroupsCreated} new groups).` : 'All eligible tabs already organized.',
+      'success',
+    );
     return {
       engine, scopeMode, freedomMode, groupedCount: verified.groupedCount,
       skippedProtectedCount: ctx.skippedProtectedCount + verified.newlyProtectedCount,
@@ -397,36 +415,27 @@ async function restoreGroupBucket(bucket: UndoTabRecord[], skippedClosedIds: Set
   const sample = bucket[0];
   const tabIds = toNonEmptyTabIds(bucket.map((r) => r.tabId).filter((id) => !skippedClosedIds.has(id)));
   if (!sample || !tabIds) return;
-
-  const findTargetGroupId = async (): Promise<number | undefined> => {
+  const groupInto = async (ids: [number, ...number[]]): Promise<number> => {
+    let targetId: number | undefined;
     try {
       const existing = await chrome.tabGroups.get(sample.groupId);
-      return existing.windowId === sample.windowId ? existing.id : undefined;
-    } catch { return undefined; }
+      if (existing.windowId === sample.windowId) targetId = existing.id;
+    } catch { /* group vanished */ }
+    return targetId !== undefined
+      ? chrome.tabs.group({ groupId: targetId, tabIds: ids })
+      : chrome.tabs.group({ tabIds: ids, createProperties: { windowId: sample.windowId } });
   };
-
-  let targetGroupId = await findTargetGroupId();
   let groupedId: number | undefined;
   try {
-    groupedId = targetGroupId !== undefined
-      ? await chrome.tabs.group({ groupId: targetGroupId, tabIds })
-      : await chrome.tabs.group({ tabIds, createProperties: { windowId: sample.windowId } });
+    groupedId = await groupInto(tabIds);
   } catch {
     const { liveIds, closedIds } = await filterLiveTabIds(tabIds);
     closedIds.forEach((id) => skippedClosedIds.add(id));
     if (!liveIds) return;
-    targetGroupId = await findTargetGroupId();
-    try {
-      groupedId = targetGroupId !== undefined
-        ? await chrome.tabs.group({ groupId: targetGroupId, tabIds: liveIds })
-        : await chrome.tabs.group({ tabIds: liveIds, createProperties: { windowId: sample.windowId } });
-    } catch { groupedId = undefined; }
+    try { groupedId = await groupInto(liveIds); } catch { groupedId = undefined; }
   }
-
   if (groupedId !== undefined) {
-    try {
-      await chrome.tabGroups.update(groupedId, { title: sample.title ?? '', color: sample.color ?? 'grey', collapsed: sample.collapsed });
-    } catch { /* ignore vanished group mid-restore */ }
+    try { await chrome.tabGroups.update(groupedId, { title: sample.title ?? '', color: sample.color ?? 'grey', collapsed: sample.collapsed }); } catch { /* ignore */ }
   }
 }
 
@@ -437,58 +446,52 @@ async function restoreGroupsAndIndices(
   const skippedClosedIds = new Set<number>();
   const toUngroupIds = toNonEmptyTabIds(liveRecords.filter((r) => r.groupId === noneGroupId).map((r) => r.tabId));
   if (toUngroupIds) {
-    try {
-      await chrome.tabs.ungroup(toUngroupIds);
-    } catch {
+    try { await chrome.tabs.ungroup(toUngroupIds); } catch {
       const { liveIds, closedIds } = await filterLiveTabIds(toUngroupIds);
       closedIds.forEach((id) => skippedClosedIds.add(id));
-      if (liveIds) {
-        try { await chrome.tabs.ungroup(liveIds); } catch { /* ignore vanished tabs/window */ }
-      }
+      if (liveIds) { try { await chrome.tabs.ungroup(liveIds); } catch { /* ignore vanished tabs/window */ } }
     }
   }
-
   for (const bucket of bucketBy(liveRecords.filter((r) => r.groupId !== noneGroupId), (r) => `${r.windowId}:${r.groupId}`).values()) {
     await restoreGroupBucket(bucket, skippedClosedIds);
   }
-
   for (const winRecords of bucketBy(liveRecords, (r) => r.windowId).values()) {
     winRecords.sort((a, b) => a.index - b.index);
     for (const rec of winRecords) {
       if (skippedClosedIds.has(rec.tabId)) continue;
-      try {
-        await chrome.tabs.move(rec.tabId, { windowId: rec.windowId, index: rec.index });
-      } catch {
+      try { await chrome.tabs.move(rec.tabId, { windowId: rec.windowId, index: rec.index }); } catch {
         try { await chrome.tabs.get(rec.tabId); } catch { skippedClosedIds.add(rec.tabId); }
       }
     }
   }
-
-  const restoredTabs = liveRecords.filter((r) => !skippedClosedIds.has(r.tabId)).length;
-  return { restoredTabs, skippedDuringRestore: skippedClosedIds.size };
+  return { restoredTabs: liveRecords.filter((r) => !skippedClosedIds.has(r.tabId)).length, skippedDuringRestore: skippedClosedIds.size };
 }
 
 /** Reverses the most recent organize/clean batch using the session Undo ring buffer. */
 export async function undoLastGrouping(): Promise<{ restoredTabs: number; remainingSteps: number; skippedClosedTabs: number }> {
   const lockToken = await acquireMutationLock();
-  if (!lockToken) return { restoredTabs: 0, remainingSteps: (await peekUndoStack()).length, skippedClosedTabs: 0 };
-
+  if (!lockToken) {
+    await logStep('Undo skipped — another tab operation is in progress.', 'warning');
+    return { restoredTabs: 0, remainingSteps: (await peekUndoStack()).length, skippedClosedTabs: 0 };
+  }
   try {
     const stack = await peekUndoStack();
     const snapshot = stack[stack.length - 1] ?? null;
-    if (!snapshot) return { restoredTabs: 0, remainingSteps: 0, skippedClosedTabs: 0 };
-
-    const liveRecords: UndoTabRecord[] = [];
-    let initialSkipped = 0;
-    for (const rec of snapshot.tabs) {
-      try { await chrome.tabs.get(rec.tabId); liveRecords.push(rec); } catch { initialSkipped += 1; }
+    if (!snapshot) {
+      await logStep('Nothing to undo.');
+      return { restoredTabs: 0, remainingSteps: 0, skippedClosedTabs: 0 };
     }
-
+    await logStep('Undoing last grouping...');
+    const { closedIds } = await filterLiveTabIds(snapshot.tabs.map((r) => r.tabId));
+    const closedSet = new Set(closedIds);
+    const liveRecords = snapshot.tabs.filter((r) => !closedSet.has(r.tabId));
     const { restoredTabs, skippedDuringRestore } = await restoreGroupsAndIndices(liveRecords, getNoneGroupId());
     await popUndoSnapshot();
     await replaceProvenance(snapshot.previousProvenance);
     const remainingSteps = (await peekUndoStack()).length;
-    return { restoredTabs, remainingSteps, skippedClosedTabs: initialSkipped + skippedDuringRestore };
+    const skippedClosedTabs = closedIds.length + skippedDuringRestore;
+    await logStep(`Undo restored ${restoredTabs} tabs (${skippedClosedTabs} closed skipped, ${remainingSteps} left).`, restoredTabs > 0 ? 'success' : 'info');
+    return { restoredTabs, remainingSteps, skippedClosedTabs };
   } finally {
     await releaseMutationLock(lockToken);
   }

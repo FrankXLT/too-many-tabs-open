@@ -23,7 +23,7 @@
           aria-controls="panel-organize"
           class="tab-btn"
         >
-          Categories &amp; Organize
+          Organize
         </button>
         <button
           type="button"
@@ -34,7 +34,18 @@
           tabindex="-1"
           class="tab-btn"
         >
-          Gemini &amp; Protected
+          Gemini &amp; Rules
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-activity"
+          aria-selected="false"
+          aria-controls="panel-activity"
+          tabindex="-1"
+          class="tab-btn"
+        >
+          Activity<span id="activity-dot" class="activity-dot" hidden aria-hidden="true"></span>
         </button>
       </div>
     </nav>
@@ -185,6 +196,19 @@
             Use exact hostnames or *.suffix wildcards (add muted video-call domains here).
           </p>
           <div id="domain-status" class="status-line" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+
+      <div id="panel-activity" role="tabpanel" aria-labelledby="tab-activity" class="tab-panel" hidden>
+        <section class="panel-section" aria-labelledby="activity-heading">
+          <div class="section-header">
+            <div class="activity-title-wrap">
+              <h2 id="activity-heading" class="section-title">Activity</h2>
+              <span id="activity-state" class="muted-meta">Idle</span>
+            </div>
+            <button id="clear-activity-btn" type="button" class="btn-text btn-inline-sm">Clear</button>
+          </div>
+          <div id="activity-list" class="activity-list" role="log" aria-live="polite" aria-relevant="additions text"></div>
         </section>
       </div>
     </main>

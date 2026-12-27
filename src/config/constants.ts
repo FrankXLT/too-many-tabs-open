@@ -32,7 +32,10 @@ export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 
 /** Hard timeout (ms) for Gemini REST calls before falling back to local rules. */
-export const GEMINI_TIMEOUT_MS = 8000;
+export const GEMINI_TIMEOUT_MS = 25_000;
+
+/** Maximum entries retained in the session activity log. */
+export const ACTIVITY_LOG_MAX = 60;
 
 /** Group title and purpose note validation bounds. */
 export const GROUP_TITLE_MIN_LEN = 2;
@@ -54,6 +57,8 @@ export const STORAGE_KEYS = {
     provenance: 'tmto:provenance',
     undoStack: 'tmto:undoStack',
     mutationLock: 'tmto:mutationLock',
+    activityLog: 'tmto:activityLog',
+    activeRun: 'tmto:activeRun',
   },
 } as const;
 
