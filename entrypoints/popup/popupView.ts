@@ -1,3 +1,4 @@
+import { filterCachedModels, getModelSpeedHint } from '../../src/ai/geminiAdapter';
 import { DEFAULT_GEMINI_MODEL, GROUP_TITLE_MAX_LEN, TAB_GROUP_COLORS, TAB_GROUP_COLOR_HEX } from '../../src/config/constants';
 import type {
   ActiveRunKind,
@@ -246,14 +247,6 @@ export function renderAddCategoryForm(
   labelInput.focus();
 }
 
-function modelTierRank(model: CachedModelEntry): number {
-  const id = model.id.toLowerCase();
-  if (id.includes('flash-lite')) return 0;
-  if (id.includes('flash')) return 1;
-  if (model.isFastTier) return 2;
-  return 3;
-}
-
 export function renderModelOptions(
   select: HTMLSelectElement,
   models: CachedModelEntry[],
@@ -262,16 +255,20 @@ export function renderModelOptions(
 ): void {
   select.replaceChildren();
 
-  if (models.length === 0) {
-    select.appendChild(createEl('option', undefined, `${DEFAULT_GEMINI_MODEL} (default)`, { value: DEFAULT_GEMINI_MODEL }));
+  const sorted = models.length === 0 ? [] : filterCachedModels(models);
+  if (sorted.length === 0) {
+    select.appendChild(createEl('option', undefined, `${DEFAULT_GEMINI_MODEL} — Fast default`, { value: DEFAULT_GEMINI_MODEL }));
     select.value = DEFAULT_GEMINI_MODEL;
     select.disabled = !hasKey;
     return;
   }
 
-  const sorted = [...models].sort((a, b) => modelTierRank(a) - modelTierRank(b));
   for (const model of sorted) {
-    const label = model.displayName && model.displayName !== model.id ? `${model.displayName} (${model.id})` : model.id;
+    const speedHint = getModelSpeedHint(model.id);
+    const hasDistinctName = Boolean(model.displayName && model.displayName !== model.id);
+    const label = hasDistinctName
+      ? `${model.displayName} — ${speedHint} (${model.id})`
+      : `${model.id} — ${speedHint}`;
     select.appendChild(createEl('option', undefined, label, { value: model.id }));
   }
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_PROTECTED_TABS, STORAGE_KEYS } from '../src/config/constants';
+import { DEFAULT_GEMINI_MODEL, DEFAULT_PROTECTED_TABS, STORAGE_KEYS } from '../src/config/constants';
 import { isTabProtected, runOrganize, undoLastGrouping } from '../src/grouping/groupExecutor';
+import { getActivityLog } from '../src/storage/activityLog';
 import { saveSecrets, setProvenanceEntries } from '../src/storage/localStore';
 import type { GroupingPlan, TabGroupColor } from '../src/models/types';
 
@@ -192,6 +193,9 @@ describe('groupExecutor', () => {
     const result = await runOrganize({ scopeMode: 'organize_ungrouped', fetchImpl });
 
     expect(result.engine).toBe('ai');
+    expect(result.modelUsed).toBe(DEFAULT_GEMINI_MODEL);
+    expect(['MINIMAL', 'LOW']).toContain(result.thinkingLevel);
+    expect(typeof result.elapsedMs).toBe('number');
     expect(result.skippedProtectedCount).toBe(4);
     expect(result.groupedCount).toBe(1);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -202,6 +206,10 @@ describe('groupExecutor', () => {
     expect(requestBody).not.toContain('router.lan');
     expect(requestBody).not.toContain('app.internal');
     expect(requestBody).toContain('Repo PR');
+
+    const logMessages = (await getActivityLog()).map((entry) => entry.message);
+    expect(logMessages.some((m) => m.includes(`Calling ${DEFAULT_GEMINI_MODEL} (thinking: ${result.thinkingLevel}`))).toBe(true);
+    expect(logMessages.some((m) => m.includes(`${DEFAULT_GEMINI_MODEL} (thinking: ${result.thinkingLevel}) returned 1 groups in `) && m.includes(' ms.'))).toBe(true);
 
     for (const id of [1, 2, 3, 4]) {
       expect(stub.tabsMap.get(id)?.groupId).toBe(-1);
@@ -317,5 +325,36 @@ describe('groupExecutor', () => {
 
     expect(undoResult).toEqual({ restoredTabs: 1, remainingSteps: 0, skippedClosedTabs: 1 });
     expect(stub.tabsMap.get(1)?.groupId).toBe(-1);
+  });
+
+  it('logs Helium MINIMAL to LOW thinking fallback on HTTP 400 and records active tier and elapsedMs', async () => {
+    await saveSecrets({ geminiApiKey: 'AIzaTestKeyHelium', geminiModel: 'gemini-4-helium' });
+    stub.addTab(1, { url: 'https://github.com/org/repo', title: 'Repo' });
+    const plan: GroupingPlan = {
+      groups: [{ categoryKey: 'work-and-projects', title: 'Work and Projects', isStandingBase: true, purposeNote: 'Dev', tabIndices: [0] }],
+    };
+    let calls = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'thinkingLevel MINIMAL unsupported' } }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(plan) }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const result = await runOrganize({ scopeMode: 'organize_ungrouped', fetchImpl });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(result.engine).toBe('ai');
+    expect(result.modelUsed).toBe('gemini-4-helium');
+    expect(result.thinkingLevel).toBe('LOW');
+    expect(typeof result.elapsedMs).toBe('number');
+    const logMessages = (await getActivityLog()).map((entry) => entry.message);
+    expect(logMessages.some((m) => m.includes('Calling gemini-4-helium (thinking: MINIMAL'))).toBe(true);
+    expect(logMessages.some((m) => m.includes('HTTP 400 on MINIMAL — retrying LOW'))).toBe(true);
+    expect(logMessages.some((m) => m.includes('gemini-4-helium (thinking: LOW) returned 1 groups in ') && m.includes(' ms.'))).toBe(true);
   });
 });

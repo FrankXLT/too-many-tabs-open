@@ -21,7 +21,7 @@ import type {
   TaxonomyEnvelope,
   UndoSnapshot,
 } from '../models/types';
-import { filterCachedModels } from '../ai/geminiAdapter';
+import { filterCachedModels, isUsableGeminiTextModel } from '../ai/geminiAdapter';
 import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
 
 const FORBIDDEN_EXPORT_KEYS = new Set<string>([
@@ -147,27 +147,52 @@ export async function saveTaxonomy(next: TaxonomyEnvelope): Promise<TaxonomyEnve
   return updated;
 }
 
-/** Reads machine-local secrets (`tmto:secrets`), never synced to Drive. */
-export async function getSecrets(): Promise<SecretsStore> {
+async function readSecretsUnlocked(): Promise<{ secrets: SecretsStore; needsModelMigration: boolean }> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.local.secrets);
   const raw = stored[STORAGE_KEYS.local.secrets];
   const secrets: SecretsStore = {};
-  if (!isPlainObject(raw)) return secrets;
+  if (!isPlainObject(raw)) return { secrets, needsModelMigration: false };
   if (typeof raw.geminiApiKey === 'string' && raw.geminiApiKey.length > 0) secrets.geminiApiKey = raw.geminiApiKey;
-  if (typeof raw.geminiModel === 'string' && raw.geminiModel.length > 0) secrets.geminiModel = raw.geminiModel;
-  return secrets;
+  let needsModelMigration = false;
+  if (typeof raw.geminiModel === 'string' && raw.geminiModel.trim().length > 0) {
+    const model = raw.geminiModel.trim();
+    if (isUsableGeminiTextModel(model)) {
+      secrets.geminiModel = model;
+    } else {
+      secrets.geminiModel = DEFAULT_GEMINI_MODEL;
+      needsModelMigration = true;
+    }
+  }
+  return { secrets, needsModelMigration };
+}
+
+/** Reads machine-local secrets (`tmto:secrets`), never synced to Drive, auto-migrating legacy models. */
+export async function getSecrets(): Promise<SecretsStore> {
+  const initial = await readSecretsUnlocked();
+  if (!initial.needsModelMigration) return initial.secrets;
+  return runSecretsOp(async () => {
+    const latest = await readSecretsUnlocked();
+    if (latest.needsModelMigration) {
+      await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: latest.secrets });
+    }
+    return latest.secrets;
+  });
 }
 
 async function applySecretsPatchUnlocked(patch: Partial<SecretsStore>): Promise<SecretsStore> {
-  const current = await getSecrets();
+  const { secrets: current } = await readSecretsUnlocked();
   const next: SecretsStore = { ...current };
   if (patch.geminiApiKey !== undefined) {
     if (patch.geminiApiKey.length > 0) next.geminiApiKey = patch.geminiApiKey;
     else delete next.geminiApiKey;
   }
   if (patch.geminiModel !== undefined) {
-    if (patch.geminiModel.length > 0) next.geminiModel = patch.geminiModel;
-    else delete next.geminiModel;
+    const trimmedModel = patch.geminiModel.trim();
+    if (trimmedModel.length > 0) {
+      next.geminiModel = isUsableGeminiTextModel(trimmedModel) ? trimmedModel : DEFAULT_GEMINI_MODEL;
+    } else {
+      delete next.geminiModel;
+    }
   }
   await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: next });
   return next;
@@ -197,7 +222,7 @@ export async function commitVerifiedModelsIfKeyMatches(
   const expected = expectedKey.trim();
   if (!expected) return { saved: false };
   return runSecretsOp(async () => {
-    const current = await getSecrets();
+    const { secrets: current } = await readSecretsUnlocked();
     if ((current.geminiApiKey?.trim() ?? '') !== expected) return { saved: false };
     const models = filterCachedModels(cache.models);
     const candidate = preferredModel?.trim() || current.geminiModel?.trim();

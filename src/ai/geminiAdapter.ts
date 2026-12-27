@@ -1,14 +1,22 @@
 import { DEFAULT_GEMINI_MODEL, GEMINI_API_BASE, GEMINI_TIMEOUT_MS } from '../config/constants';
-import type { CachedModelEntry, GeminiRawModel, GroupPlanInput, GroupingPlan } from '../models/types';
-import { GROUPING_PLAN_SCHEMA, buildPromptText, buildSystemInstruction, validateGroupPlan } from './promptBuilder';
+import type {
+  CachedModelEntry,
+  GeminiRawModel,
+  GeminiThinkingLevel,
+  GroupPlanInput,
+  GroupingPlan,
+} from '../models/types';
+import { buildPromptText, buildSystemInstruction, getSchemaForMode, validateGroupPlan } from './promptBuilder';
 
 const MAX_MODEL_PAGES = 5;
 const MAX_ERROR_DETAIL_LEN = 180;
 const GOOGLE_KEY_GLOBAL_RE = /\bAIza[0-9A-Za-z_-]{20,}\b/g;
 const GOOGLE_KEY_TEST_RE = /\bAIza[0-9A-Za-z_-]{20,}\b/;
-const MODERN_GEMINI_MODEL_RE = /^gemini-(?:[234])(?:\.\d+)?-/i;
+const GEMINI_4_MODEL_RE = /^gemini-(?:4(?:\.\d+)?-|helium(?:-|$))/i;
+const HELIUM_MODEL_RE = /^gemini-(?:4(?:\.\d+)?-)?helium(?:-|$)/i;
+const FAST_TIER_RE = /(?:hydrogen|helium)/i;
 const EXCLUDED_MODEL_VARIANT_RE =
-  /(gemma|learnlm|bison|aqa|embedding|imagen|veo|-tts|\btts\b|audio|native-audio|-live|\blive\b|image|vision|robotics|computer-use|deep-research|customtools|tuning|thinking-exp)/i;
+  /(gemma|learnlm|bison|aqa|embedding|imagen|veo|-tts|\btts\b|audio|native-audio|-live|\blive\b|image|vision|robotics|computer-use|deep-research|customtools|tuning|thinking-exp|(?:-|^)argon(?:-|$))/i;
 const ALIAS_SUFFIX_RE = /(?:-latest|-\d{4}-\d{2}-\d{2}|-\d{8}|-\d{2}-\d{4}|-\d{2}-\d{2}|-\d{4}|-\d{3})$/i;
 const VERSION_RE = /gemini-(\d+(?:\.\d+)?)/i;
 const UNSTABLE_MODEL_RE = /(?:^|-)(?:exp|preview)(?:-|$)/i;
@@ -30,9 +38,9 @@ export class GeminiError extends Error {
   }
 }
 
-/** Returns true only for modern Gemini 2/3/4 text-generation model IDs. */
+/** Returns true only for Gemini 4 text-generation model IDs. */
 export function isUsableGeminiTextModel(id: string): boolean {
-  return MODERN_GEMINI_MODEL_RE.test(id) && !EXCLUDED_MODEL_VARIANT_RE.test(id);
+  return GEMINI_4_MODEL_RE.test(id) && !EXCLUDED_MODEL_VARIANT_RE.test(id);
 }
 
 function isAliasDuplicate(id: string, validIds: Set<string>): boolean {
@@ -44,8 +52,26 @@ function isAliasDuplicate(id: string, validIds: Set<string>): boolean {
 }
 
 function getModelTier(id: string): number {
-  if (/flash-lite/i.test(id)) return 0;
-  return /flash/i.test(id) ? 1 : 2;
+  if (/hydrogen/i.test(id)) return 0;
+  if (/carbon/i.test(id)) return 1;
+  if (/helium/i.test(id)) return 2;
+  if (/neon/i.test(id)) return 3;
+  return 4;
+}
+
+/** Returns a concise human-readable speed/capability hint for a Gemini 4 model ID. */
+export function getModelSpeedHint(id: string): string {
+  if (/hydrogen/i.test(id)) return 'Fast default';
+  if (/carbon/i.test(id)) return 'Balanced';
+  if (/helium/i.test(id)) return 'Fast · Minimal thinking';
+  if (/neon/i.test(id)) return 'Deep reasoning';
+  return 'Gemini 4';
+}
+
+/** Returns the preferred Gemini thinkingLevel for a given model ID. */
+export function getPreferredThinkingLevel(modelId: string): GeminiThinkingLevel {
+  const clean = modelId.trim().replace(/^models\//, '');
+  return HELIUM_MODEL_RE.test(clean) ? 'MINIMAL' : 'LOW';
 }
 
 function getModelVersion(id: string): number {
@@ -68,7 +94,7 @@ function dedupeAndSortEntries(entries: Iterable<CachedModelEntry>): CachedModelE
   for (const entry of entries) {
     const id = entry.id.trim().replace(/^models\//, '');
     if (!id || !isUsableGeminiTextModel(id) || byId.has(id)) continue;
-    byId.set(id, { id, displayName: entry.displayName.trim() || id, isFastTier: /flash/i.test(id) });
+    byId.set(id, { id, displayName: entry.displayName.trim() || id, isFastTier: FAST_TIER_RE.test(id) });
   }
   const validIds = new Set(byId.keys());
   return Array.from(byId.values())
@@ -81,13 +107,12 @@ export function filterCachedModels(models: CachedModelEntry[]): CachedModelEntry
   const sanitized = models.flatMap((model) => {
     if (!model || typeof model.id !== 'string') return [];
     const displayName = typeof model.displayName === 'string' ? model.displayName : '';
-    const isFastTier = typeof model.isFastTier === 'boolean' ? model.isFastTier : /flash/i.test(model.id);
-    return [{ id: model.id, displayName, isFastTier }];
+    return [{ id: model.id, displayName, isFastTier: FAST_TIER_RE.test(model.id) }];
   });
   return dedupeAndSortEntries(sanitized);
 }
 
-/** Filters `generateContent` text models, deduplicates aliases/IDs, and sorts Flash-Lite/Flash first. */
+/** Filters `generateContent` text models, deduplicates aliases/IDs, and sorts Gemini 4 Hydrogen-first. */
 export function filterAndSortModels(rawModels: GeminiRawModel[]): CachedModelEntry[] {
   const candidates = rawModels.flatMap((model) => {
     if (typeof model.name !== 'string' || model.name.trim().length === 0) return [];
@@ -98,7 +123,7 @@ export function filterAndSortModels(rawModels: GeminiRawModel[]): CachedModelEnt
     const displayName = typeof model.displayName === 'string' && model.displayName.trim().length > 0
       ? model.displayName.trim()
       : id;
-    return [{ id, displayName, isFastTier: /flash/i.test(id) }];
+    return [{ id, displayName, isFastTier: FAST_TIER_RE.test(id) }];
   });
   return dedupeAndSortEntries(candidates);
 }
@@ -199,9 +224,11 @@ async function fetchJsonWithTimeout(
   init: RequestInit,
   fetchImpl: typeof fetch,
   secretToScrub?: string,
+  timeoutMs = GEMINI_TIMEOUT_MS,
 ): Promise<unknown> {
+  if (timeoutMs <= 0) throw timeoutError();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
 
   try {
     let response: Response;
@@ -306,17 +333,37 @@ function extractCandidateText(payload: unknown): string {
   return cleaned;
 }
 
+function isThinkingRejectedError(message: string): boolean {
+  return /(?:thinking[_ ]?level|thinking[_ ]?config|minimal)/i.test(message);
+}
+
+function isSchemaRejectedError(message: string): boolean {
+  return /(?:response[_ ]?json[_ ]?schema|additionalproperties|json[_ ]?schema|schema)/i.test(message);
+}
+
+/** Optional callbacks notified during `requestGroupingPlan` retries and completion. */
+export interface RequestGroupingOptions {
+  onSchemaRetry?: (reason: string) => void;
+  onThinkingRetry?: (reason: string, fallbackLevel: GeminiThinkingLevel) => void;
+  onComplete?: (meta: { modelId: string; thinkingLevel: GeminiThinkingLevel; elapsedMs: number }) => void;
+}
+
 async function postGroupingAttempt(
   url: string,
   trimmedKey: string,
   systemText: string,
   promptText: string,
+  activeSchema: unknown,
+  thinkingLevel: GeminiThinkingLevel,
   includeSchema: boolean,
   fetchImpl: typeof fetch,
+  timeoutMs = GEMINI_TIMEOUT_MS,
 ): Promise<unknown> {
-  const generationConfig: Record<string, unknown> = includeSchema
-    ? { responseMimeType: 'application/json', responseJsonSchema: GROUPING_PLAN_SCHEMA }
-    : { responseMimeType: 'application/json' };
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: 'application/json',
+    thinkingConfig: { thinkingLevel, includeThoughts: false },
+    ...(includeSchema ? { responseJsonSchema: activeSchema } : {}),
+  };
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts: [{ text: promptText }] }],
@@ -327,6 +374,7 @@ async function postGroupingAttempt(
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': trimmedKey }, body },
     fetchImpl,
     trimmedKey,
+    timeoutMs,
   );
 }
 
@@ -336,22 +384,64 @@ export async function requestGroupingPlan(
   modelId: string,
   input: GroupPlanInput,
   fetchImpl: typeof fetch = fetch,
-  options?: { onSchemaRetry?: (reason: string) => void },
+  options?: RequestGroupingOptions,
 ): Promise<GroupingPlan> {
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + GEMINI_TIMEOUT_MS;
   const trimmedKey = requireTrimmedKey(apiKey);
   const cleanModelId = modelId.trim().replace(/^models\//, '') || DEFAULT_GEMINI_MODEL;
   const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(cleanModelId)}:generateContent`;
   const baseSystem = buildSystemInstruction(input);
   const promptText = buildPromptText(input);
+  const activeSchema = getSchemaForMode(input.mode);
 
-  let payload: unknown;
-  try {
-    payload = await postGroupingAttempt(url, trimmedKey, baseSystem, promptText, true, fetchImpl);
-  } catch (error) {
-    if (!(error instanceof GeminiError) || error.status !== 400) throw error;
-    options?.onSchemaRetry?.(error.message);
-    const schemaPrompt = `${baseSystem}\n\nReturn strict JSON matching this JSON Schema:\n${JSON.stringify(GROUPING_PLAN_SCHEMA)}`;
-    payload = await postGroupingAttempt(url, trimmedKey, schemaPrompt, promptText, false, fetchImpl);
+  let activeThinkingLevel = getPreferredThinkingLevel(cleanModelId);
+  let includeSchema = true;
+  let retriedThinking = false;
+  let retriedSchema = false;
+  let systemText = baseSystem;
+  let payload: unknown = undefined;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) throw timeoutError();
+    try {
+      payload = await postGroupingAttempt(
+        url,
+        trimmedKey,
+        systemText,
+        promptText,
+        activeSchema,
+        activeThinkingLevel,
+        includeSchema,
+        fetchImpl,
+        remainingMs,
+      );
+      break;
+    } catch (error) {
+      if (!(error instanceof GeminiError) || error.status !== 400) throw error;
+      if (deadlineAt - Date.now() <= 0) throw timeoutError();
+      const canDowngradeThinking = activeThinkingLevel === 'MINIMAL' && !retriedThinking;
+      const canDropSchema = includeSchema && !retriedSchema;
+
+      if (
+        canDowngradeThinking &&
+        (isThinkingRejectedError(error.message) || !canDropSchema || !isSchemaRejectedError(error.message))
+      ) {
+        activeThinkingLevel = 'LOW';
+        retriedThinking = true;
+        options?.onThinkingRetry?.(error.message, 'LOW');
+        continue;
+      }
+      if (canDropSchema) {
+        includeSchema = false;
+        retriedSchema = true;
+        systemText = `${baseSystem}\n\nReturn strict JSON matching this JSON Schema:\n${JSON.stringify(activeSchema)}`;
+        options?.onSchemaRetry?.(error.message);
+        continue;
+      }
+      throw error;
+    }
   }
 
   let parsed: unknown;
@@ -362,10 +452,18 @@ export async function requestGroupingPlan(
     throw new GeminiError('invalid_response', 'Gemini returned invalid JSON for GroupingPlan.');
   }
 
+  let plan: GroupingPlan;
   try {
-    return validateGroupPlan(parsed, input);
+    plan = validateGroupPlan(parsed, input);
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Invalid GroupingPlan structure.';
     throw new GeminiError('invalid_response', reason);
   }
+
+  options?.onComplete?.({
+    modelId: cleanModelId,
+    thinkingLevel: activeThinkingLevel,
+    elapsedMs: Math.max(0, Date.now() - startedAt),
+  });
+  return plan;
 }

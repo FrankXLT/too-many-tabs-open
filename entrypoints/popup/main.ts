@@ -335,7 +335,7 @@ async function handleVerifyModels(dom: DomRefs, state: PopupState): Promise<void
     state.secrets = { ...state.secrets, geminiApiKey: key, geminiModel: res.data.geminiModel };
     renderModelOptions(dom.modelSelect, res.data.cache.models, state.secrets.geminiModel, true);
     const n = res.data.modelsCount;
-    setStatusMessage(dom.keyStatus, `Loaded ${n} usable Gemini ${n === 1 ? 'model' : 'models'} (Flash-Lite/Flash first).`, 'success');
+    setStatusMessage(dom.keyStatus, `Loaded ${n} usable Gemini 4 ${n === 1 ? 'model' : 'models'} (Hydrogen first).`, 'success');
   } catch (error) {
     if (runVersion !== undefined && state.secretVersion !== runVersion) return;
     reportError(dom.keyStatus, 'Could not verify key.', error, dom.apiKeyInput.value);

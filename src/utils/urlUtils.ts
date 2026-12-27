@@ -150,19 +150,69 @@ export function isGroupableUrl(rawUrl: string | undefined): boolean {
   return parsed ? GROUPABLE_PROTOCOLS.has(parsed.protocol.toLowerCase()) : false;
 }
 
-const JWT_SEGMENT_PATTERN = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
+const MAX_PATH_STEM_LEN = 80;
+const MAX_PATH_SEGMENTS = 4;
+const REDACTED_SEGMENT = 'redacted';
 
-function isSensitivePathSegment(segment: string): boolean {
-  if (JWT_SEGMENT_PATTERN.test(segment)) return true;
+const JWT_SEGMENT_PATTERN = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
+const GOOGLE_KEY_SEGMENT_RE = /AIza[0-9A-Za-z_-]{20,}/;
+const UUID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX_ID_SEGMENT_PATTERN = /^[0-9a-f]{8,}$/i;
+const NUMERIC_ID_SEGMENT_PATTERN = /^\d{4,}$/;
+const BASE64_CHARS_PATTERN = /^[A-Za-z0-9_+-]+=*$/;
+
+function isOpaqueTokenPart(part: string): boolean {
   return (
-    segment.length >= 32 &&
-    /^[A-Za-z0-9_-]+$/.test(segment) &&
-    /[A-Za-z]/.test(segment) &&
-    /\d/.test(segment)
+    HEX_ID_SEGMENT_PATTERN.test(part) ||
+    /^\d{6,}$/.test(part) ||
+    (part.length >= 8 && /[A-Za-z]/.test(part) && /\d/.test(part)) ||
+    (part.length >= 12 && countCaseTransitions(part) >= 4) ||
+    (part.length >= 16 &&
+      ((part.includes('_') && /[A-Z]/.test(part) && /[a-z]/.test(part)) ||
+        /^[A-Z0-9_]{16,}$/.test(part)))
   );
 }
 
-/** Extracts redacted `subdomainHost`, 3-segment `pathStem`, and `registrableDomain`. */
+function hasNaturalHyphenatedWord(segment: string): boolean {
+  if (!segment.includes('-')) return false;
+  const parts = segment.split('-').filter(Boolean);
+  if (parts.some(isOpaqueTokenPart)) return false;
+  return parts.some((part) => /^[A-Za-z]{3,}$/.test(part));
+}
+
+function countCaseTransitions(segment: string): number {
+  return (segment.match(/[a-z][A-Z]|[A-Z][a-z]/g) ?? []).length;
+}
+
+function isOpaqueBase64Url(segment: string): boolean {
+  if (segment.length < 16 || !BASE64_CHARS_PATTERN.test(segment)) return false;
+  if (hasNaturalHyphenatedWord(segment)) return false;
+  return (
+    countCaseTransitions(segment) >= 4 ||
+    (segment.includes('_') && /[A-Z]/.test(segment) && /[a-z]/.test(segment)) ||
+    /^[A-Z0-9_]{16,}$/.test(segment)
+  );
+}
+
+function isSensitivePathSegment(segment: string): boolean {
+  if (GOOGLE_KEY_SEGMENT_RE.test(segment)) return true;
+  if (JWT_SEGMENT_PATTERN.test(segment)) return true;
+  if (UUID_SEGMENT_PATTERN.test(segment)) return true;
+  if (HEX_ID_SEGMENT_PATTERN.test(segment)) return true;
+  if (NUMERIC_ID_SEGMENT_PATTERN.test(segment)) return true;
+  if (
+    segment.length >= 8 &&
+    BASE64_CHARS_PATTERN.test(segment) &&
+    /[A-Za-z]/.test(segment) &&
+    /\d/.test(segment) &&
+    !hasNaturalHyphenatedWord(segment)
+  ) {
+    return true;
+  }
+  return isOpaqueBase64Url(segment);
+}
+
+/** Extracts redacted `subdomainHost`, 4-segment `pathStem` (<= 80 chars, opaque segments replaced with `redacted`), and `registrableDomain`. */
 export function extractUrlSignals(rawUrl: string): UrlSignals {
   const parsed = tryParseUrl(rawUrl);
   const protocol = parsed?.protocol.toLowerCase() ?? '';
@@ -179,19 +229,32 @@ export function extractUrlSignals(rawUrl: string): UrlSignals {
   const subdomainHost = normalizeHostname(cleanParsed.hostname);
   const registrableDomain = getRegistrableDomain(subdomainHost);
   let pathRedacted = false;
-  const segments = cleanParsed.pathname
+  const mappedSegments = cleanParsed.pathname
     .split('/')
     .map((seg) => seg.split(';', 1)[0] ?? '')
     .filter((seg) => seg.length > 0)
-    .slice(0, 3)
+    .slice(0, MAX_PATH_SEGMENTS)
     .map((seg) => {
-      if (isSensitivePathSegment(seg)) {
+      if (isSensitivePathSegment(seg) || isSensitivePathSegment(decodeKeySafe(seg))) {
         pathRedacted = true;
-        return '[redacted]';
+        return REDACTED_SEGMENT;
       }
       return seg;
     });
-  const pathStem = segments.length > 0 ? `/${segments.join('/')}` : '/';
+
+  const collapsedSegments: string[] = [];
+  for (const seg of mappedSegments) {
+    if (seg === REDACTED_SEGMENT && collapsedSegments[collapsedSegments.length - 1] === REDACTED_SEGMENT) {
+      continue;
+    }
+    collapsedSegments.push(seg);
+  }
+
+  const rawPathStem = collapsedSegments.length > 0 ? `/${collapsedSegments.join('/')}` : '/';
+  const pathStem =
+    rawPathStem.length > MAX_PATH_STEM_LEN
+      ? rawPathStem.slice(0, MAX_PATH_STEM_LEN).replace(/\/+$/, '') || '/'
+      : rawPathStem;
 
   return {
     subdomainHost,

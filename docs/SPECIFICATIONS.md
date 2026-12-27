@@ -42,7 +42,7 @@ Formal Manifest V3 contracts, wave-tagged WXT module budgets, Day-One forward-co
 - **`captureVisibleTab` rate limit *(W4)*:** `MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND = 2` **globally per extension across all windows**. Enforce a **global** token-bucket ceiling of **`<= 1 call/sec` extension-wide**, skip `chrome://`, `chrome-extension://`, `edge://`, Chrome Web Store, PDF restrictions, and minimized windows, and downscale via `createImageBitmap` + `OffscreenCanvas` to **WebP (`<= 320px` wide, quality `0.62`, target `12–25 KB`)**.
 - **`chrome.storage.local` budget:** `10 MB` Chrome default. Hard soft-cap **`6 MB`** for thumbnails (LRU eviction oldest unparked/closed first), leaving `4 MB` for taxonomy, correction ledger, settings, and offline sync queue.
 - **OAuth Scope & Manifest Key *(W2+)*:** Configure top-level `oauth2` (`client_id`, `scopes: ["https://www.googleapis.com/auth/drive.file"]`) alongside a pinned `manifest.key` so Workstation and Travel Laptop unpacked builds share one extension ID for `chrome.identity.getAuthToken()` (validated in Wave 2 spike).
-- **Wave 1 Live Model Verification & Cache:** **Verify and Load Models** queries `GET https://generativelanguage.googleapis.com/v1beta/models` (`x-goog-api-key` header, following `nextPageToken` when present), filters to entries whose `supportedGenerationMethods` includes `"generateContent"`, sorts fast `flash-lite` / `flash` models to the top, and caches results locally in `tmto:modelCache` (fallback default: `gemini-3.8-flash`).
+- **Wave 1 Live Model Verification & Cache:** **Verify and Load Models** queries `GET https://generativelanguage.googleapis.com/v1beta/models` (`x-goog-api-key` header, following `nextPageToken` when present), filters strictly to **Gemini 4 text-generation models** whose `supportedGenerationMethods` includes `"generateContent"` (Hydrogen, Carbon, Helium, Neon; excluding Gemini 1.x/2.x/3.x, deprecated `gemini-4-argon`, non-Gemini families, media/live/vision/robotics/computer-use/research/tuning variants, and duplicate `-latest`/dated aliases; re-filtered on cache read), sorts fastest-first in `Hydrogen -> Carbon -> Helium -> Neon` order, caches results locally in `tmto:modelCache` (default: `gemini-4-hydrogen`), and automatically migrates legacy Gemini 2/3 saved model selections to `gemini-4-hydrogen`.
 - **Wave 1 Freedom & Scope Enums:**
   - `freedomMode`: `"strict" | "balanced" | "flexible"` (default: `"balanced"`)
   - `scopeMode`: `"organize_ungrouped" | "clean_window" | "clean_all_windows"` (default: `"organize_ungrouped"`)
@@ -252,7 +252,7 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 
 - `tmto:device` — `{ deviceId, deviceLabel, windowProfile: string | null }` (machine-local only; stamped as origin metadata onto immutable `tmto-park-*.json` snapshots, never synced inside shared `tmto-taxonomy.json`)
 - `tmto:secrets` — `{ geminiApiKey?: string, geminiModel?: string }` (**never uploaded to Drive**)
-- `tmto:modelCache` — `{ verifiedAt: string, models: { id: string, displayName: string, isFastTier: boolean }[] }` (live-fetched text-generation models sorted Flash-Lite/Flash first; local-only, never uploaded to Drive)
+- `tmto:modelCache` — `{ verifiedAt: string, models: { id: string, displayName: string, isFastTier: boolean }[] }` (live-fetched Gemini 4 text-generation models sorted Hydrogen first — Hydrogen, Carbon, Helium, Neon; local-only, never uploaded to Drive)
 - `tmto:preferences` — `{ freedomMode: "strict" | "balanced" | "flexible", scopeMode: "organize_ungrouped" | "clean_window" | "clean_all_windows" }` (defaults: `"balanced"`, `"organize_ungrouped"`)
 - `tmto:taxonomy` — single authoritative local mirror of §3.1 `tmto-taxonomy.json` (including `enabled` flags and `protectedTabs`: `{ ignorePinned, ignoreAudible, protectedDomains }`; source of truth in W1, synced in W2+)
 - `tmto:correctionLedger` — local mirror of §3.2 (dormant in W1–W4, active in W5)
@@ -264,7 +264,7 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 ## 4. Protected-Tab Filter, Domain Matcher & Opener-Graph Algorithm
 
 0. **Protected-Tab Guard *(W1+, runs first)*:** Exclude any tab where `(ignorePinned && tab.pinned)`, `(ignoreAudible && tab.audible)`, or `hostname` matches `protectedDomains` (exact or `*.suffix` wildcard; users add muted video-call domains here since `tab.audible` only reflects active sound). Protected tabs are **never passed to AI, never moved, and never closed** during **Organize Ungrouped** / **Clean** (`WF-05`), **Split by intent** (`WF-02`), **Park** (`WF-03`), or **Reload baseline** (`WF-04`).
-1. **Normalize Hostname:** Lowercase hostname, extract full `subdomainHost` (retaining `mail.*`, `calendar.*`, `docs.*` prefixes) plus secret-stripped `pathStem` (`<= 3` path segments, zero query/fragment/userinfo), and extract registrable domain (`eTLD+1` via compact multi-part suffix list, defaulting to last 2 labels).
+1. **Normalize Hostname:** Lowercase hostname, extract full `subdomainHost` (retaining `mail.*`, `calendar.*`, `docs.*` prefixes) plus secret-stripped `pathStem` (`<= 4` path segments, capped at `<= 80` chars, zero query/fragment/userinfo, replacing UUIDs, `>= 8`-char hex strings, JWTs, `>= 4`-digit numeric IDs, `>= 8`-char mixed letter-and-digit opaque IDs without natural hyphenated words, and `>= 16`-char random base64url strings with literal `redacted` while collapsing consecutive `redacted` segments), and extract registrable domain (`eTLD+1` via compact multi-part suffix list, defaulting to last 2 labels).
 2. **Standing Category Lookup *(W1 fast-rules + W4 offline fallback)*:** Match exact/suffix against enabled `taxonomy.categories[].matchDomains` (including Wave 5 graduated rules). Tie-break by longest suffix, then keyword hits inside normalized title.
 3. **Current-Group Gravity *(W1 `clean_window` / `clean_all_windows`)*:** When cleaning already-grouped tabs, preserve a tab's `currentGroup` unless the destination clearly contradicts it (e.g., a tutorial video inside `Work and Projects` stays put; a stray bank tab moves to `Finance and Bills`).
 4. **Opener & Search Graph *(W4)*:** Edge `(u, v)` if `v.openerTabUuid === u.tabUuid` or both share normalized `searchQuery` (`>= 2` tokens) within the **single group being split**.
@@ -289,37 +289,58 @@ Every eligible tab transmits **four zero-scraping structural signals** (never fu
   "mode": "group",
   "scopeMode": "organize_ungrouped",
   "freedomMode": "balanced",
-  "parentCategoryKey": null,
   "categories": [
-    { "categoryKey": "work-and-projects", "label": "Work and Projects", "description": "Work documents, spreadsheets, slides, project boards, dashboards, and dev tools.", "excludeHints": [] },
-    { "categoryKey": "finance-and-bills", "label": "Finance and Bills", "description": "Banking, credit cards, utility bills, taxes, insurance, and investments.", "excludeHints": [] }
+    { "categoryKey": "work-and-projects", "label": "Work and Projects", "description": "Work documents, spreadsheets, slides, project boards, dashboards, and dev tools." },
+    { "categoryKey": "finance-and-bills", "label": "Finance and Bills", "description": "Banking, credit cards, utility bills, taxes, insurance, and investments." }
   ],
   "existingManualGroups": [
     { "title": "Cabin Solar Build", "color": "cyan" }
   ],
-  "recentCorrections": [],
   "tabs": [
     {
       "i": 0,
       "title": "Q4 Budget Sheet",
       "subdomainHost": "docs.google.com",
       "pathStem": "/spreadsheets/d",
-      "currentGroup": null,
       "parentOpenerGroup": "Work and Projects",
       "stripIndex": 4,
       "leftNeighborGroup": "Work and Projects",
       "leftNeighborDomain": "github.com",
-      "rightNeighborGroup": null,
-      "rightNeighborDomain": "mail.google.com",
-      "isBaseline": false
+      "rightNeighborDomain": "mail.google.com"
     }
   ]
 }
 ```
 
-*(Only `enabled: true` categories are sent in `categories[]`. Existing user-created manual groups are passed in `existingManualGroups[]` as first-class valid destination targets. For Wave 4 `mode: "split"`, `parentCategoryKey` is set to the single crowded group being split.)*
+*(Only `enabled: true` categories are sent in `categories[]`. Existing user-created manual groups are passed in `existingManualGroups[]` as first-class valid destination targets when non-empty. **Sparse group-mode serialization (`mode: "group"`):** omit `parentCategoryKey: null`, empty `excludeHints`, empty `existingManualGroups`, and empty `recentCorrections`, and serialize each tab sparsely by always preserving `i` and `stripIndex` while omitting `null`, empty, and `false` optional fields (`currentGroup`, `parentOpenerGroup`, `leftNeighborGroup`, `leftNeighborDomain`, `rightNeighborGroup`, `rightNeighborDomain`, `isBaseline`). For Wave 4 `mode: "split"`, `parentCategoryKey` is set to the single crowded group being split.)*
 
-Shared output schema (`GroupingPlanSchema`, Draft-07 subset):
+Wave 1 group-mode compact output schema (`CompactGroupPlanSchema`, `mode: "group"`, `WF-05` — normalized inside `validateGroupPlan` to canonical `GroupingPlan`):
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string" },
+          "tabs": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } }
+        },
+        "required": ["target", "tabs"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["groups"],
+  "additionalProperties": false
+}
+```
+
+Wave 4 split-mode full output schema (`GroupingPlanSchema`, `mode: "split"`, `WF-02`, Draft-07 subset):
 
 ```json
 {
@@ -349,6 +370,7 @@ Shared output schema (`GroupingPlanSchema`, Draft-07 subset):
 ```
 
 **Client-side post-validator (mandatory on Rung 1 & Rung 2):**
+- For Wave 1 `mode: "group"`, `validateGroupPlan` normalizes compact `{ groups: [{ target, tabs }] }` entries into canonical `GroupingPlan` (`{ categoryKey, title, isStandingBase, purposeNote, tabIndices }`) by resolving `target` against enabled categories, `existingManualGroups`, or new topic titles.
 - Enforce disjoint `tabIndices` covering `0..N-1`: drop duplicates/out-of-range indices and empty groups, and validate `purposeNote.length <= 120` chars and final `title.length` in `2..36` chars across both modes.
 - **Wave 1 `GroupPlan` (`mode: "group"`, `WF-05`):** Enforce `freedomMode` limits over any group whose `categoryKey` is not an enabled category or existing manual group title:
   - `"strict"`: **0** invented topic groups (leave leftover unmatched tabs ungrouped).
@@ -365,12 +387,16 @@ Shared output schema (`GroupingPlanSchema`, Draft-07 subset):
 - Handle `'available'`, `'downloadable'` / `'downloading'` (user gesture required before `create()`), and `'unavailable'` (skip to Rung 2).
 - Call `session.prompt(promptText, { responseConstraint: GROUPING_PLAN_SCHEMA })`; always `session.destroy()` in `finally`.
 
-### 5.3 Gemini Flash REST API Adapter (`geminiAdapter.ts`, *Wave 1+*)
+### 5.3 Gemini 4 REST API Adapter (`geminiAdapter.ts`, *Wave 1+*)
 
-- **Default model:** `gemini-3.8-flash` (selectable dropdown in Wave 1 popup; stable September 2026 per Gemini API docs).
-- **HTTP Guardrails:** `AbortController` `8000 ms` timeout, zero auto-retries on `429` / `401` / `403` / offline (drop straight to Rung 3 with inline notice).
-- **Interactions API (Modern Primary):** Top-level `response_format: { "type": "text", "mime_type": "application/json", "schema": GROUPING_PLAN_SCHEMA }`. Enforce `minLength`/`maxLength`/`uniqueItems` client-side (ignored server-side).
-- **Classic `generateContent` Alternative:** `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` (`x-goog-api-key` header, never logged) with `generationConfig.responseMimeType: "application/json"` and `generationConfig.responseJsonSchema: GROUPING_PLAN_SCHEMA` (omit `responseSchema`; verify `additionalProperties: false` support during Wave 1).
+- **Default model:** `gemini-4-hydrogen` (selectable dropdown in Wave 1 popup; ordered `Hydrogen -> Carbon -> Helium -> Neon`; legacy Gemini 2/3 saved selections auto-migrate to `gemini-4-hydrogen`).
+- **Endpoint & Schema Config:** `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` (`x-goog-api-key` header, never logged) with `generationConfig.responseMimeType: "application/json"` and `generationConfig.responseJsonSchema` (`CompactGroupPlanSchema` for Wave 1 group mode; `GroupingPlanSchema` for Wave 4 split mode; omit `responseSchema`; skip thought parts and strip markdown fences on response parse).
+- **Thinking Tier (`thinkingConfig`):** Always configure `generationConfig.thinkingConfig: { thinkingLevel: "MINIMAL" | "LOW", includeThoughts: false }` (never `thinkingBudget`). Use `"MINIMAL"` for `gemini-4-helium` / `gemini-helium`, and `"LOW"` for all other Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`, etc.).
+- **HTTP Guardrails & HTTP 400 Fallback State Machine:** `AbortController` `25_000 ms` timeout (matching `src/config/constants.ts`), **max 3 attempts** per request:
+  1. Attempt 1: initial `thinkingLevel` (`"MINIMAL"` or `"LOW"`) + `responseJsonSchema`.
+  2. Attempt 2 (on HTTP `400` when `thinkingLevel === "MINIMAL"`): fall back to `thinkingLevel: "LOW"` with `responseJsonSchema` intact.
+  3. Attempt 3 (on HTTP `400` with `responseJsonSchema` attached, either directly from `"LOW"` or after `"MINIMAL" -> "LOW"`): plain-JSON schema fallback (`responseMimeType: "application/json"`, omitting `responseJsonSchema`).
+  - **Zero retries** on `401`, `403`, `429`, timeout (`AbortError`), or network/offline errors (drop straight to Rung 3 with inline notice).
 
 ---
 

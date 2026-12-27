@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COMPACT_GROUP_PLAN_SCHEMA,
+  GROUPING_PLAN_SCHEMA,
   buildFourSignalTabs,
+  buildPromptText,
   buildSystemInstruction,
+  getSchemaForMode,
   validateGroupPlan,
   type RawTabForSignals,
   type StripNeighborTab,
@@ -207,5 +211,184 @@ describe('buildSystemInstruction', () => {
     expect(cleanAll).toContain('clean_all_windows');
     expect(cleanAll).toContain('strict');
     expect(cleanAll).toContain('Current-Group Gravity');
+  });
+
+  it('emits compact target/tabs schema instruction in group mode and full schema instruction in split mode', () => {
+    const groupInstr = buildSystemInstruction(makeInput({ mode: 'group' }));
+    expect(groupInstr).toContain('each group has target');
+    expect(groupInstr).toContain('disjoint integer tabs in 0..tabs.length-1');
+
+    const splitInstr = buildSystemInstruction(makeInput({ mode: 'split', parentCategoryKey: 'work-and-projects' }));
+    expect(splitInstr).toContain('disjoint integer tabIndices in 0..tabs.length-1, title 2-36 chars, purposeNote <= 120 chars');
+  });
+});
+
+describe('getSchemaForMode & COMPACT_GROUP_PLAN_SCHEMA', () => {
+  it('selects COMPACT_GROUP_PLAN_SCHEMA for group mode and GROUPING_PLAN_SCHEMA for split mode', () => {
+    expect(getSchemaForMode('group')).toBe(COMPACT_GROUP_PLAN_SCHEMA);
+    expect(getSchemaForMode('split')).toBe(GROUPING_PLAN_SCHEMA);
+    expect(COMPACT_GROUP_PLAN_SCHEMA.properties.groups.items.required).toEqual(['target', 'tabs']);
+    expect(COMPACT_GROUP_PLAN_SCHEMA.properties.groups.items.additionalProperties).toBe(false);
+  });
+});
+
+describe('buildPromptText', () => {
+  it('omits null, empty string, false isBaseline, and empty arrays in group mode while preserving i=0 and stripIndex=0', () => {
+    const compactInput = makeInput({
+      mode: 'group',
+      parentCategoryKey: null,
+      existingManualGroups: [],
+      recentCorrections: [],
+      tabs: [
+        { ...makeTabSignal(0), title: '', subdomainHost: '', pathStem: '', stripIndex: 0, isBaseline: false },
+        { ...makeTabSignal(1), currentGroup: 'Work and Projects', leftNeighborDomain: 'google.com', isBaseline: true },
+      ],
+    });
+    const text = buildPromptText(compactInput);
+    const payload = JSON.parse(text.slice(text.indexOf('\n') + 1)) as Record<string, unknown>;
+
+    expect(payload).not.toHaveProperty('parentCategoryKey');
+    expect(payload).not.toHaveProperty('existingManualGroups');
+    expect(payload).not.toHaveProperty('recentCorrections');
+
+    const categories = payload.categories as Array<Record<string, unknown>>;
+    expect(categories[0]).toHaveProperty('excludeHints', ['personal email']);
+    expect(categories[1]).not.toHaveProperty('excludeHints');
+
+    const tabs = payload.tabs as Array<Record<string, unknown>>;
+    expect(tabs[0]).toEqual({ i: 0, stripIndex: 0 });
+    expect(tabs[1]).toEqual({
+      i: 1,
+      stripIndex: 1,
+      title: 'Tab 1',
+      subdomainHost: 'example.com',
+      pathStem: '/item/1',
+      currentGroup: 'Work and Projects',
+      leftNeighborDomain: 'google.com',
+      isBaseline: true,
+    });
+  });
+
+  it('retains full input payload in split mode', () => {
+    const splitInput = makeInput({
+      mode: 'split',
+      parentCategoryKey: 'work-and-projects',
+      tabs: [makeTabSignal(0)],
+    });
+    const text = buildPromptText(splitInput);
+    const payload = JSON.parse(text.slice(text.indexOf('\n') + 1));
+    expect(payload).toEqual(splitInput);
+  });
+});
+
+describe('validateGroupPlan compact & split modes', () => {
+  it('normalizes compact { target, tabs } targets, deduplicates/bounds-checks tabs, and enforces freedomMode', () => {
+    const tabs = Array.from({ length: 12 }, (_, i) => makeTabSignal(i));
+    const strictInput = makeInput({ freedomMode: 'strict', tabs });
+    const strictPlan = validateGroupPlan(
+      {
+        groups: [
+          { target: 'Work and Projects', tabs: [0, 0, -1, 12, 1.5, 1] },
+          { target: 'finance-and-bills', tabs: [1, 2] },
+          { target: 'Trip Prep', tabs: [3] },
+          { target: 'Solar Research', tabs: [4, 5, 6] },
+        ],
+      },
+      strictInput,
+    );
+
+    expect(strictPlan.groups).toEqual([
+      { categoryKey: 'work-and-projects', title: 'Work and Projects', isStandingBase: false, purposeNote: '', tabIndices: [0, 1] },
+      { categoryKey: 'finance-and-bills', title: 'Finance and Bills', isStandingBase: false, purposeNote: '', tabIndices: [2] },
+      { categoryKey: 'trip-prep', title: 'Trip Prep', isStandingBase: false, purposeNote: '', tabIndices: [3] },
+    ]);
+
+    const balancedPlan = validateGroupPlan(
+      {
+        groups: [
+          { target: 'Solar Research', tabs: [0, 1, 2] },
+          { target: 'Wind Energy', tabs: [3, 4, 5, 6] },
+          { target: 'Hydro Power', tabs: [7, 8, 9] },
+          { target: 'Tiny Topic', tabs: [10, 11] },
+        ],
+      },
+      makeInput({ freedomMode: 'balanced', tabs }),
+    );
+    expect(balancedPlan.groups).toEqual([
+      { categoryKey: 'solar-research', title: 'Solar Research', isStandingBase: false, purposeNote: '', tabIndices: [0, 1, 2] },
+      { categoryKey: 'wind-energy', title: 'Wind Energy', isStandingBase: false, purposeNote: '', tabIndices: [3, 4, 5, 6] },
+    ]);
+  });
+
+  it('validates Wave 4 split mode with prefixing, unassigned base fallback, and max 8 groups', () => {
+    const tabs = Array.from({ length: 11 }, (_, i) => makeTabSignal(i));
+    const input = makeInput({ mode: 'split', parentCategoryKey: 'work-and-projects', tabs });
+    const rawGroups = Array.from({ length: 9 }, (_, idx) => ({
+      categoryKey: 'work-and-projects',
+      title: idx === 0 ? 'Work and Projects' : (idx === 1 ? 'Work and Projects - API' : `Topic ${idx}`),
+      isStandingBase: idx === 0,
+      purposeNote: `Note ${idx}`,
+      tabIndices: [idx],
+    }));
+
+    const plan = validateGroupPlan({ groups: rawGroups }, input);
+    expect(plan.groups).toHaveLength(8);
+    expect(plan.groups[0]).toEqual({
+      categoryKey: 'work-and-projects',
+      title: 'Work and Projects',
+      isStandingBase: true,
+      purposeNote: 'Note 0',
+      tabIndices: [0, 9, 10],
+    });
+    expect(plan.groups[1]?.title).toBe('Work and Projects - API');
+    expect(plan.groups[2]?.title).toBe('Work and Projects - Topic 2');
+    expect(plan.groups[2]?.isStandingBase).toBe(false);
+  });
+
+  it('ignores extra compact target and tabs fields in split mode', () => {
+    const tabs = Array.from({ length: 3 }, (_, i) => makeTabSignal(i));
+    const input = makeInput({ mode: 'split', parentCategoryKey: 'work-and-projects', tabs });
+    const plan = validateGroupPlan(
+      {
+        groups: [
+          {
+            target: 'Shadowed',
+            tabs: [9],
+            categoryKey: 'work-and-projects',
+            title: 'Work and Projects',
+            isStandingBase: true,
+            purposeNote: 'Primary workspace',
+            tabIndices: [0, 1],
+          },
+          {
+            target: 'Shadowed Sub',
+            tabs: [8],
+            categoryKey: 'api-work',
+            title: 'API Specs',
+            isStandingBase: false,
+            purposeNote: 'Endpoint docs',
+            tabIndices: [2],
+          },
+        ],
+      },
+      input,
+    );
+
+    expect(plan.groups).toEqual([
+      {
+        categoryKey: 'work-and-projects',
+        title: 'Work and Projects',
+        isStandingBase: true,
+        purposeNote: 'Primary workspace',
+        tabIndices: [0, 1],
+      },
+      {
+        categoryKey: 'work-and-projects',
+        title: 'Work and Projects - API Specs',
+        isStandingBase: false,
+        purposeNote: 'Endpoint docs',
+        tabIndices: [2],
+      },
+    ]);
   });
 });

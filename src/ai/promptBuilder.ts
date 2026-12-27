@@ -35,6 +35,34 @@ export const GROUPING_PLAN_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+/** Lean group-mode JSON schema omitting prose purposeNote and isStandingBase flags. */
+export const COMPACT_GROUP_PLAN_SCHEMA = {
+  type: 'object',
+  properties: {
+    groups: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 20,
+      items: {
+        type: 'object',
+        properties: {
+          target: { type: 'string' },
+          tabs: { type: 'array', minItems: 1, items: { type: 'integer', minimum: 0 } },
+        },
+        required: ['target', 'tabs'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['groups'],
+  additionalProperties: false,
+} as const;
+
+/** Selects the compact group-mode schema or full split-mode schema. */
+export function getSchemaForMode(mode: GroupPlanInput['mode']) {
+  return mode === 'split' ? GROUPING_PLAN_SCHEMA : COMPACT_GROUP_PLAN_SCHEMA;
+}
+
 /** Minimal raw tab shape required to construct four-signal contexts. */
 export interface RawTabForSignals {
   tabId: number;
@@ -168,19 +196,61 @@ export function buildSystemInstruction(input: GroupPlanInput): string {
   const scopeRule = input.scopeMode === 'organize_ungrouped'
     ? 'organize_ungrouped: group the listed ungrouped tabs into matching destinations.'
     : `${input.scopeMode}: apply Current-Group Gravity — keep already-grouped tabs in currentGroup unless clearly contradicting it (e.g. keep a tutorial video in Work and Projects; move a stray bank statement to Finance and Bills).`;
+  const schemaRule = input.mode === 'split'
+    ? 'Return strict JSON matching the schema: disjoint integer tabIndices in 0..tabs.length-1, title 2-36 chars, purposeNote <= 120 chars, no empty groups.'
+    : 'Return strict JSON matching the schema: each group has target (category label, categoryKey, existing manual group title, or short 2-36 char topic name) and disjoint integer tabs in 0..tabs.length-1; no empty groups.';
 
   return [
     'You are a calm browser tab organizer. Use only the four structural signals (title, subdomainHost/pathStem, currentGroup/parentOpenerGroup, strip neighbors) and recentCorrections.',
     modeRule,
     `Freedom rule — ${FREEDOM_RULES[input.freedomMode]}`,
     `Scope rule — ${scopeRule}`,
-    'Return strict JSON matching the schema: disjoint integer tabIndices in 0..tabs.length-1, title 2-36 chars, purposeNote <= 120 chars, no empty groups.',
+    schemaRule,
   ].join('\n');
+}
+
+function compactTabSignal(tab: TabSignalContext): Record<string, unknown> {
+  const compact: Record<string, unknown> = { i: tab.i, stripIndex: tab.stripIndex };
+  const optionalStrings = [
+    'title', 'subdomainHost', 'pathStem',
+    'currentGroup', 'parentOpenerGroup',
+    'leftNeighborGroup', 'leftNeighborDomain',
+    'rightNeighborGroup', 'rightNeighborDomain',
+  ] as const;
+  for (const key of optionalStrings) {
+    const value = tab[key];
+    if (typeof value === 'string' && value !== '') compact[key] = value;
+  }
+  if (tab.isBaseline === true) compact.isBaseline = true;
+  return compact;
+}
+
+function serializeGroupModeInput(input: GroupPlanInput): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    mode: input.mode,
+    scopeMode: input.scopeMode,
+    freedomMode: input.freedomMode,
+  };
+  if (input.parentCategoryKey !== null) payload.parentCategoryKey = input.parentCategoryKey;
+  payload.categories = input.categories.map((cat) => {
+    const entry: Record<string, unknown> = {
+      categoryKey: cat.categoryKey,
+      label: cat.label,
+      description: cat.description,
+    };
+    if (cat.excludeHints.length > 0) entry.excludeHints = cat.excludeHints;
+    return entry;
+  });
+  if (input.existingManualGroups.length > 0) payload.existingManualGroups = input.existingManualGroups;
+  if (input.recentCorrections.length > 0) payload.recentCorrections = input.recentCorrections;
+  payload.tabs = input.tabs.map(compactTabSignal);
+  return payload;
 }
 
 /** Serializes the GroupPlanInput payload with concise framing for the user prompt. */
 export function buildPromptText(input: GroupPlanInput): string {
-  return `Organize these tabs according to the system rules and return strict JSON.\n${JSON.stringify(input)}`;
+  const payload = input.mode === 'group' ? serializeGroupModeInput(input) : input;
+  return `Organize these tabs according to the system rules and return strict JSON.\n${JSON.stringify(payload)}`;
 }
 
 function parseRawPlanObject(raw: unknown): Record<string, unknown>[] {
@@ -265,13 +335,17 @@ function extractCandidates(
   const maxIndex = input.tabs.length;
 
   rawGroups.forEach((item, originalOrder) => {
-    const rawKey = typeof item.categoryKey === 'string' ? item.categoryKey : '';
-    const rawTitle = typeof item.title === 'string' ? item.title : '';
+    const isCompact = input.mode === 'group' && typeof item.target === 'string';
+    const rawKey = isCompact ? '' : (typeof item.categoryKey === 'string' ? item.categoryKey : '');
+    const rawTitle = isCompact ? (item.target as string) : (typeof item.title === 'string' ? item.title : '');
     const target = resolveGroupTarget(rawKey, rawTitle, lookups, input.mode);
     if (target.title.length === 0 || (!target.isManualTarget && target.title.length < GROUP_TITLE_MIN_LEN)) return;
 
+    const rawIndices = input.mode === 'group'
+      ? (Array.isArray(item.tabs) ? item.tabs : (Array.isArray(item.tabIndices) ? item.tabIndices : []))
+      : (Array.isArray(item.tabIndices) ? item.tabIndices : []);
     const validIndices: number[] = [];
-    for (const idx of Array.isArray(item.tabIndices) ? item.tabIndices : []) {
+    for (const idx of rawIndices) {
       if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < maxIndex && !seenIndices.has(idx)) {
         seenIndices.add(idx);
         validIndices.push(idx);
@@ -283,8 +357,10 @@ function extractCandidates(
       originalOrder,
       categoryKey: target.categoryKey,
       title: target.title,
-      isStandingBase: Boolean(item.isStandingBase),
-      purposeNote: truncateAtWordBoundary(typeof item.purposeNote === 'string' ? item.purposeNote : '', PURPOSE_NOTE_MAX_LEN),
+      isStandingBase: isCompact ? false : Boolean(item.isStandingBase),
+      purposeNote: isCompact
+        ? ''
+        : truncateAtWordBoundary(typeof item.purposeNote === 'string' ? item.purposeNote : '', PURPOSE_NOTE_MAX_LEN),
       tabIndices: validIndices,
       isInvented: target.isInvented,
       isManualTarget: target.isManualTarget,

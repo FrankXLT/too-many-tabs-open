@@ -28,8 +28,8 @@ export const MUTATION_LOCK_TTL_MS = 30_000;
 /** Gemini REST API base URL (v1beta). */
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-/** Default Gemini Flash model used when no model is explicitly selected. */
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+/** Default Gemini 4 model used when no model is explicitly selected. */
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 /** Hard timeout (ms) for Gemini REST calls before falling back to local rules. */
 export const GEMINI_TIMEOUT_MS = 25_000;

@@ -261,6 +261,9 @@ export interface GeminiRawModel {
   supportedGenerationMethods?: string[];
 }
 
+/** Thinking level supported for Gemini 4 organize requests. */
+export type GeminiThinkingLevel = 'MINIMAL' | 'LOW';
+
 /** Summary returned to UI callers after running an organize or clean action. */
 export interface OrganizeRunResult {
   engine: 'ai' | 'local';
@@ -272,6 +275,8 @@ export interface OrganizeRunResult {
   newGroupsCreated: number;
   fallbackReason?: string;
   modelUsed?: string;
+  thinkingLevel?: GeminiThinkingLevel;
+  elapsedMs?: number;
   emptyReason?: string;
 }
 

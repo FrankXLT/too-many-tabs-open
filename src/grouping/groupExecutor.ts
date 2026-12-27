@@ -2,7 +2,7 @@ import { DEFAULT_GEMINI_MODEL } from '../config/constants';
 import type {
   ActivityTone, CategoryEntry, EligibleTabInfo, FreedomMode, GroupPlanInput, GroupingPlan,
   ManualGroupTarget, OrganizeRunResult, ProtectedConfig, ProvenanceEntry,
-  ScopeMode, TabGroupColor, UndoTabRecord,
+  GeminiThinkingLevel, ScopeMode, TabGroupColor, UndoTabRecord,
 } from '../models/types';
 import { extractUrlSignals, isGroupableUrl, matchesProtectedDomain, redactUrl } from '../utils/urlUtils';
 import {
@@ -12,7 +12,7 @@ import {
 } from '../storage/localStore';
 import { appendActivity } from '../storage/activityLog';
 import { buildFourSignalTabs, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
-import { GeminiError, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
+import { GeminiError, getPreferredThinkingLevel, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
 import { applyCurrentGroupGravity, buildLocalGroupPlan } from './domainMatcher';
 
 const NON_GREY_COLORS: readonly TabGroupColor[] = ['blue', 'orange', 'green', 'purple', 'cyan', 'red', 'yellow', 'pink'];
@@ -341,20 +341,24 @@ export async function runOrganize(options?: {
   let engine: 'ai' | 'local' = 'local';
   let fallbackReason: string | undefined;
   let modelUsed: string | undefined;
+  const initialThinking = getPreferredThinkingLevel(modelId);
+  let activeThinking: GeminiThinkingLevel = initialThinking;
+  let elapsedMs: number | undefined;
   let plan: GroupingPlan;
-
   if (apiKey) {
     const startedAt = Date.now();
-    await logStep(`Calling ${modelId} (${freedomMode})...`);
+    await logStep(`Calling ${modelId} (thinking: ${initialThinking}, ${freedomMode})...`);
     try {
       plan = await requestGroupingPlan(apiKey, modelId, input, options?.fetchImpl, {
-        onSchemaRetry: (reason) => {
-          void logStep(`HTTP 400 on schema — retrying plain JSON (${redactSecret(reason, apiKey)}).`, 'warning');
-        },
+        onThinkingRetry: (reason, fallbackLevel) => { activeThinking = fallbackLevel; void logStep(`HTTP 400 on MINIMAL — retrying ${fallbackLevel} (${redactSecret(reason, apiKey)}).`, 'warning'); },
+        onSchemaRetry: (reason) => { void logStep(`HTTP 400 on schema — retrying plain JSON (${redactSecret(reason, apiKey)}).`, 'warning'); },
+        onComplete: (meta) => { activeThinking = meta.thinkingLevel; elapsedMs = meta.elapsedMs; },
       });
       engine = 'ai';
       modelUsed = modelId;
-      await logStep(`${modelId} returned ${plan.groups.length} groups in ${Date.now() - startedAt} ms.`, 'success');
+      const tookMs = elapsedMs ?? (Date.now() - startedAt);
+      elapsedMs = tookMs;
+      await logStep(`${modelId} (thinking: ${activeThinking}) returned ${plan.groups.length} groups in ${tookMs} ms.`, 'success');
     } catch (error) {
       const rawReason = error instanceof GeminiError ? error.message : 'Gemini grouping unavailable.';
       fallbackReason = redactSecret(rawReason, apiKey);
@@ -375,7 +379,7 @@ export async function runOrganize(options?: {
       engine, scopeMode, freedomMode, groupedCount: 0, skippedProtectedCount: ctx.skippedProtectedCount,
       unchangedCount: ctx.eligibleTabs.length, newGroupsCreated: 0,
       fallbackReason: 'Another tab operation is already in progress. Try again in a moment.',
-      ...(modelUsed ? { modelUsed } : {}),
+      ...(modelUsed ? { modelUsed, thinkingLevel: activeThinking, elapsedMs } : {}),
     };
   }
 
@@ -383,19 +387,14 @@ export async function runOrganize(options?: {
     const [previousProvenance, latestTaxonomy, liveGroups] = await Promise.all([getProvenance(), getTaxonomy(), queryTabGroupsSafe()]);
     const planned = planChromeMutations(finalPlan, ctx, engine);
     const verified = await verifyPlannedMutations(planned.moves, planned.undoRecords, liveGroups, latestTaxonomy.protectedTabs);
-    if (verified.undoRecords.length > 0) {
-      await pushUndoSnapshot({ kind: 'wave1-group', createdAt: new Date().toISOString(), tabs: verified.undoRecords, previousProvenance });
-    }
+    if (verified.undoRecords.length > 0) await pushUndoSnapshot({ kind: 'wave1-group', createdAt: new Date().toISOString(), tabs: verified.undoRecords, previousProvenance });
     const newGroupsCreated = await applyPlannedMoves(verified.moves, planned.provenancePatch);
-    await logStep(
-      verified.groupedCount > 0 ? `Applied ${verified.groupedCount} tab moves (${newGroupsCreated} new groups).` : 'All eligible tabs already organized.',
-      'success',
-    );
+    await logStep(verified.groupedCount > 0 ? `Applied ${verified.groupedCount} tab moves (${newGroupsCreated} new groups).` : 'All eligible tabs already organized.', 'success');
     return {
       engine, scopeMode, freedomMode, groupedCount: verified.groupedCount,
       skippedProtectedCount: ctx.skippedProtectedCount + verified.newlyProtectedCount,
       unchangedCount: ctx.eligibleTabs.length - verified.groupedCount, newGroupsCreated,
-      ...(fallbackReason ? { fallbackReason } : {}), ...(modelUsed ? { modelUsed } : {}),
+      ...(fallbackReason ? { fallbackReason } : {}), ...(modelUsed ? { modelUsed, thinkingLevel: activeThinking, elapsedMs } : {}),
     };
   } finally {
     await releaseMutationLock(lockToken);

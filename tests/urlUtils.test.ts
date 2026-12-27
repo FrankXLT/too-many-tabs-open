@@ -62,15 +62,122 @@ describe('extractUrlSignals', () => {
     expect(extractUrlSignals('https://calendar.google.com/calendar/r').subdomainHost).toBe('calendar.google.com');
   });
 
-  it('extracts pathStem capped at <= 3 segments with zero query or fragment', () => {
+  it('extracts pathStem capped at <= 4 segments with zero query or fragment', () => {
     const deep = extractUrlSignals('https://github.com/org/repo/issues/42/comments?token=secret#issue-1');
-    expect(deep.pathStem).toBe('/org/repo/issues');
+    expect(deep.pathStem).toBe('/org/repo/issues/42');
     expect(deep.redacted).toBe(true);
     expect(deep.isRestricted).toBe(false);
 
     const root = extractUrlSignals('https://example.com/?q=hello#top');
     expect(root.pathStem).toBe('/');
     expect(root.redacted).toBe(false);
+  });
+
+  it('redacts UUIDs, hex IDs, numeric IDs >= 4 digits, mixed opaque IDs, and base64url tokens while preserving natural slugs', () => {
+    const uuidSignals = extractUrlSignals('https://logs.example.com/app/123e4567-e89b-12d3-a456-426614174000/logs');
+    expect(uuidSignals.pathStem).toBe('/app/redacted/logs');
+    expect(uuidSignals.redacted).toBe(true);
+
+    const hex16 = extractUrlSignals('https://chat.example.com/c/674a1b2c3d4e5f60');
+    expect(hex16.pathStem).toBe('/c/redacted');
+    expect(hex16.redacted).toBe(true);
+
+    const commitSha = extractUrlSignals('https://git.example.com/repo/commit/deadbeef1234');
+    expect(commitSha.pathStem).toBe('/repo/commit/redacted');
+    expect(commitSha.redacted).toBe(true);
+
+    const longNum = extractUrlSignals('https://github.com/owner/repo/issues/1234');
+    expect(longNum.pathStem).toBe('/owner/repo/issues/redacted');
+    expect(longNum.redacted).toBe(true);
+
+    for (const [url, expectedStem] of [
+      ['https://github.com/owner/repo/issues/42', '/owner/repo/issues/42'],
+      ['https://mail.google.com/mail/u/0', '/mail/u/0'],
+      ['https://httpstat.example.com/status/202', '/status/202'],
+    ] as const) {
+      const shortNum = extractUrlSignals(url);
+      expect(shortNum.pathStem).toBe(expectedStem);
+      expect(shortNum.redacted).toBe(false);
+    }
+
+    const sheet = extractUrlSignals('https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit');
+    expect(sheet.pathStem).toBe('/spreadsheets/d/redacted/edit');
+    expect(sheet.redacted).toBe(true);
+
+    const asin = extractUrlSignals('https://shop.example.com/dp/B09G9FPHY6');
+    expect(asin.pathStem).toBe('/dp/redacted');
+    expect(asin.redacted).toBe(true);
+
+    const video = extractUrlSignals('https://video.example.com/watch/dQw4w9WgXcQ');
+    expect(video.pathStem).toBe('/watch/redacted');
+    expect(video.redacted).toBe(true);
+
+    const b64 = extractUrlSignals('https://files.example.com/share/AbCdEfGhIjKlMnOp/settings');
+    expect(b64.pathStem).toBe('/share/redacted/settings');
+    expect(b64.redacted).toBe(true);
+
+    for (const slugPath of [
+      '/blog/iphone-16-pro',
+      '/docs/getting-started-with-typescript',
+      '/blog/q4-2026-roadmap',
+      '/privacy_policy_overview',
+      '/acknowledgements',
+      '/docs/GettingStartedGuide',
+      '/files/report.pdf',
+    ]) {
+      const slugSignals = extractUrlSignals(`https://example.com${slugPath}`);
+      expect(slugSignals.pathStem).toBe(slugPath);
+      expect(slugSignals.redacted).toBe(false);
+    }
+  });
+
+  it('redacts hyphenated tokens, Google API keys, padded base64, and percent-encoded segments while keeping filenames intact', () => {
+    for (const token of [
+      'xoxb-123456789-123456789-AbCdEfGhIjKl',
+      'sk-proj-AbCdEf123456789012345678',
+      '1Bxi-abc-9FMdKvBdBZjgmUUqptlbs74OgvE2upms',
+      'tok-AbCdEfGhIjKlMnOp',
+      'AIzaSyB9xK2m4pQ7-abc-rT5vW8yZ1n',
+    ]) {
+      const signals = extractUrlSignals(`https://api.example.com/v1/${token}/status`);
+      expect(signals.pathStem).toBe('/v1/redacted/status');
+      expect(signals.redacted).toBe(true);
+    }
+
+    const paddedB64 = extractUrlSignals('https://files.example.com/download/aB3dE5fG7hI9jK1lM2nO3pQ==');
+    expect(paddedB64.pathStem).toBe('/download/redacted');
+    expect(paddedB64.redacted).toBe(true);
+
+    const encodedJwt = extractUrlSignals('https://app.example.com/auth/eyJhbGciOiJIUzI1NiJ9%2Epayload99');
+    expect(encodedJwt.pathStem).toBe('/auth/redacted');
+    expect(encodedJwt.redacted).toBe(true);
+
+    const encodedUuid = extractUrlSignals('https://app.example.com/app/123e4567%2De89b%2D12d3%2Da456%2D426614174000/logs');
+    expect(encodedUuid.pathStem).toBe('/app/redacted/logs');
+    expect(encodedUuid.redacted).toBe(true);
+
+    const filename = extractUrlSignals('https://cdn.example.com/files/report.pdf');
+    expect(filename.pathStem).toBe('/files/report.pdf');
+    expect(filename.redacted).toBe(false);
+  });
+
+  it('collapses consecutive redacted segments and caps pathStem at <= 80 chars', () => {
+    const collapsed = extractUrlSignals('https://example.com/docs/12345/67890/settings');
+    expect(collapsed.pathStem).toBe('/docs/redacted/settings');
+    expect(collapsed.redacted).toBe(true);
+
+    const veryLong = extractUrlSignals(
+      `https://example.com/${'alpha-segment-'.repeat(3)}/${'beta-segment-'.repeat(3)}/tail`,
+    );
+    expect(veryLong.pathStem.length).toBeLessThanOrEqual(80);
+    expect(veryLong.pathStem.endsWith('/')).toBe(false);
+
+    const slashBoundary = extractUrlSignals(
+      `https://example.com/${'g'.repeat(78)}/next/segment`,
+    );
+    expect(slashBoundary.pathStem).toBe(`/${'g'.repeat(78)}`);
+    expect(slashBoundary.pathStem.length).toBe(79);
+    expect(slashBoundary.redacted).toBe(false);
   });
 
   it('computes registrableDomain for multi-part suffixes, .lan hosts, IPv4, and localhost', () => {
@@ -135,7 +242,7 @@ describe('matchesProtectedDomain', () => {
 
     const signals = extractUrlSignals('https://app.example.com/auth;jsessionid=abc/eyJhbGciOiJIUzI1NiJ9.payload99/view');
     expect(signals.redacted).toBe(true);
-    expect(signals.pathStem).toBe('/auth/[redacted]/view');
+    expect(signals.pathStem).toBe('/auth/redacted/view');
     expect(signals.pathStem).not.toContain('jsessionid');
     expect(signals.pathStem).not.toContain('eyJhbGci');
   });

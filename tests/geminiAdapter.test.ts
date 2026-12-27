@@ -3,18 +3,20 @@ import {
   GeminiError,
   filterAndSortModels,
   filterCachedModels,
+  getModelSpeedHint,
+  getPreferredThinkingLevel,
   requestGroupingPlan,
   verifyAndLoadModels,
 } from '../src/ai/geminiAdapter';
-import { GROUPING_PLAN_SCHEMA } from '../src/ai/promptBuilder';
+import { COMPACT_GROUP_PLAN_SCHEMA, GROUPING_PLAN_SCHEMA } from '../src/ai/promptBuilder';
 import type { CachedModelEntry, GeminiRawModel, GroupPlanInput } from '../src/models/types';
 
-function makePlanInput(): GroupPlanInput {
+function makePlanInput(mode: GroupPlanInput['mode'] = 'group'): GroupPlanInput {
   return {
-    mode: 'group',
+    mode,
     scopeMode: 'organize_ungrouped',
     freedomMode: 'balanced',
-    parentCategoryKey: null,
+    parentCategoryKey: mode === 'split' ? 'work-and-projects' : null,
     categories: [
       {
         categoryKey: 'work-and-projects',
@@ -65,17 +67,23 @@ function makeValidPlanPayload(): Record<string, unknown> {
   };
 }
 
+function makeCandidatePayload(text = JSON.stringify(makeValidPlanPayload())): Record<string, unknown> {
+  return { candidates: [{ content: { parts: [{ text }] } }] };
+}
+
 describe('filterAndSortModels', () => {
-  it('enforces strict Gemini 2/3/4 text filtering and strips non-text/retired variants', () => {
+  it('enforces Gemini 4-only filtering, strips retired/excluded variants, and sorts fastest-first', () => {
     const raw: GeminiRawModel[] = [
-      { name: 'models/gemini-4.0-pro', displayName: 'Gemini 4 Pro', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-3.0-flash', displayName: 'Gemini 3 Flash', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-preview', displayName: 'Flash 2.5 Preview', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash', displayName: 'Flash 2.5', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-lite', displayName: 'Flash Lite 2.5', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.0-flash-lite', displayName: 'Flash Lite 2.0', supportedGenerationMethods: ['generateContent'] },
-      // Retired Gemini 1.x & non-text/excluded variants:
+      { name: 'models/gemini-4-neon', displayName: 'Gemini 4 Neon', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-helium', displayName: 'Gemini Helium', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-helium', displayName: 'Gemini 4 Helium', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-carbon', displayName: 'Gemini 4 Carbon', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', supportedGenerationMethods: ['generateContent'] },
+      // Deprecated Gemini 4 Argon + legacy Gemini 1.x/2.x/3.x + non-text/excluded variants:
+      { name: 'models/gemini-4-argon', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-3.0-flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-1.5-flash', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-1.5-pro', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemma-3-27b-it', supportedGenerationMethods: ['generateContent'] },
@@ -86,69 +94,71 @@ describe('filterAndSortModels', () => {
       { name: 'models/text-embedding-004', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/imagen-3.0-generate-002', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/veo-2.0-generate-001', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-tts', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-audio', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-native-audio-preview', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.0-flash-live-001', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-image', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-vision-preview', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-robotics-er-1.5-preview', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-computer-use-preview', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-deep-research-preview', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-customtools', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-tuning', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.0-flash-thinking-exp-01-21', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-tts', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-audio', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-native-audio-preview', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-live-001', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-image', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-vision-preview', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-robotics-preview', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-deep-research-preview', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-tuning', supportedGenerationMethods: ['generateContent'] },
     ];
 
     const sorted = filterAndSortModels(raw);
     expect(sorted.map((m) => m.id)).toEqual([
-      'gemini-2.5-flash-lite',
-      'gemini-2.0-flash-lite',
-      'gemini-3.0-flash',
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-preview',
-      'gemini-4.0-pro',
-      'gemini-2.5-pro',
+      'gemini-4-hydrogen',
+      'gemini-4-carbon',
+      'gemini-4-helium',
+      'gemini-helium',
+      'gemini-4-neon',
     ]);
-    expect(sorted[0]?.isFastTier).toBe(true);
-    expect(sorted[6]?.isFastTier).toBe(false);
+    expect(sorted.map((m) => m.isFastTier)).toEqual([true, false, true, true, false]);
+    expect(sorted.map((m) => getModelSpeedHint(m.id))).toEqual([
+      'Fast default',
+      'Balanced',
+      'Fast · Minimal thinking',
+      'Fast · Minimal thinking',
+      'Deep reasoning',
+    ]);
+    expect(getModelSpeedHint('gemini-4-other')).toBe('Gemini 4');
   });
 
   it('deduplicates -latest and dated/numeric aliases when base ID exists, but keeps orphan dated previews', () => {
     const raw: GeminiRawModel[] = [
-      { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-latest', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-001', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-05-20', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-20250520', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-09-2025', supportedGenerationMethods: ['generateContent'] },
-      { name: 'models/gemini-2.5-flash-preview-05-20', supportedGenerationMethods: ['generateContent'] },
-      // No base gemini-3.5-flash or gemini-3.5-flash-preview exists: keep dated preview.
-      { name: 'models/gemini-3.5-flash-preview-06-17', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-latest', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-001', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-05-20', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-20260520', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-hydrogen-preview-05-20', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-4-carbon-preview-06-17', supportedGenerationMethods: ['generateContent'] },
     ];
 
     expect(filterAndSortModels(raw).map((m) => m.id)).toEqual([
-      'gemini-3.5-flash-preview-06-17',
-      'gemini-2.5-flash',
+      'gemini-4-hydrogen',
+      'gemini-4-carbon-preview-06-17',
     ]);
   });
 });
 
 describe('filterCachedModels', () => {
-  it('strips stale retired, non-text, and alias entries from cached models and re-sorts', () => {
+  it('strips stale 1/2/3, argon, non-text, and alias entries from cached models and re-sorts', () => {
     const cached: CachedModelEntry[] = [
       { id: 'gemini-1.5-flash', displayName: 'Old 1.5 Flash', isFastTier: true },
+      { id: 'gemini-2.5-flash', displayName: 'Old 2.5 Flash', isFastTier: true },
+      { id: 'gemini-3.0-flash', displayName: 'Old 3.0 Flash', isFastTier: true },
+      { id: 'gemini-4-argon', displayName: 'Argon', isFastTier: false },
       { id: 'gemma-3-12b-it', displayName: 'Gemma', isFastTier: false },
-      { id: 'gemini-2.5-flash-tts', displayName: 'TTS', isFastTier: true },
-      { id: 'gemini-2.5-flash-001', displayName: 'Flash 001', isFastTier: true },
-      { id: 'gemini-2.5-pro', displayName: 'Pro 2.5', isFastTier: false },
-      { id: 'gemini-2.5-flash', displayName: 'Flash 2.5', isFastTier: true },
+      { id: 'gemini-4-hydrogen-tts', displayName: 'TTS', isFastTier: true },
+      { id: 'gemini-4-hydrogen-001', displayName: 'Hydrogen 001', isFastTier: true },
+      { id: 'gemini-4-carbon', displayName: 'Carbon', isFastTier: true },
+      { id: 'gemini-4-hydrogen', displayName: 'Hydrogen', isFastTier: false },
     ];
 
     expect(filterCachedModels(cached)).toEqual([
-      { id: 'gemini-2.5-flash', displayName: 'Flash 2.5', isFastTier: true },
-      { id: 'gemini-2.5-pro', displayName: 'Pro 2.5', isFastTier: false },
+      { id: 'gemini-4-hydrogen', displayName: 'Hydrogen', isFastTier: true },
+      { id: 'gemini-4-carbon', displayName: 'Carbon', isFastTier: false },
     ]);
   });
 });
@@ -158,13 +168,13 @@ describe('verifyAndLoadModels', () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(
         makeJsonResponse({
-          models: [{ name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] }],
+          models: [{ name: 'models/gemini-4-carbon', supportedGenerationMethods: ['generateContent'] }],
           nextPageToken: 'page-2-tok',
         }),
       )
       .mockResolvedValueOnce(
         makeJsonResponse({
-          models: [{ name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] }],
+          models: [{ name: 'models/gemini-4-hydrogen', supportedGenerationMethods: ['generateContent'] }],
         }),
       );
 
@@ -178,7 +188,7 @@ describe('verifyAndLoadModels', () => {
     expect(String(secondUrl)).not.toContain('key=');
     expect((firstInit?.headers as Record<string, string>)['x-goog-api-key']).toBe('secret-api-key-123');
     expect((secondInit?.headers as Record<string, string>)['x-goog-api-key']).toBe('secret-api-key-123');
-    expect(models.map((m) => m.id)).toEqual(['gemini-2.5-flash-lite', 'gemini-2.5-pro']);
+    expect(models.map((m) => m.id)).toEqual(['gemini-4-hydrogen', 'gemini-4-carbon']);
   });
 
   it('rejects empty key with GeminiError(unauthorized) without calling fetch', async () => {
@@ -208,23 +218,19 @@ describe('verifyAndLoadModels', () => {
     expect((caught as GeminiError).message).not.toContain(secret);
   });
 
-  it('maps 429 to quota with zero retries (fetch called exactly once)', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(makeJsonResponse({}, 429));
-
-    await expect(verifyAndLoadModels('valid-key', fetchMock)).rejects.toMatchObject({
+  it('maps 429 to quota with zero retries and AbortError to timeout', async () => {
+    const fetchQuota = vi.fn<typeof fetch>().mockResolvedValueOnce(makeJsonResponse({}, 429));
+    await expect(verifyAndLoadModels('valid-key', fetchQuota)).rejects.toMatchObject({
       name: 'GeminiError',
       kind: 'quota',
       status: 429,
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
+    expect(fetchQuota).toHaveBeenCalledTimes(1);
 
-  it('maps AbortError to GeminiError(timeout)', async () => {
     const abortErr = new Error('The operation was aborted');
     abortErr.name = 'AbortError';
-    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(abortErr);
-
-    await expect(verifyAndLoadModels('valid-key', fetchMock)).rejects.toMatchObject({
+    const fetchTimeout = vi.fn<typeof fetch>().mockRejectedValueOnce(abortErr);
+    await expect(verifyAndLoadModels('valid-key', fetchTimeout)).rejects.toMatchObject({
       name: 'GeminiError',
       kind: 'timeout',
     });
@@ -232,90 +238,182 @@ describe('verifyAndLoadModels', () => {
 });
 
 describe('requestGroupingPlan', () => {
-  it('posts structured JSON schema config, skips thought parts, and strips markdown fences', async () => {
+  it('posts mode-aware schema (compact for group, full for split), skips thought parts, and strips fences', async () => {
     const fencedJson = `\`\`\`json\n${JSON.stringify({
-      groups: [
-        {
-          categoryKey: 'work-and-projects',
-          title: 'Work and Projects',
-          isStandingBase: true,
-          purposeNote: 'Active sprint board',
-          tabIndices: [0, 0, 99],
-        },
-      ],
-    })}\n\`\`\``;
-
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      makeJsonResponse({
-        candidates: [
-          {
-            content: {
-              parts: [
-                { thought: true, text: 'Internal reasoning should be skipped {not json' },
-                { text: fencedJson },
-              ],
-            },
-          },
-        ],
-      }),
-    );
-
-    const plan = await requestGroupingPlan('my-key', 'models/gemini-2.5-flash', makePlanInput(), fetchMock);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    const [url, init] = fetchMock.mock.calls[0]!;
-    expect(String(url)).toMatch(/\/models\/gemini-2\.5-flash:generateContent$/);
-    expect(String(url)).not.toContain('key=');
-    expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe('my-key');
-
-    const parsedBody = JSON.parse(String(init?.body)) as {
-      generationConfig: Record<string, unknown>;
-    };
-    expect(parsedBody.generationConfig.responseMimeType).toBe('application/json');
-    expect(parsedBody.generationConfig.responseJsonSchema).toEqual(GROUPING_PLAN_SCHEMA);
-    expect('temperature' in parsedBody.generationConfig).toBe(false);
-
-    expect(plan.groups).toEqual([
-      {
+      groups: [{
         categoryKey: 'work-and-projects',
         title: 'Work and Projects',
         isStandingBase: true,
         purposeNote: 'Active sprint board',
-        tabIndices: [0],
-      },
-    ]);
+        tabIndices: [0, 0, 99],
+      }],
+    })}\n\`\`\``;
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse({
+        candidates: [{
+          content: {
+            parts: [
+              { thought: true, text: 'Internal reasoning should be skipped {not json' },
+              { text: fencedJson },
+            ],
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(makeJsonResponse(makeCandidatePayload()));
+    const onComplete = vi.fn();
+
+    const groupPlan = await requestGroupingPlan(
+      'my-key',
+      'models/gemini-4-hydrogen',
+      makePlanInput('group'),
+      fetchMock,
+      { onComplete },
+    );
+    await requestGroupingPlan('my-key', 'gemini-4-hydrogen', makePlanInput('split'), fetchMock);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const [url, groupInit] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toMatch(/\/models\/gemini-4-hydrogen:generateContent$/);
+    expect(String(url)).not.toContain('key=');
+    expect((groupInit?.headers as Record<string, string>)['x-goog-api-key']).toBe('my-key');
+
+    const groupBody = JSON.parse(String(groupInit?.body)) as { generationConfig: Record<string, unknown> };
+    expect(groupBody.generationConfig.responseMimeType).toBe('application/json');
+    expect(groupBody.generationConfig.responseJsonSchema).toEqual(COMPACT_GROUP_PLAN_SCHEMA);
+    expect(JSON.stringify(groupBody.generationConfig.responseJsonSchema)).toContain('target');
+    expect(JSON.stringify(groupBody.generationConfig.responseJsonSchema)).toContain('tabs');
+    expect('temperature' in groupBody.generationConfig).toBe(false);
+
+    const splitBody = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)) as {
+      generationConfig: Record<string, unknown>;
+    };
+    expect(splitBody.generationConfig.responseJsonSchema).toEqual(GROUPING_PLAN_SCHEMA);
+
+    expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
+      modelId: 'gemini-4-hydrogen',
+      thinkingLevel: 'LOW',
+    }));
+    expect(groupPlan.groups).toEqual([{
+      categoryKey: 'work-and-projects',
+      title: 'Work and Projects',
+      isStandingBase: true,
+      purposeNote: 'Active sprint board',
+      tabIndices: [0],
+    }]);
   });
 
-  it('retries ONCE without responseJsonSchema on HTTP 400 and invokes onSchemaRetry', async () => {
-    const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        makeJsonResponse({ error: { message: 'Schema field additionalProperties is not supported.' } }, 400),
-      )
-      .mockResolvedValueOnce(
-        makeJsonResponse({
-          candidates: [{ content: { parts: [{ text: JSON.stringify(makeValidPlanPayload()) }] } }],
-        }),
-      );
-    const onSchemaRetry = vi.fn<(reason: string) => void>();
+  it.each([
+    ['gemini-4-helium', 'MINIMAL'],
+    ['gemini-helium', 'MINIMAL'],
+    ['gemini-4-hydrogen', 'LOW'],
+    ['gemini-4-carbon', 'LOW'],
+    ['gemini-4-neon', 'LOW'],
+    ['gemini-4-other', 'LOW'],
+  ] as const)('sends thinkingLevel %s for %s without thinkingBudget', async (modelId, expectedLevel) => {
+    expect(getPreferredThinkingLevel(modelId)).toBe(expectedLevel);
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(makeJsonResponse(makeCandidatePayload()));
 
-    const plan = await requestGroupingPlan('my-key', 'gemini-2.5-flash', makePlanInput(), fetchMock, { onSchemaRetry });
+    await requestGroupingPlan('my-key', modelId, makePlanInput(), fetchMock);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+      generationConfig: Record<string, unknown>;
+    };
+    expect(body.generationConfig.thinkingConfig).toEqual({
+      thinkingLevel: expectedLevel,
+      includeThoughts: false,
+    });
+    expect('thinkingBudget' in body.generationConfig).toBe(false);
+    expect('thinkingBudget' in (body.generationConfig.thinkingConfig as Record<string, unknown>)).toBe(false);
+  });
+
+  it('downgrades MINIMAL to LOW on HTTP 400 rejecting MINIMAL (keeping responseJsonSchema)', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse({ error: { message: 'thinkingLevel MINIMAL is not supported.' } }, 400))
+      .mockResolvedValueOnce(makeJsonResponse(makeCandidatePayload()));
+    const onThinkingRetry = vi.fn();
+    const onSchemaRetry = vi.fn();
+    const onComplete = vi.fn();
+
+    const plan = await requestGroupingPlan('my-key', 'gemini-4-helium', makePlanInput(), fetchMock, {
+      onThinkingRetry,
+      onSchemaRetry,
+      onComplete,
+    });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(onSchemaRetry).toHaveBeenCalledTimes(1);
-    expect(onSchemaRetry.mock.calls[0]?.[0]).toContain('HTTP 400');
+    expect(onThinkingRetry).toHaveBeenCalledWith(expect.stringContaining('MINIMAL'), 'LOW');
+    expect(onSchemaRetry).not.toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({
+      modelId: 'gemini-4-helium',
+      thinkingLevel: 'LOW',
+    }));
 
     const retryBody = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)) as {
+      generationConfig: Record<string, unknown>;
+    };
+    expect(retryBody.generationConfig.thinkingConfig).toEqual({ thinkingLevel: 'LOW', includeThoughts: false });
+    expect(retryBody.generationConfig.responseJsonSchema).toEqual(COMPACT_GROUP_PLAN_SCHEMA);
+    expect(plan.groups).toHaveLength(1);
+  });
+
+  it('recovers on 3rd attempt when first 400 rejects MINIMAL and second 400 rejects schema', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(makeJsonResponse({ error: { message: 'thinkingConfig MINIMAL unsupported' } }, 400))
+      .mockResolvedValueOnce(makeJsonResponse({ error: { message: 'responseJsonSchema additionalProperties invalid' } }, 400))
+      .mockResolvedValueOnce(makeJsonResponse(makeCandidatePayload()));
+    const onThinkingRetry = vi.fn();
+    const onSchemaRetry = vi.fn();
+    const onComplete = vi.fn();
+
+    const plan = await requestGroupingPlan('my-key', 'gemini-4-helium', makePlanInput(), fetchMock, {
+      onThinkingRetry,
+      onSchemaRetry,
+      onComplete,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onThinkingRetry).toHaveBeenCalledTimes(1);
+    expect(onSchemaRetry).toHaveBeenCalledTimes(1);
+    expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ thinkingLevel: 'LOW' }));
+
+    const thirdBody = JSON.parse(String(fetchMock.mock.calls[2]![1]?.body)) as {
       systemInstruction: { parts: Array<{ text: string }> };
       generationConfig: Record<string, unknown>;
     };
-    expect(retryBody.generationConfig).toEqual({ responseMimeType: 'application/json' });
-    expect('responseJsonSchema' in retryBody.generationConfig).toBe(false);
-    expect(retryBody.systemInstruction.parts[0]?.text).toContain(
-      `Return strict JSON matching this JSON Schema:\n${JSON.stringify(GROUPING_PLAN_SCHEMA)}`,
+    expect(thirdBody.generationConfig).toEqual({
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: false },
+    });
+    expect('responseJsonSchema' in thirdBody.generationConfig).toBe(false);
+    expect(thirdBody.systemInstruction.parts[0]?.text).toContain(
+      `Return strict JSON matching this JSON Schema:\n${JSON.stringify(COMPACT_GROUP_PLAN_SCHEMA)}`,
     );
     expect(plan.groups).toHaveLength(1);
   });
 
-  it('surfaces sanitized HTTP 400 detail without key if retry also fails (max 2 attempts)', async () => {
+  it('retries once on gemini-4-hydrogen with LOW + plain JSON when HTTP 400 rejects schema', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        makeJsonResponse({ error: { message: 'Schema field additionalProperties is not supported.' } }, 400),
+      )
+      .mockResolvedValueOnce(makeJsonResponse(makeCandidatePayload()));
+    const onSchemaRetry = vi.fn();
+
+    const plan = await requestGroupingPlan('my-key', 'gemini-4-hydrogen', makePlanInput(), fetchMock, { onSchemaRetry });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onSchemaRetry).toHaveBeenCalledTimes(1);
+    const retryBody = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)) as {
+      systemInstruction: { parts: Array<{ text: string }> };
+      generationConfig: Record<string, unknown>;
+    };
+    expect(retryBody.generationConfig).toEqual({
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'LOW', includeThoughts: false },
+    });
+    expect(retryBody.systemInstruction.parts[0]?.text).toContain(
+      `Return strict JSON matching this JSON Schema:\n${JSON.stringify(COMPACT_GROUP_PLAN_SCHEMA)}`,
+    );
+    expect(plan.groups).toHaveLength(1);
+  });
+
+  it('surfaces sanitized HTTP 400 detail without key if retry also fails (max 2 attempts on hydrogen)', async () => {
     const secret = 'AIzaSySecretKeyNeverLeak400';
     const longDetail = `Invalid   payload   for key=${secret}   ${'x'.repeat(240)}`;
     const fetchMock = vi.fn<typeof fetch>()
@@ -324,7 +422,7 @@ describe('requestGroupingPlan', () => {
 
     let caught: unknown;
     try {
-      await requestGroupingPlan(secret, 'gemini-2.5-flash', makePlanInput(), fetchMock);
+      await requestGroupingPlan(secret, 'gemini-4-hydrogen', makePlanInput(), fetchMock);
     } catch (err) {
       caught = err;
     }
@@ -341,19 +439,49 @@ describe('requestGroupingPlan', () => {
     expect(detailPart.length).toBeLessThanOrEqual(180);
   });
 
-  it('performs zero retries on 429 or malformed candidate JSON', async () => {
-    const fetchQuota = vi.fn<typeof fetch>().mockResolvedValueOnce(makeJsonResponse({}, 429));
-    await expect(
-      requestGroupingPlan('my-key', 'gemini-2.5-flash', makePlanInput(), fetchQuota),
-    ).rejects.toMatchObject({ kind: 'quota', status: 429 });
-    expect(fetchQuota).toHaveBeenCalledTimes(1);
+  it('performs zero retries on 401/403/429/500/timeout/network or malformed candidate JSON', async () => {
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    const cases: Array<{ setup: () => Promise<Response>; expectedKind: string }> = [
+      { setup: () => Promise.resolve(makeJsonResponse({}, 401)), expectedKind: 'unauthorized' },
+      { setup: () => Promise.resolve(makeJsonResponse({}, 403)), expectedKind: 'forbidden' },
+      { setup: () => Promise.resolve(makeJsonResponse({}, 429)), expectedKind: 'quota' },
+      { setup: () => Promise.resolve(makeJsonResponse({}, 500)), expectedKind: 'http' },
+      { setup: () => Promise.reject(abortErr), expectedKind: 'timeout' },
+      { setup: () => Promise.reject(new TypeError('Failed to fetch')), expectedKind: 'network' },
+    ];
+
+    for (const { setup, expectedKind } of cases) {
+      const fetchMock = vi.fn<typeof fetch>().mockImplementationOnce(setup);
+      await expect(
+        requestGroupingPlan('my-key', 'gemini-4-helium', makePlanInput(), fetchMock),
+      ).rejects.toMatchObject({ name: 'GeminiError', kind: expectedKind });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
 
     const fetchMalformed = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      makeJsonResponse({ candidates: [{ content: { parts: [{ text: '{not-valid-json' }] } }] }),
+      makeJsonResponse(makeCandidatePayload('{not-valid-json')),
     );
     await expect(
-      requestGroupingPlan('my-key', 'gemini-2.5-flash', makePlanInput(), fetchMalformed),
+      requestGroupingPlan('my-key', 'gemini-4-hydrogen', makePlanInput(), fetchMalformed),
     ).rejects.toMatchObject({ name: 'GeminiError', kind: 'invalid_response' });
     expect(fetchMalformed).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws timeout without retrying HTTP 400 once the 25s deadline has elapsed', async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchMock = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      now += 25_000;
+      return makeJsonResponse({ error: { message: 'Schema unsupported' } }, 400);
+    });
+    try {
+      await expect(
+        requestGroupingPlan('my-key', 'gemini-4-hydrogen', makePlanInput(), fetchMock),
+      ).rejects.toMatchObject({ name: 'GeminiError', kind: 'timeout' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
