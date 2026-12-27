@@ -1,0 +1,150 @@
+import type {
+  CategoryEntry,
+  CorrectionLedgerEnvelope,
+  Preferences,
+  ProtectedConfig,
+  TabGroupColor,
+  TaxonomyEnvelope,
+} from '../models/types';
+
+/** Current persisted envelope schema version. */
+export const SCHEMA_VERSION = 1 as const;
+
+/** Maximum snapshots retained in the session Undo ring buffer. */
+export const UNDO_STACK_MAX = 5;
+
+/** Maximum entries retained in the correction ledger. */
+export const CORRECTION_LEDGER_MAX = 100;
+
+/** Minimum active dwell time (ms) before recording tab context/thumbnails. */
+export const DWELL_MS = 1500;
+
+/** Soft cap (6 MB) for locally cached tab thumbnails in `chrome.storage.local`. */
+export const THUMB_LRU_MAX_BYTES = 6 * 1024 * 1024;
+
+/** TTL (ms) for the session mutation lock guarding batch tab moves. */
+export const MUTATION_LOCK_TTL_MS = 30_000;
+
+/** Gemini REST API base URL (v1beta). */
+export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+/** Default Gemini Flash model used when no model is explicitly selected. */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
+/** Hard timeout (ms) for Gemini REST calls before falling back to local rules. */
+export const GEMINI_TIMEOUT_MS = 8000;
+
+/** Group title and purpose note validation bounds. */
+export const GROUP_TITLE_MIN_LEN = 2;
+export const GROUP_TITLE_MAX_LEN = 36;
+export const PURPOSE_NOTE_MAX_LEN = 120;
+
+/** Canonical `chrome.storage.local` and `chrome.storage.session` keys. */
+export const STORAGE_KEYS = {
+  local: {
+    device: 'tmto:device',
+    secrets: 'tmto:secrets',
+    modelCache: 'tmto:modelCache',
+    preferences: 'tmto:preferences',
+    taxonomy: 'tmto:taxonomy',
+    correctionLedger: 'tmto:correctionLedger',
+    syncQueue: 'tmto:syncQueue',
+  },
+  session: {
+    provenance: 'tmto:provenance',
+    undoStack: 'tmto:undoStack',
+    mutationLock: 'tmto:mutationLock',
+  },
+} as const;
+
+/** All 9 valid Chrome tab group colors (`chrome.tabGroups.ColorEnum`). */
+export const TAB_GROUP_COLORS: readonly TabGroupColor[] = [
+  'grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange',
+] as const;
+
+/** Authentic Chrome daylight Material hex swatches for each tab group color. */
+export const TAB_GROUP_COLOR_HEX: Record<TabGroupColor, string> = {
+  grey: '#5F6368',
+  blue: '#1A73E8',
+  red: '#D93025',
+  yellow: '#F9AB00',
+  green: '#1E8E3E',
+  pink: '#E52592',
+  purple: '#9334E6',
+  cyan: '#12B5CB',
+  orange: '#E8710A',
+};
+
+/** Default protected-tab rules applied before any grouping or cleanup. */
+export const DEFAULT_PROTECTED_TABS: ProtectedConfig = {
+  ignorePinned: true,
+  ignoreAudible: true,
+  protectedDomains: ['router.lan', 'ha-dev.lan', '*.internal'],
+};
+
+/** Default freedom and scope preferences. */
+export const DEFAULT_PREFERENCES: Preferences = {
+  freedomMode: 'balanced',
+  scopeMode: 'organize_ungrouped',
+};
+
+const DEFAULT_CATEGORY_SPECS: ReadonlyArray<
+  readonly [key: string, label: string, color: TabGroupColor, enabled: boolean, desc: string]
+> = [
+  ['work-and-projects', 'Work and Projects', 'blue', true, 'Work documents, spreadsheets, slides, project boards, dashboards, and dev tools.'],
+  ['shopping-and-deals', 'Shopping and Deals', 'orange', true, 'Store listings, price checks, carts, buyer reviews, and order tracking.'],
+  ['finance-and-bills', 'Finance and Bills', 'green', true, 'Banking, credit cards, utility bills, taxes, insurance, and investments.'],
+  ['reading-and-research', 'Reading and Research', 'purple', true, 'News, long-form articles, how-to guides, wikis, recipes, and reference lookups.'],
+  ['inbox-and-social', 'Inbox and Social', 'cyan', true, 'Email, calendars, messaging, forums, and social feeds.'],
+  ['media-and-entertainment', 'Media and Entertainment', 'red', true, 'Streaming video, music, podcasts, gaming, and sports.'],
+  ['travel-and-plans', 'Travel and Plans', 'yellow', true, 'Maps, flights, hotels, restaurants, events, and local errands.'],
+  ['school-and-learning', 'School and Learning', 'pink', false, 'Courses, tutorials, study portals, and assignments.'],
+];
+
+/** Eight universal starter categories from SPECIFICATIONS.md §3.1. */
+export const DEFAULT_CATEGORIES: readonly CategoryEntry[] = DEFAULT_CATEGORY_SPECS.map(
+  ([categoryKey, label, color, enabled, description]) => ({
+    categoryKey,
+    label,
+    enabled,
+    description,
+    excludeHints: [],
+    color,
+    bookmarkFolderPath: `Bookmarks bar/TMTO/${label}`,
+    matchDomains: [],
+    keywords: [],
+    lastActiveAt: null,
+  }),
+);
+
+/** Creates a fresh deep copy of the default taxonomy envelope for the given device ID. */
+export function createDefaultTaxonomy(deviceId: string): TaxonomyEnvelope {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    revision: 1,
+    updatedAt: new Date().toISOString(),
+    originDeviceId: deviceId,
+    protectedTabs: {
+      ignorePinned: DEFAULT_PROTECTED_TABS.ignorePinned,
+      ignoreAudible: DEFAULT_PROTECTED_TABS.ignoreAudible,
+      protectedDomains: [...DEFAULT_PROTECTED_TABS.protectedDomains],
+    },
+    categories: DEFAULT_CATEGORIES.map((category) => ({
+      ...category,
+      excludeHints: [...category.excludeHints],
+      matchDomains: [...category.matchDomains],
+      keywords: [...category.keywords],
+    })),
+  };
+}
+
+/** Creates a fresh default correction ledger envelope for the given device ID. */
+export function createDefaultCorrectionLedger(deviceId: string): CorrectionLedgerEnvelope {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    revision: 1,
+    updatedAt: new Date().toISOString(),
+    originDeviceId: deviceId,
+    correctionLedger: [],
+  };
+}

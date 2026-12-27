@@ -1,0 +1,436 @@
+import {
+  DEFAULT_PREFERENCES,
+  MUTATION_LOCK_TTL_MS,
+  STORAGE_KEYS,
+  UNDO_STACK_MAX,
+  createDefaultCorrectionLedger,
+  createDefaultTaxonomy,
+} from '../config/constants';
+import type {
+  CorrectionLedgerEnvelope,
+  DeviceInfo,
+  FreedomMode,
+  ModelCache,
+  MutationLock,
+  Preferences,
+  ProvenanceEntry,
+  ScopeMode,
+  SecretsStore,
+  SyncQueueState,
+  TaxonomyEnvelope,
+  UndoSnapshot,
+} from '../models/types';
+import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
+
+const FORBIDDEN_EXPORT_KEYS = new Set<string>([
+  'geminiApiKey',
+  'geminiModel',
+  'modelCache',
+  'tabId',
+  'windowId',
+  'groupId',
+  'bookmarkFolderId',
+]);
+
+/** Generates a v4 UUID using `crypto.randomUUID()` with a byte-level fallback. */
+export function generateUuid(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Reads or initializes machine-local device metadata (`tmto:device`). */
+export async function ensureDeviceInfo(): Promise<DeviceInfo> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.device);
+  const raw = stored[STORAGE_KEYS.local.device];
+
+  if (isPlainObject(raw) && typeof raw.deviceId === 'string' && raw.deviceId.trim().length > 0) {
+    const deviceLabel =
+      typeof raw.deviceLabel === 'string' && raw.deviceLabel.trim().length > 0
+        ? raw.deviceLabel
+        : 'Chrome Desktop';
+    const windowProfile = typeof raw.windowProfile === 'string' ? raw.windowProfile : null;
+    if (raw.deviceLabel === deviceLabel && (raw.windowProfile === null || typeof raw.windowProfile === 'string')) {
+      return {
+        deviceId: raw.deviceId,
+        deviceLabel,
+        windowProfile,
+      };
+    }
+    const normalized: DeviceInfo = { deviceId: raw.deviceId, deviceLabel, windowProfile };
+    await chrome.storage.local.set({ [STORAGE_KEYS.local.device]: normalized });
+    return normalized;
+  }
+
+  const created: DeviceInfo = {
+    deviceId: generateUuid(),
+    deviceLabel: 'Chrome Desktop',
+    windowProfile: null,
+  };
+  await chrome.storage.local.set({ [STORAGE_KEYS.local.device]: created });
+  return created;
+}
+
+function createSerialQueue() {
+  let tail: Promise<void> = Promise.resolve();
+  return async function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = tail;
+    let release!: () => void;
+    tail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+}
+
+const runSecretsOp = createSerialQueue();
+const runMutationLockOp = createSerialQueue();
+
+/** Reads `tmto:taxonomy` and parses it while preserving unknown fields verbatim. */
+export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
+  const device = await ensureDeviceInfo();
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy);
+  const raw = stored[STORAGE_KEYS.local.taxonomy];
+  const fallback = createDefaultTaxonomy(device.deviceId);
+  const parsed = parseEnvelope<TaxonomyEnvelope>(raw, fallback, {
+    categories: 'categoryKey',
+  });
+  if (!isPlainObject(parsed.protectedTabs) || !Array.isArray(parsed.protectedTabs.protectedDomains)) {
+    parsed.protectedTabs = fallback.protectedTabs;
+  }
+  if (!Array.isArray(parsed.categories)) {
+    parsed.categories = fallback.categories;
+  }
+  return parsed;
+}
+
+/** Updates and persists `tmto:taxonomy`, preserving unknown fields and incrementing revision. */
+export async function saveTaxonomy(next: TaxonomyEnvelope): Promise<TaxonomyEnvelope> {
+  const device = await ensureDeviceInfo();
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy);
+  const raw = stored[STORAGE_KEYS.local.taxonomy];
+  const updated = updateEnvelope<TaxonomyEnvelope>(
+    raw,
+    next,
+    createDefaultTaxonomy(device.deviceId),
+    { categories: 'categoryKey' },
+  );
+  await chrome.storage.local.set({ [STORAGE_KEYS.local.taxonomy]: updated });
+  return updated;
+}
+
+/** Reads machine-local secrets (`tmto:secrets`), never synced to Drive. */
+export async function getSecrets(): Promise<SecretsStore> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.secrets);
+  const raw = stored[STORAGE_KEYS.local.secrets];
+  const secrets: SecretsStore = {};
+  if (!isPlainObject(raw)) {
+    return secrets;
+  }
+  if (typeof raw.geminiApiKey === 'string' && raw.geminiApiKey.length > 0) {
+    secrets.geminiApiKey = raw.geminiApiKey;
+  }
+  if (typeof raw.geminiModel === 'string' && raw.geminiModel.length > 0) {
+    secrets.geminiModel = raw.geminiModel;
+  }
+  return secrets;
+}
+
+/** Applies a partial patch to machine-local secrets (`tmto:secrets`). */
+export async function saveSecrets(patch: Partial<SecretsStore>): Promise<SecretsStore> {
+  return runSecretsOp(async () => {
+    const current = await getSecrets();
+    const next: SecretsStore = { ...current };
+    if (patch.geminiApiKey !== undefined) {
+      if (patch.geminiApiKey.length > 0) {
+        next.geminiApiKey = patch.geminiApiKey;
+      } else {
+        delete next.geminiApiKey;
+      }
+    }
+    if (patch.geminiModel !== undefined) {
+      if (patch.geminiModel.length > 0) {
+        next.geminiModel = patch.geminiModel;
+      } else {
+        delete next.geminiModel;
+      }
+    }
+    await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: next });
+    return next;
+  });
+}
+
+/** Removes `geminiApiKey` from `tmto:secrets` while leaving other fields clean. */
+export async function clearGeminiApiKey(): Promise<SecretsStore> {
+  return runSecretsOp(async () => {
+    const current = await getSecrets();
+    const next: SecretsStore = {};
+    if (current.geminiModel !== undefined) {
+      next.geminiModel = current.geminiModel;
+    }
+    await chrome.storage.local.set({ [STORAGE_KEYS.local.secrets]: next });
+    return next;
+  });
+}
+
+/** Reads locally cached Gemini models (`tmto:modelCache`), or `null` if absent/invalid. */
+export async function getModelCache(): Promise<ModelCache | null> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.modelCache);
+  const raw = stored[STORAGE_KEYS.local.modelCache];
+  if (!isPlainObject(raw) || typeof raw.verifiedAt !== 'string' || !Array.isArray(raw.models)) {
+    return null;
+  }
+  const models = raw.models.filter(
+    (entry): entry is ModelCache['models'][number] =>
+      isPlainObject(entry) &&
+      typeof entry.id === 'string' &&
+      typeof entry.displayName === 'string' &&
+      typeof entry.isFastTier === 'boolean',
+  );
+  return {
+    verifiedAt: raw.verifiedAt,
+    models,
+  };
+}
+
+/** Saves verified Gemini models to local cache (`tmto:modelCache`). */
+export async function saveModelCache(cache: ModelCache): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_KEYS.local.modelCache]: cache });
+}
+
+/** Clears the locally cached Gemini models (`tmto:modelCache`). */
+export async function clearModelCache(): Promise<void> {
+  await chrome.storage.local.remove(STORAGE_KEYS.local.modelCache);
+}
+
+function normalizePreferences(raw: unknown): Preferences {
+  if (!isPlainObject(raw)) {
+    return { ...DEFAULT_PREFERENCES };
+  }
+  const freedomMode: FreedomMode =
+    raw.freedomMode === 'strict' || raw.freedomMode === 'balanced' || raw.freedomMode === 'flexible'
+      ? raw.freedomMode
+      : DEFAULT_PREFERENCES.freedomMode;
+  const scopeMode: ScopeMode =
+    raw.scopeMode === 'organize_ungrouped' ||
+    raw.scopeMode === 'clean_window' ||
+    raw.scopeMode === 'clean_all_windows'
+      ? raw.scopeMode
+      : DEFAULT_PREFERENCES.scopeMode;
+  return { freedomMode, scopeMode };
+}
+
+/** Reads user organize preferences (`tmto:preferences`), merged over `DEFAULT_PREFERENCES`. */
+export async function getPreferences(): Promise<Preferences> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.preferences);
+  return normalizePreferences(stored[STORAGE_KEYS.local.preferences]);
+}
+
+/** Merges and persists user organize preferences (`tmto:preferences`). */
+export async function savePreferences(patch: Partial<Preferences>): Promise<Preferences> {
+  const current = await getPreferences();
+  const next = normalizePreferences({ ...current, ...patch });
+  await chrome.storage.local.set({ [STORAGE_KEYS.local.preferences]: next });
+  return next;
+}
+
+/** Dormant Wave 5 read helper for `tmto:correctionLedger`. */
+export async function getCorrectionLedger(): Promise<CorrectionLedgerEnvelope> {
+  const device = await ensureDeviceInfo();
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.correctionLedger);
+  const raw = stored[STORAGE_KEYS.local.correctionLedger];
+  const parsed = parseEnvelope<CorrectionLedgerEnvelope>(
+    raw,
+    createDefaultCorrectionLedger(device.deviceId),
+  );
+  if (!Array.isArray(parsed.correctionLedger)) {
+    parsed.correctionLedger = [];
+  }
+  return parsed;
+}
+
+/** Dormant Wave 2/3 read helper for `tmto:syncQueue`. */
+export async function getSyncQueue(): Promise<SyncQueueState> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.syncQueue);
+  const raw = stored[STORAGE_KEYS.local.syncQueue];
+  if (!isPlainObject(raw)) {
+    return { pendingParkUuids: [], taxonomyDirty: false };
+  }
+  const pendingParkUuids = Array.isArray(raw.pendingParkUuids)
+    ? raw.pendingParkUuids.filter((item): item is string => typeof item === 'string')
+    : [];
+  const taxonomyDirty = typeof raw.taxonomyDirty === 'boolean' ? raw.taxonomyDirty : false;
+  return { pendingParkUuids, taxonomyDirty };
+}
+
+function sanitizeExportValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeExportValue(item));
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  const clone: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (FORBIDDEN_EXPORT_KEYS.has(key) || entry === undefined) {
+      continue;
+    }
+    clone[key] = sanitizeExportValue(entry);
+  }
+  return clone;
+}
+
+/** Returns a sanitized deep clone of taxonomy with secrets and machine-local IDs stripped. */
+export function exportableTaxonomyPayload(taxonomy: TaxonomyEnvelope): TaxonomyEnvelope {
+  return sanitizeExportValue(taxonomy) as TaxonomyEnvelope;
+}
+
+function isProvenanceEntry(value: unknown): value is ProvenanceEntry {
+  return (
+    isPlainObject(value) &&
+    (value.assignedBy === 'rule' || value.assignedBy === 'ai' || value.assignedBy === 'user') &&
+    typeof value.assignedGroupKey === 'string' &&
+    typeof value.updatedAt === 'string'
+  );
+}
+
+/** Reads per-tab assignment provenance from `chrome.storage.session`. */
+export async function getProvenance(): Promise<Record<string, ProvenanceEntry>> {
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.session.provenance);
+  const raw = stored[STORAGE_KEYS.session.provenance];
+  if (!isPlainObject(raw)) {
+    return {};
+  }
+  const result: Record<string, ProvenanceEntry> = {};
+  for (const [tabKey, entry] of Object.entries(raw)) {
+    if (isProvenanceEntry(entry)) {
+      result[tabKey] = { ...entry };
+    }
+  }
+  return result;
+}
+
+/** Merges new provenance entries into existing `chrome.storage.session` provenance. */
+export async function setProvenanceEntries(
+  entries: Record<string, ProvenanceEntry>,
+): Promise<void> {
+  const current = await getProvenance();
+  const next: Record<string, ProvenanceEntry> = { ...current, ...entries };
+  await chrome.storage.session.set({ [STORAGE_KEYS.session.provenance]: next });
+}
+
+/** Replaces the entire session provenance map. */
+export async function replaceProvenance(next: Record<string, ProvenanceEntry>): Promise<void> {
+  await chrome.storage.session.set({ [STORAGE_KEYS.session.provenance]: { ...next } });
+}
+
+function isUndoSnapshot(value: unknown): value is UndoSnapshot {
+  return (
+    isPlainObject(value) &&
+    (value.kind === 'wave1-group' || value.kind === 'wave4-split') &&
+    typeof value.createdAt === 'string' &&
+    Array.isArray(value.tabs) &&
+    isPlainObject(value.previousProvenance)
+  );
+}
+
+/** Reads the session Undo ring buffer without modifying it. */
+export async function peekUndoStack(): Promise<UndoSnapshot[]> {
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.session.undoStack);
+  const raw = stored[STORAGE_KEYS.session.undoStack];
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter(isUndoSnapshot);
+}
+
+/** Appends a newest snapshot and trims oldest FIFO so length stays `<= UNDO_STACK_MAX`. */
+export async function pushUndoSnapshot(snapshot: UndoSnapshot): Promise<UndoSnapshot[]> {
+  const stack = await peekUndoStack();
+  const combined = [...stack, snapshot];
+  const trimmed =
+    combined.length > UNDO_STACK_MAX
+      ? combined.slice(combined.length - UNDO_STACK_MAX)
+      : combined;
+  await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: trimmed });
+  return trimmed;
+}
+
+/** Removes and returns the newest Undo snapshot, or `null` if the stack is empty. */
+export async function popUndoSnapshot(): Promise<UndoSnapshot | null> {
+  const stack = await peekUndoStack();
+  if (stack.length === 0) {
+    return null;
+  }
+  const popped = stack[stack.length - 1] ?? null;
+  const nextStack = stack.slice(0, -1);
+  await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: nextStack });
+  return popped;
+}
+
+async function tryAcquireMutationLock(ttlMs: number): Promise<string | null> {
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
+  const raw = stored[STORAGE_KEYS.session.mutationLock];
+  const now = Date.now();
+  if (
+    isPlainObject(raw) &&
+    typeof raw.token === 'string' &&
+    raw.token.length > 0 &&
+    typeof raw.expiresAt === 'number' &&
+    raw.expiresAt > now
+  ) {
+    return null;
+  }
+  const token = generateUuid();
+  const lock: MutationLock = {
+    token,
+    expiresAt: now + ttlMs,
+  };
+  await chrome.storage.session.set({ [STORAGE_KEYS.session.mutationLock]: lock });
+  const verifyStored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
+  const verified = verifyStored[STORAGE_KEYS.session.mutationLock];
+  if (!isPlainObject(verified) || verified.token !== token) {
+    return null;
+  }
+  return token;
+}
+
+/** Acquires the short-lived session mutation lock if unheld or expired. */
+export async function acquireMutationLock(
+  ttlMs: number = MUTATION_LOCK_TTL_MS,
+): Promise<string | null> {
+  return runMutationLockOp(async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+      return navigator.locks.request('tmto:mutationLock', async () =>
+        tryAcquireMutationLock(ttlMs),
+      );
+    }
+    return tryAcquireMutationLock(ttlMs);
+  });
+}
+
+/** Releases the session mutation lock only if the stored token matches. */
+export async function releaseMutationLock(token: string): Promise<void> {
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
+  const raw = stored[STORAGE_KEYS.session.mutationLock];
+  if (isPlainObject(raw) && raw.token === token) {
+    await chrome.storage.session.remove(STORAGE_KEYS.session.mutationLock);
+  }
+}

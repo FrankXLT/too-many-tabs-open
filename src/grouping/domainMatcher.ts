@@ -1,0 +1,329 @@
+import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN } from '../config/constants';
+import type {
+  CategoryEntry, EligibleTabInfo, GroupPlanInput, GroupProposal, GroupingPlan, ScopeMode,
+} from '../models/types';
+import { slugifyCategoryKey } from '../utils/urlUtils';
+import { truncateAtWordBoundary, validateGroupPlan } from '../ai/promptBuilder';
+
+export interface BuiltinCategoryRule {
+  domains: readonly string[];
+  keywords: readonly string[];
+}
+
+export interface MatchResult {
+  categoryKey: string;
+  source: 'user-domain' | 'user-keyword' | 'builtin-domain' | 'builtin-keyword';
+  score: number;
+}
+
+const BUILTIN_RULE_SPECS: ReadonlyArray<readonly [string, readonly string[], readonly string[]]> = [
+  [
+    'work-and-projects',
+    ['github.com', 'gitlab.com', 'linear.app', 'jira.atlassian.com', 'docs.google.com', 'sheets.google.com', 'notion.so', 'figma.com', 'vercel.com', 'cloudflare.com', 'localhost'],
+    ['spreadsheet', 'dashboard', 'pull request', 'project', 'roadmap', 'spec', 'docs', 'ticket', 'api', 'sdk', 'tutorial', 'typescript', 'programming', 'developer', 'coding'],
+  ],
+  [
+    'shopping-and-deals',
+    ['amazon.com', 'bestbuy.com', 'ebay.com', 'etsy.com', 'target.com', 'walmart.com', 'newegg.com', 'homedepot.com', 'lowes.com', 'wirecutter.com'],
+    ['cart', 'checkout', 'price', 'review', 'order tracking', 'buy', 'deals'],
+  ],
+  [
+    'finance-and-bills',
+    ['chase.com', 'bankofamerica.com', 'wellsfargo.com', 'citi.com', 'capitalone.com', 'americanexpress.com', 'fidelity.com', 'vanguard.com', 'schwab.com', 'paypal.com', 'venmo.com', 'mint.com', 'irs.gov', 'turbotax.intuit.com'],
+    ['bank', 'statement', 'invoice', 'billing', 'bill', 'tax', 'credit card', 'checking', 'savings', 'insurance', 'mortgage', '401k'],
+  ],
+  [
+    'reading-and-research',
+    ['wikipedia.org', 'arxiv.org', 'medium.com', 'substack.com', 'nytimes.com', 'arstechnica.com', 'theverge.com', 'news.ycombinator.com', 'stackoverflow.com', 'mdn.io', 'developer.mozilla.org', 'allrecipes.com'],
+    ['article', 'wiki', 'guide', 'recipe', 'research', 'paper', 'news', 'essay'],
+  ],
+  [
+    'inbox-and-social',
+    ['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'calendar.google.com', 'slack.com', 'discord.com', 'reddit.com', 'x.com', 'twitter.com', 'linkedin.com', 'facebook.com', 'instagram.com', 'messages.google.com'],
+    ['inbox', 'email', 'calendar', 'messages', 'forum', 'social', 'chat', 'slack'],
+  ],
+  [
+    'media-and-entertainment',
+    ['youtube.com', 'netflix.com', 'twitch.tv', 'spotify.com', 'soundcloud.com', 'disneyplus.com', 'hulu.com', 'max.com', 'plex.tv', 'espn.com', 'imdb.com'],
+    ['watch', 'stream', 'podcast', 'playlist', 'movie', 'episode', 'music', 'game', 'sports', 'score'],
+  ],
+  [
+    'travel-and-plans',
+    ['maps.google.com', 'google.com/maps', 'airbnb.com', 'booking.com', 'expedia.com', 'kayak.com', 'tripadvisor.com', 'yelp.com', 'opentable.com', 'southwest.com', 'delta.com', 'united.com', 'aa.com'],
+    ['flight', 'hotel', 'maps', 'directions', 'itinerary', 'restaurant', 'reservation', 'booking', 'trip', 'travel'],
+  ],
+  [
+    'school-and-learning',
+    ['canvas.instructure.com', 'blackboard.com', 'coursera.org', 'edx.org', 'udemy.com', 'khanacademy.org', 'duolingo.com', 'quizlet.com', 'piazza.com'],
+    ['course', 'syllabus', 'assignment', 'lecture', 'exam', 'homework', 'study', 'quiz', 'grade'],
+  ],
+];
+
+/** Secondary starter domain & keyword fallback rules keyed by the 8 default categories. */
+export const BUILTIN_FALLBACK_RULES: Record<string, BuiltinCategoryRule> = Object.fromEntries(
+  BUILTIN_RULE_SPECS.map(([key, domains, keywords]) => [key, { domains, keywords }]),
+);
+
+const WORK_COMPAT_HINTS = [
+  'tutorial', 'guide', 'how to', 'docs', 'api', 'programming',
+  'typescript', 'javascript', 'python', 'demo', 'review', 'walkthrough',
+];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeDomainPattern(rawPattern: string): { host: string; pathPrefix: string | null } | null {
+  let clean = rawPattern.trim().toLowerCase().replace(/^[a-z][a-z\d+.-]*:\/\//, '');
+  if (!clean) return null;
+  if (clean.startsWith('*.')) clean = clean.slice(2);
+  const slashIndex = clean.indexOf('/');
+  const rawHost = (slashIndex >= 0 ? clean.slice(0, slashIndex) : clean).replace(/\.+$/, '');
+  if (!rawHost) return null;
+  if (slashIndex < 0) return { host: rawHost, pathPrefix: null };
+  const rawPath = clean.slice(slashIndex).replace(/\/+$/, '');
+  return { host: rawHost, pathPrefix: rawPath || null };
+}
+
+function matchDomainLength(subdomainHost: string, pathStem: string, rawPattern: string): number {
+  const parsed = normalizeDomainPattern(rawPattern);
+  const hostLower = subdomainHost.trim().toLowerCase();
+  if (!parsed || !hostLower) return 0;
+  if (hostLower !== parsed.host && !hostLower.endsWith(`.${parsed.host}`)) return 0;
+  if (!parsed.pathPrefix) return parsed.host.length;
+  const pathLower = pathStem.trim().toLowerCase();
+  const pathMatches = pathLower === parsed.pathPrefix || pathLower.startsWith(`${parsed.pathPrefix}/`);
+  return pathMatches ? parsed.host.length + parsed.pathPrefix.length : 0;
+}
+
+function longestDomainMatch(subdomainHost: string, pathStem: string, domains: readonly string[]): number {
+  let best = 0;
+  for (const pattern of domains) {
+    const len = matchDomainLength(subdomainHost, pathStem, pattern);
+    if (len > best) best = len;
+  }
+  return best;
+}
+
+function countKeywordHits(haystack: string, keywords: readonly string[]): number {
+  let hits = 0;
+  for (const rawKeyword of keywords) {
+    const kw = rawKeyword.trim().toLowerCase();
+    if (!kw) continue;
+    const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(kw)}(?:s|es|ing|ed)?(?:$|[^a-z0-9])`);
+    if (pattern.test(haystack)) hits += 1;
+  }
+  return hits;
+}
+
+function buildHaystack(title: string, subdomainHost: string, pathStem: string): string {
+  return `${title} ${subdomainHost} ${pathStem}`.toLowerCase();
+}
+
+/** Checks if any excludeHint matches tab title, subdomainHost, or pathStem (case-insensitive). */
+export function matchesExcludeHint(
+  title: string,
+  subdomainHost: string,
+  pathStem: string,
+  excludeHints: string[],
+): boolean {
+  const titleLower = title.toLowerCase();
+  const hostLower = subdomainHost.toLowerCase();
+  const pathLower = pathStem.toLowerCase();
+  const hostPathLower = `${hostLower}${pathLower}`;
+
+  for (const rawHint of excludeHints) {
+    const hint = rawHint.trim().toLowerCase();
+    if (!hint) continue;
+    if (titleLower.includes(hint) || hostLower.includes(hint) || pathLower.includes(hint) || hostPathLower.includes(hint)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreCategoryForTab(
+  tab: { title: string; subdomainHost: string; pathStem: string },
+  cat: CategoryEntry,
+  haystack: string,
+): MatchResult | null {
+  if (matchesExcludeHint(tab.title, tab.subdomainHost, tab.pathStem, cat.excludeHints)) return null;
+
+  const userDomainLen = longestDomainMatch(tab.subdomainHost, tab.pathStem, cat.matchDomains);
+  if (userDomainLen > 0) return { categoryKey: cat.categoryKey, source: 'user-domain', score: 100 + userDomainLen };
+
+  const userKeywordHits = countKeywordHits(haystack, cat.keywords);
+  if (userKeywordHits > 0) return { categoryKey: cat.categoryKey, source: 'user-keyword', score: 50 + userKeywordHits * 5 };
+
+  const builtin = BUILTIN_FALLBACK_RULES[cat.categoryKey];
+  if (!builtin) return null;
+
+  const builtinDomainLen = longestDomainMatch(tab.subdomainHost, tab.pathStem, builtin.domains);
+  if (builtinDomainLen > 0) return { categoryKey: cat.categoryKey, source: 'builtin-domain', score: 30 + builtinDomainLen };
+
+  const builtinKeywordHits = countKeywordHits(haystack, builtin.keywords);
+  if (builtinKeywordHits > 0) return { categoryKey: cat.categoryKey, source: 'builtin-keyword', score: 10 + builtinKeywordHits * 3 };
+
+  return null;
+}
+
+/** Matches a tab against enabled categories (honoring excludeHints and domain/keyword priority). */
+export function matchTabToCategory(
+  tab: { title: string; subdomainHost: string; pathStem: string; registrableDomain: string },
+  enabledCategories: CategoryEntry[],
+): MatchResult | null {
+  const haystack = buildHaystack(tab.title, tab.subdomainHost, tab.pathStem);
+  let best: MatchResult | null = null;
+  for (const cat of enabledCategories) {
+    const candidate = scoreCategoryForTab(tab, cat, haystack);
+    if (candidate && (!best || candidate.score > best.score)) best = candidate;
+  }
+  return best;
+}
+
+function hasCategoryOverlap(tab: EligibleTabInfo, cat: CategoryEntry): boolean {
+  const haystack = buildHaystack(tab.title, tab.subdomainHost, tab.pathStem);
+  if (scoreCategoryForTab(tab, cat, haystack) !== null) return true;
+  return cat.categoryKey === 'work-and-projects' && countKeywordHits(haystack, WORK_COMPAT_HINTS) > 0;
+}
+
+function isHighConfidenceMatch(match: MatchResult | null, targetKeyLower: string): boolean {
+  if (!match || match.categoryKey.toLowerCase() !== targetKeyLower) return false;
+  if (match.source === 'user-domain' || match.source === 'builtin-domain' || match.source === 'user-keyword') return true;
+  return match.source === 'builtin-keyword' && match.score >= 16;
+}
+
+function shouldKeepInCurrentGroup(
+  tab: EligibleTabInfo,
+  proposed: GroupProposal,
+  enabledCategories: CategoryEntry[],
+  catByKey: Map<string, CategoryEntry>,
+): boolean {
+  if (!tab.currentGroupTitle) return false;
+  const currentTitleLower = tab.currentGroupTitle.trim().toLowerCase();
+  const currentKeyLower = tab.currentGroupKey?.trim().toLowerCase() ?? '';
+  const propKeyLower = proposed.categoryKey.trim().toLowerCase();
+  const propTitleLower = proposed.title.trim().toLowerCase();
+
+  if ((currentKeyLower && propKeyLower === currentKeyLower) || propTitleLower === currentTitleLower) return true;
+
+  const currentCat = tab.currentGroupKey ? catByKey.get(tab.currentGroupKey) : undefined;
+  if (currentCat && matchesExcludeHint(tab.title, tab.subdomainHost, tab.pathStem, currentCat.excludeHints)) return false;
+
+  const tabMatch = matchTabToCategory(tab, enabledCategories);
+  if (tab.isManualGroup) {
+    return !(tabMatch?.source === 'user-domain' && tabMatch.categoryKey.toLowerCase() === propKeyLower);
+  }
+  if (!currentCat) return false;
+  if (hasCategoryOverlap(tab, currentCat)) return true;
+  return !isHighConfidenceMatch(tabMatch, propKeyLower);
+}
+
+function createGroupAccumulator() {
+  const groups: GroupProposal[] = [];
+  const byKey = new Map<string, GroupProposal>();
+  const add = (categoryKey: string, title: string, isStandingBase: boolean, purposeNote: string, idx: number) => {
+    const id = `${categoryKey.toLowerCase()}::${title.toLowerCase()}`;
+    let group = byKey.get(id);
+    if (!group) {
+      group = { categoryKey, title, isStandingBase, purposeNote, tabIndices: [] };
+      byKey.set(id, group);
+      groups.push(group);
+    }
+    group.tabIndices.push(idx);
+  };
+  return { groups, add };
+}
+
+/** Enforces Current-Group Gravity in clean modes so grouped tabs stay put unless clearly contradicted. */
+export function applyCurrentGroupGravity(
+  tabs: EligibleTabInfo[],
+  plan: GroupingPlan,
+  scopeMode: ScopeMode,
+  enabledCategories: CategoryEntry[],
+): GroupingPlan {
+  if (scopeMode !== 'clean_window' && scopeMode !== 'clean_all_windows') return plan;
+
+  const catByKey = new Map<string, CategoryEntry>(enabledCategories.map((c) => [c.categoryKey, c]));
+  const acc = createGroupAccumulator();
+  const seenIndices = new Set<number>();
+
+  for (const proposal of plan.groups) {
+    for (const idx of proposal.tabIndices) {
+      if (seenIndices.has(idx)) continue;
+      const tab = tabs[idx];
+      if (!tab) continue;
+      seenIndices.add(idx);
+
+      if (tab.groupId !== -1 && tab.currentGroupTitle && shouldKeepInCurrentGroup(tab, proposal, enabledCategories, catByKey)) {
+        const keptKey = tab.currentGroupKey ?? slugifyCategoryKey(tab.currentGroupTitle);
+        acc.add(keptKey, tab.currentGroupTitle, Boolean(tab.currentGroupKey), 'Kept in existing group.', idx);
+      } else {
+        acc.add(proposal.categoryKey, proposal.title, proposal.isStandingBase, proposal.purposeNote, idx);
+      }
+    }
+  }
+  return { groups: acc.groups.filter((g) => g.tabIndices.length > 0) };
+}
+
+function formatDomainClusterTitle(registrableDomain: string): string {
+  const clean = registrableDomain.trim().toLowerCase();
+  if (!clean) return '';
+  const firstLabel = clean.split('.')[0] ?? clean;
+  const base = firstLabel.length >= GROUP_TITLE_MIN_LEN ? firstLabel : clean;
+  const titled = base
+    .split(/[-_]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+  return truncateAtWordBoundary(titled, GROUP_TITLE_MAX_LEN);
+}
+
+/** Deterministic offline grouper honoring user rules, builtin fallbacks, freedomMode, and gravity. */
+export function buildLocalGroupPlan(
+  input: GroupPlanInput,
+  tabs: EligibleTabInfo[],
+  enabledCategories: CategoryEntry[],
+): GroupingPlan {
+  const catByKey = new Map<string, CategoryEntry>(enabledCategories.map((c) => [c.categoryKey, c]));
+  const acc = createGroupAccumulator();
+  const leftoverByDomain = new Map<string, number[]>();
+
+  tabs.forEach((tab, idx) => {
+    const match = matchTabToCategory(tab, enabledCategories);
+    const matchedCat = match ? catByKey.get(match.categoryKey) : undefined;
+    if (match && matchedCat) {
+      acc.add(matchedCat.categoryKey, matchedCat.label, true, `Matched local rules (${match.source}).`, idx);
+      return;
+    }
+    if (input.scopeMode !== 'organize_ungrouped' && tab.groupId !== -1 && tab.currentGroupTitle) {
+      acc.add(tab.currentGroupKey ?? slugifyCategoryKey(tab.currentGroupTitle), tab.currentGroupTitle, Boolean(tab.currentGroupKey), 'Kept in existing group.', idx);
+      return;
+    }
+    if (tab.registrableDomain) {
+      const bucket = leftoverByDomain.get(tab.registrableDomain) ?? [];
+      bucket.push(idx);
+      leftoverByDomain.set(tab.registrableDomain, bucket);
+    }
+  });
+
+  if (input.freedomMode !== 'strict') {
+    const minClusterSize = input.freedomMode === 'balanced' ? 3 : 2;
+    const clusters = Array.from(leftoverByDomain.entries())
+      .filter(([, indices]) => indices.length >= minClusterSize)
+      .sort((a, b) => b[1].length - a[1].length);
+    const capped = input.freedomMode === 'balanced' ? clusters.slice(0, 2) : clusters;
+
+    for (const [domain, indices] of capped) {
+      const title = formatDomainClusterTitle(domain);
+      if (title.length >= GROUP_TITLE_MIN_LEN) {
+        const key = slugifyCategoryKey(title);
+        const note = `Grouped ${indices.length} tabs from ${domain}.`;
+        for (const idx of indices) acc.add(key, title, false, note, idx);
+      }
+    }
+  }
+
+  const gravityPlan = applyCurrentGroupGravity(tabs, { groups: acc.groups }, input.scopeMode, enabledCategories);
+  return validateGroupPlan(gravityPlan, input);
+}

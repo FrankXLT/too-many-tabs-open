@@ -1,0 +1,295 @@
+/**
+ * Canonical TypeScript data contracts for Too Many Tabs Open (TMTO).
+ * Leaf module: zero runtime code and zero imports.
+ */
+
+/** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
+export type TabGroupColor =
+  | 'grey'
+  | 'blue'
+  | 'red'
+  | 'yellow'
+  | 'green'
+  | 'pink'
+  | 'purple'
+  | 'cyan'
+  | 'orange';
+
+/** Controls how freely the AI/local grouper may invent new topic groups. */
+export type FreedomMode = 'strict' | 'balanced' | 'flexible';
+
+/** Controls which tabs/windows participate in an organize run. */
+export type ScopeMode = 'organize_ungrouped' | 'clean_window' | 'clean_all_windows';
+
+/**
+ * Preserves unknown top-level or item-level JSON properties across client versions
+ * during envelope read-modify-write cycles.
+ */
+export type WithUnknownFields<T> = T & Record<string, unknown>;
+
+/** Protected-tab guard configuration (never passed to AI, never moved, never closed). */
+export interface ProtectedConfig {
+  ignorePinned: boolean;
+  ignoreAudible: boolean;
+  protectedDomains: string[];
+}
+
+/** Standing category configuration stored inside the taxonomy envelope. */
+export type CategoryEntry = WithUnknownFields<{
+  categoryKey: string;
+  label: string;
+  enabled: boolean;
+  description: string;
+  excludeHints: string[];
+  color: TabGroupColor;
+  bookmarkFolderPath: string;
+  matchDomains: string[];
+  keywords: string[];
+  lastActiveAt: string | null;
+}>;
+
+/** Versioned taxonomy document (`tmto:taxonomy` / `TMTO/tmto-taxonomy.json`). */
+export type TaxonomyEnvelope = WithUnknownFields<{
+  schemaVersion: 1;
+  revision: number;
+  updatedAt: string;
+  originDeviceId: string;
+  protectedTabs: ProtectedConfig;
+  categories: CategoryEntry[];
+}>;
+
+/** Wave 5 manual-drag correction ledger entry (dormant in Waves 1-4). */
+export type CorrectionEntry = WithUnknownFields<{
+  domain: string;
+  pathPrefix: string;
+  titleTokens: string[];
+  openerQuery: string;
+  fromCategoryKey: string;
+  toCategoryKey: string;
+  count: number;
+  lastSeenAt: string;
+  graduatedToRule: boolean;
+}>;
+
+/** Versioned correction ledger document (`tmto:correctionLedger` / `TMTO/tmto-corrections.json`). */
+export type CorrectionLedgerEnvelope = WithUnknownFields<{
+  schemaVersion: 1;
+  revision: number;
+  updatedAt: string;
+  originDeviceId: string;
+  correctionLedger: CorrectionEntry[];
+}>;
+
+/** Single parked tab snapshot inside `tmto-park-<groupUuid>.json` (Wave 3+). */
+export type ParkedTabRecord = WithUnknownFields<{
+  tabUuid: string;
+  url: string;
+  title: string;
+  searchQuery: string | null;
+  openerTabUuid: string | null;
+  dwellMs: number;
+  viewed: boolean;
+  thumbInline: string | null;
+  thumbRef: string | null;
+}>;
+
+/** Lightweight parked-group summary inside `tmto-index.json` (Wave 3+). */
+export type ParkedGroupSummary = WithUnknownFields<{
+  groupUuid: string;
+  fileId: string;
+  parentCategoryKey: string;
+  title: string;
+  color: TabGroupColor;
+  purposeNote: string;
+  tabCount: number;
+  previewThumbRefs: string[];
+  windowProfile: string | null;
+  lastActiveAt: string;
+  parkedAt: string;
+  restoredAt: string | null;
+  originDeviceLabel: string;
+}>;
+
+/** Immutable/versioned per-group parked snapshot (`tmto-park-<groupUuid>.json`, Wave 3+). */
+export type ParkedGroupFile = WithUnknownFields<{
+  schemaVersion: 1;
+  groupUuid: string;
+  parentCategoryKey: string;
+  title: string;
+  color: TabGroupColor;
+  purposeNote: string;
+  windowProfile: string | null;
+  lastActiveAt: string;
+  originDeviceId: string;
+  originDeviceLabel: string;
+  parkedAt: string;
+  tabs: ParkedTabRecord[];
+}>;
+
+/** Offline Drive sync queue state (`tmto:syncQueue`, Wave 2+). */
+export interface SyncQueueState {
+  pendingParkUuids: string[];
+  taxonomyDirty: boolean;
+}
+
+/** Machine-local device identity metadata (`tmto:device`). */
+export interface DeviceInfo {
+  deviceId: string;
+  deviceLabel: string;
+  windowProfile: string | null;
+}
+
+/** Machine-local secrets (`tmto:secrets`, never synced to Drive). */
+export interface SecretsStore {
+  geminiApiKey?: string;
+  geminiModel?: string;
+}
+
+/** Verified Gemini model entry cached locally (`tmto:modelCache`). */
+export interface CachedModelEntry {
+  id: string;
+  displayName: string;
+  isFastTier: boolean;
+}
+
+/** Locally cached list of verified `generateContent` Gemini models (`tmto:modelCache`). */
+export interface ModelCache {
+  verifiedAt: string;
+  models: CachedModelEntry[];
+}
+
+/** User organize preferences (`tmto:preferences`). */
+export interface Preferences {
+  freedomMode: FreedomMode;
+  scopeMode: ScopeMode;
+}
+
+/** Per-tab assignment provenance tracked in `chrome.storage.session` (`tmto:provenance`). */
+export interface ProvenanceEntry {
+  assignedBy: 'rule' | 'ai' | 'user';
+  assignedGroupKey: string;
+  updatedAt: string;
+}
+
+/** Pre-mutation state of a single tab captured for Undo restore. */
+export interface UndoTabRecord {
+  windowId: number;
+  tabId: number;
+  index: number;
+  groupId: number;
+  title: string | null;
+  color: TabGroupColor | null;
+  collapsed: boolean;
+}
+
+/** Snapshot stored in the 5-step Undo ring buffer (`tmto:undoStack`). */
+export interface UndoSnapshot {
+  kind: 'wave1-group' | 'wave4-split';
+  createdAt: string;
+  tabs: UndoTabRecord[];
+  previousProvenance: Record<string, ProvenanceEntry>;
+}
+
+/** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
+export interface MutationLock {
+  token: string;
+  expiresAt: number;
+}
+
+/** Four-signal redacted structural payload sent per eligible tab to AI grouping. */
+export interface TabSignalContext {
+  i: number;
+  title: string;
+  subdomainHost: string;
+  pathStem: string;
+  currentGroup: string | null;
+  parentOpenerGroup: string | null;
+  stripIndex: number;
+  leftNeighborGroup: string | null;
+  leftNeighborDomain: string | null;
+  rightNeighborGroup: string | null;
+  rightNeighborDomain: string | null;
+  isBaseline: boolean;
+}
+
+/** Existing user-created manual tab group exposed as a first-class grouping target. */
+export interface ManualGroupTarget {
+  title: string;
+  color: TabGroupColor;
+  groupId?: number;
+  windowId?: number;
+}
+
+/** Enabled category summary passed inside `GroupPlanInput`. */
+export interface PromptCategoryInput {
+  categoryKey: string;
+  label: string;
+  description: string;
+  excludeHints: string[];
+}
+
+/** Canonical AI grouping/splitting request payload (`GroupPlan` / `SplitPlan`). */
+export interface GroupPlanInput {
+  mode: 'group' | 'split';
+  scopeMode: ScopeMode;
+  freedomMode: FreedomMode;
+  parentCategoryKey: string | null;
+  categories: PromptCategoryInput[];
+  existingManualGroups: Array<{ title: string; color: TabGroupColor }>;
+  recentCorrections: CorrectionEntry[];
+  tabs: TabSignalContext[];
+}
+
+/** Single group entry returned by the AI or deterministic grouper. */
+export interface GroupProposal {
+  categoryKey: string;
+  title: string;
+  isStandingBase: boolean;
+  purposeNote: string;
+  tabIndices: number[];
+}
+
+/** Validated grouping/splitting output plan. */
+export interface GroupingPlan {
+  groups: GroupProposal[];
+}
+
+/** Raw model metadata returned by Gemini `GET /v1beta/models`. */
+export interface GeminiRawModel {
+  name?: string;
+  displayName?: string;
+  supportedGenerationMethods?: string[];
+}
+
+/** Summary returned to UI callers after running an organize or clean action. */
+export interface OrganizeRunResult {
+  engine: 'ai' | 'local';
+  scopeMode: ScopeMode;
+  freedomMode: FreedomMode;
+  groupedCount: number;
+  skippedProtectedCount: number;
+  unchangedCount: number;
+  newGroupsCreated: number;
+  fallbackReason?: string;
+  modelUsed?: string;
+  emptyReason?: string;
+}
+
+/** Enriched tab descriptor produced after protected-tab filtering and URL normalization. */
+export interface EligibleTabInfo {
+  tabId: number;
+  windowId: number;
+  index: number;
+  url: string;
+  title: string;
+  groupId: number;
+  openerTabId?: number;
+  currentGroupTitle: string | null;
+  currentGroupColor: TabGroupColor | null;
+  currentGroupKey: string | null;
+  isManualGroup: boolean;
+  subdomainHost: string;
+  pathStem: string;
+  registrableDomain: string;
+  signal: TabSignalContext;
+}

@@ -64,4 +64,6 @@ Never blur concerns across pillars. Update the matching pillar whenever behavior
 
 - **Branches:** `main` (stable milestones) and `develop` (active integration). Never commit directly to `main` after Wave 0 except via fast-forward or reviewed merges from `develop`.
 - **Stage & Preview Gate:** Respect `allow_chained_publish=False` when instructed; do not push or publish packages without explicit confirmation.
-- **Definition of Done (Wave 1+):** `tsc --noEmit` + `wxt build` + Vitest unit suite + headless DOM geometry/screenshot gate across `390px` popup/Side Panel, `900px` split view, and `1440px` desktop viewports (saving proofs outside the repo in the session artifact directory).
+- **Default Packaging Step (Every MVP Build):** At the finish of every MVP milestone before handoff, run `npx wxt build` and `npx wxt zip` by default, verifying both the unpacked output folder (`.output/chrome-mv3`) and the store-ready zip archive (`.output/*-chrome.zip`) exist cleanly (never commit `.output/` or `*.zip`).
+- **Definition of Done (Wave 1+):** `tsc --noEmit` + Vitest unit suite + default packaging step (`npx wxt build` and `npx wxt zip`) + headless DOM geometry/screenshot gate across `390px` popup/Side Panel, `900px` split view, and `1440px` desktop viewports (saving proofs outside the repo in the session artifact directory).
+

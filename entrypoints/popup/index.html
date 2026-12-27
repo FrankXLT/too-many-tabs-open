@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Too Many Tabs Open</title>
+    <link rel="stylesheet" href="./styles.css">
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <header class="popup-header">
+      <h1>Too Many Tabs Open</h1>
+      <p id="header-summary" class="header-summary">Loading tabs...</p>
+    </header>
+
+    <nav class="tab-nav" aria-label="Popup views">
+      <div class="tablist" role="tablist" aria-label="Popup sections">
+        <button
+          type="button"
+          role="tab"
+          id="tab-organize"
+          aria-selected="true"
+          aria-controls="panel-organize"
+          class="tab-btn"
+        >
+          Categories and Organize
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="tab-settings"
+          aria-selected="false"
+          aria-controls="panel-settings"
+          tabindex="-1"
+          class="tab-btn"
+        >
+          Gemini and Protected Domains
+        </button>
+      </div>
+    </nav>
+
+    <main class="popup-main">
+      <div id="panel-organize" role="tabpanel" aria-labelledby="tab-organize" class="tab-panel">
+        <div class="action-bar">
+          <div class="freedom-field">
+            <label for="freedom-select" class="field-label">Freedom</label>
+            <select id="freedom-select" class="select-control">
+              <option value="balanced" selected>Balanced</option>
+              <option value="strict">Strict</option>
+              <option value="flexible">Flexible</option>
+            </select>
+          </div>
+
+          <div class="split-btn">
+            <button id="organize-btn" type="button" class="btn-primary split-primary">
+              Organize Ungrouped
+            </button>
+            <button
+              id="scope-caret-btn"
+              type="button"
+              class="btn-primary split-caret"
+              popovertarget="scope-menu"
+              aria-label="Select organize scope"
+              aria-expanded="false"
+            >
+              &#9662;
+            </button>
+            <div id="scope-menu" popover="auto" class="scope-menu">
+              <button type="button" class="scope-option" data-scope="organize_ungrouped">
+                Organize Ungrouped
+              </button>
+              <button type="button" class="scope-option" data-scope="clean_window">
+                Clean This Window
+              </button>
+              <button type="button" class="scope-option" data-scope="clean_all_windows">
+                Clean All Windows
+              </button>
+            </div>
+          </div>
+
+          <button id="undo-btn" type="button" class="btn-secondary" disabled>Undo</button>
+        </div>
+
+        <div id="status-region" class="status-line" role="status" aria-live="polite"></div>
+        <p id="action-hint" class="helper-text"></p>
+
+        <section class="panel-section" aria-labelledby="categories-heading">
+          <div class="section-header">
+            <h2 id="categories-heading" class="section-title">Categories</h2>
+            <span id="category-count" class="muted-meta"></span>
+          </div>
+          <div id="category-list" class="category-list"></div>
+          <button id="add-category-btn" type="button" class="btn-text">+ Add Category</button>
+          <div id="add-category-form" class="inline-editor" hidden></div>
+        </section>
+      </div>
+
+      <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="tab-panel" hidden>
+        <section class="panel-section" aria-labelledby="gemini-heading">
+          <h2 id="gemini-heading" class="section-title">Gemini API</h2>
+
+          <div class="field-group">
+            <label for="api-key-input" class="field-label">Gemini API key</label>
+            <p id="api-key-hint" class="helper-text">
+              Stored locally in this browser only. Never synced.
+            </p>
+            <div class="input-row">
+              <input
+                id="api-key-input"
+                type="password"
+                class="text-input"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Paste Gemini API key"
+                aria-describedby="api-key-hint"
+              >
+              <button
+                id="toggle-key-btn"
+                type="button"
+                class="btn-secondary btn-compact"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button id="verify-models-btn" type="button" class="btn-primary">
+              Verify and Load Models
+            </button>
+            <button id="clear-key-btn" type="button" class="btn-text">Clear key</button>
+          </div>
+
+          <div id="key-status" class="status-line" role="status" aria-live="polite"></div>
+
+          <div class="field-group">
+            <label for="model-select" class="field-label">Model selector</label>
+            <p id="model-hint" class="helper-text">
+              Fast Flash-Lite and Flash models appear first after verification.
+            </p>
+            <select
+              id="model-select"
+              class="select-control"
+              aria-describedby="model-hint"
+              disabled
+            >
+              <option value="gemini-3.8-flash">gemini-3.8-flash (default)</option>
+            </select>
+          </div>
+        </section>
+
+        <hr class="divider">
+
+        <section class="panel-section" aria-labelledby="protected-heading">
+          <h2 id="protected-heading" class="section-title">Protected Domains</h2>
+          <p class="helper-text">Protected tabs are never sent to AI, moved, or closed.</p>
+
+          <div class="toggle-list">
+            <label class="toggle-row" for="ignore-pinned-toggle">
+              <input id="ignore-pinned-toggle" type="checkbox" class="checkbox-input">
+              <span>Ignore pinned tabs</span>
+            </label>
+            <label class="toggle-row" for="ignore-audible-toggle">
+              <input id="ignore-audible-toggle" type="checkbox" class="checkbox-input">
+              <span>Ignore active audio and call tabs</span>
+            </label>
+          </div>
+
+          <div id="protected-domain-list" class="domain-list"></div>
+
+          <form id="add-domain-form" class="input-row">
+            <label for="domain-input" class="visually-hidden">Add protected domain</label>
+            <input
+              id="domain-input"
+              type="text"
+              class="text-input"
+              placeholder="e.g. meet.example.com"
+              autocomplete="off"
+            >
+            <button type="submit" class="btn-secondary btn-compact">Add</button>
+          </form>
+
+          <p id="domain-hint" class="helper-text">
+            Use exact hostnames or *.suffix wildcards (add muted video-call domains here).
+          </p>
+          <div id="domain-status" class="status-line" role="status" aria-live="polite"></div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>
