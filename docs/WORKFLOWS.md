@@ -61,25 +61,28 @@ Users stay inside native Chrome horizontal or vertical tabs using three low-fric
 
 | Workflow | Target Wave | Surface | Summary |
 | --- | --- | --- | --- |
-| **`WF-05`** | **Wave 1 (MVP)** | Toolbar dropdown popup | Gemini key + model dropdown, preloaded category descriptions & exclude hints, Group Tabs & 5-step Undo |
+| **`WF-05`** | **Wave 1 (MVP)** | Two-tab toolbar dropdown popup | Tab 1: Freedom mode, split-action **Organize Ungrouped** caret, **Undo**, 8-category checklist; Tab 2: API key, **Verify and Load Models**, live model dropdown, **Protected Domains** |
 | **`WF-04`** | **Wave 2** | Popup / Options + Drive | Synced categories & rules + 1:1 Bookmark folder pairing, promote (`+`), Reload baseline |
 | **`WF-03`** | **Wave 3** | On-demand 380px Side Panel | Park Group to Drive & 1-click cross-machine reopen |
 | **`WF-01`** | **Wave 4** | Background + Side Panel | Silent zero-token 1500 ms dwell staging, opener chains, unviewed placeholders |
 | **`WF-02`** | **Wave 4** | Hotkey / Menu / Side Panel | Color-matched **Split by intent** (on-device Nano first, batched Flash fallback) |
 | **`WF-06`** | **Wave 5** | Background + Side Panel | Opt-in manual-drag self-correction ledger & 3-move rule graduation |
 
-### `WF-05` — Toolbar Dropdown Popup MVP *(Wave 1)*
+### `WF-05` — Two-Tab Toolbar Dropdown Popup MVP *(Wave 1)*
 
-**Goal:** Deliver immediate, debuggable tab grouping on Day One without any Side Panel, background dwell capture, or Google Drive OAuth setup.
+**Goal:** Deliver immediate, debuggable tab grouping on Day One without any Side Panel, background dwell capture, or Google Drive sign-in.
 
-1. **Open Popup:** Clicking the TMTO toolbar icon opens a compact native Chrome dropdown (`~360–390px` wide) directly over the active window.
-2. **Credentials & Model Setup:** User pastes a personal Gemini API key into a masked, labeled field (stored locally only) and picks a Gemini model from a labeled dropdown. No Google sign-in prompt appears.
-3. **Review Preloaded Categories:** Popup lists preloaded standing categories (with Chrome color swatch dot, short editable **description**, and optional **exclude hints**). Users can add, edit, or reorder categories immediately—no expression syntax needed.
-4. **Protected Tabs Status:** A quiet one-line summary confirms pinned tabs, active audio/call tabs, and user-protected local admin domains (editable under a collapsed **Protected tabs** disclosure) will stay untouched.
-5. **Group Tabs:** Clicking **Group Tabs** shows *"Grouping..."* inline, leaves protected tabs untouched, clusters open tabs into matching native Chrome Tab Groups, and shows a brief confirmation (*"Grouped 14 tabs · 2 protected tabs left in place"*).
-6. **5-Step Undo:** Clicking **Undo** reverses the most recent grouping pass (up to 5 steps per browser session), restoring original tab groups, titles, colors, order, and collapsed state.
-7. **Empty / Missing Key / Error States:**
-   - Missing or invalid API key keeps **Group Tabs** usable via local fast-rules or shows a calm inline reason (*"Paste a Gemini API key or run local rules"*).
+1. **Open Popup:** Clicking the TMTO toolbar icon opens a compact native Chrome dropdown (`~360–390px` wide) organized into two clean tabs: **Categories and Organize** and **Gemini and Protected Domains**.
+2. **Tab 1 — Categories and Organize:**
+   - **Top Action Bar:** Holds one compact freedom-mode dropdown (**Balanced** default, **Strict**, or **Flexible**), one split-action primary button reading **Organize Ungrouped** with a right-hand down-caret menu switching the button mode across **Organize Ungrouped**, **Clean This Window**, and **Clean All Windows** (clicking the main button runs immediately), and one **Undo** button beside it.
+   - **Category Checklist:** Displays the eight universal default categories (seven checked by default: **Work and Projects** [blue], **Shopping and Deals** [orange], **Finance and Bills** [green], **Reading and Research** [purple], **Inbox and Social** [cyan], **Media and Entertainment** [red], **Travel and Plans** [yellow]; **School and Learning** [pink] starts unchecked). Each row carries a checkbox toggle, color swatch dot, inline edit pencil (for label, description, and exclude hints), plus an **Add Category** control below.
+3. **Tab 2 — Gemini and Protected Domains:**
+   - **Key & Live Model Discovery:** Masked, labeled Gemini API key field (stored locally only) paired with a **Verify and Load Models** button that checks the key live, filters to text-generation models (sorting fast Flash and Flash-Lite models to the top and caching locally), and populates the live **Model Selector** dropdown. No Google sign-in prompt appears.
+   - **Protected Domains:** Editable list confirming pinned tabs, active audio/call tabs, and user-protected local admin domains stay untouched.
+4. **Organize & Current-Group Gravity:** Clicking the primary split button shows *"Grouping..."* inline, uses existing manual Chrome Tab Groups as valid destination targets alongside checked categories, and obeys the chosen freedom mode (**Strict**: checked categories + existing manual groups only; **Balanced**: at most 1–2 new topic groups when 3+ leftover tabs share a topic; **Flexible**: new topic groups of 2+ tabs). **Clean This Window** and **Clean All Windows** apply **Current-Group Gravity**, keeping already-grouped tabs put unless clearly contradicted (e.g., a tutorial video inside `Work and Projects` stays put while a stray bank tab moves to `Finance and Bills`).
+5. **5-Step Undo:** Clicking **Undo** reverses the most recent grouping pass (up to 5 steps per browser session), restoring original tab groups, titles, colors, order, and collapsed state.
+6. **Empty / Missing Key / Error States:**
+   - Missing or invalid API key shows a calm inline verification error on Tab 2 and keeps local rules usable (*"Verify your Gemini API key or run local rules"*).
    - Empty window with zero eligible tabs displays *"No ungrouped tabs to organize."* with a readable disabled button.
    - Offline or quota errors show a calm inline fallback notice without closing or losing any tab.
 
@@ -148,7 +151,7 @@ Every Wave 1+ UI change is verified across three viewports and all critical inte
 
 | Workflow | `390px` Popup / Side Panel | `900px` Split View | `1440px` Desktop / Options |
 | --- | --- | --- | --- |
-| **`WF-05` Popup MVP *(W1)*** | Compact `360–390px` dropdown fits API key, model select, category list, **Group Tabs**, **Undo**, and collapsed **Protected tabs** without horizontal overflow; readable disabled button reason | Options/settings editor wraps category description + exclude hint rows into 1–2 readable columns with labeled controls | Centered calm settings sheet (`max-width` readable) listing preloaded categories, descriptions, exclude hints, and protected domains |
+| **`WF-05` Popup MVP *(W1)*** | Compact `360–390px` two-tab dropdown: Tab 1 fits freedom dropdown, split-action **Organize Ungrouped** caret, **Undo**, and 8-category checklist (checkbox, swatch, pencil, **Add Category**); Tab 2 fits API key, **Verify and Load Models**, live model select, and **Protected Domains** with zero overflow | Options/settings editor wraps category descriptions + exclude hints into 1–2 readable columns with labeled controls and readable disabled states | Centered calm settings sheet listing all 8 universal categories (7 checked, `School and Learning` optional), freedom/scope defaults, cached models, and protected domains |
 | **`WF-04` Reload Baseline *(W2)*** | Compact row showing paired Bookmark folder, unsaved count, **+** button, and **Reload baseline**; inline confirm fits inside 390px | Inline bookmark promotion confirmation and empty-folder warning align with zero clipped labels or inputs | Side-by-side Standing Categories vs. Paired Bookmark Folders matrix with baseline tab list |
 | **`WF-03` Park & Reopen *(W3)*** | Stacked Parked Group cards showing swatch dot, title, 1-line purpose note, last-active timestamp, thumbnail strip, and **Reopen** button; offline-queued notice inline | 2-column Parked Group grid; `Reopen` and overflow menu stay unclipped inside card bounds; single-row sticky header | Multi-column Parked Group library with purpose notes, origin machine label (plain text, zero SaaS badges), and **Reopen** / archive menu |
 | **`WF-01` Dwell Staging *(W4)*** | Single-column active group list; 2-col preview grid; unviewed placeholders align evenly; empty-window prompt fits above fold; collapsed **Inspect** footer | Fluid 2–3-col preview grid; header stays `< 12%` height; fixed aspect ratio placeholders | Centered calm column with multi-col thumbnail strip; onboarding empty state; **Inspect** footer collapsed by default |

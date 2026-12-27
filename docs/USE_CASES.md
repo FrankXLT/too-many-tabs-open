@@ -34,11 +34,14 @@ This document defines **who** uses Too Many Tabs Open (TMTO), **what** problems 
 
 ---
 
-## 3. Preloaded Category Descriptions & Self-Correction Feedback
+## 3. Universal Default Categories, Grouping Freedom & Self-Correction
 
-Bare category names like `Work` or `Reference` force guesswork on ambiguous tabs. TMTO pairs every category with human-readable guidance and learns organically from manual fixes—without asking users to write regular expressions.
+Bare category names like `Work` or `Reference` force guesswork on ambiguous tabs. TMTO ships with eight universal starter categories (seven enabled by default and `School and Learning` optional), pairs each with human-readable guidance, and learns organically from manual fixes—without asking users to write regular expressions or scrape page content.
 
-- **Pass-One Category Descriptions:** Each preloaded category carries a short one-sentence description explaining what belongs inside it (plus optional exclude hints stating what does *not* belong, such as keeping cloud billing portals inside `Finance` instead of `Home Lab`). Users edit these in everyday English on first launch so grouping works accurately from the very first click.
+- **Eight Universal Default Categories (Pass-One Descriptions):** `Work and Projects`, `Shopping and Deals`, `Finance and Bills`, `Reading and Research`, `Inbox and Social`, `Media and Entertainment`, and `Travel and Plans` start enabled; `School and Learning` starts unchecked for optional toggle. Each carries a short description stating what belongs (plus optional exclude hints stating what does *not*, such as keeping cloud billing portals inside `Finance and Bills` instead of `Work and Projects`).
+- **Existing Manual Groups First & Three Freedom Levels:** User-created native Chrome Tab Groups always stay valid destinations alongside enabled categories. Users dial how freely new groups may appear: **Strict** (enabled categories and existing groups only), **Balanced** (default; at most one or two new topic groups when three or more leftover tabs share a clear pursuit), or **Flexible** (new topic groups of two or more tabs).
+- **Current-Group Gravity During Window Cleanup:** Cleaning a window keeps an already-grouped tab in its current group unless it clearly contradicts that group—so a tutorial video opened inside `Work and Projects` stays put while a stray bank tab moves to `Finance and Bills`.
+- **Zero-Scraping Structural Context:** Grouping relies strictly on lightweight browser cues (page title, subdomain and site path without secrets, current and parent-opener group names, and neighboring tab positions)—never reading full page text or tracking browsing history in the background.
 - **Learning by Dragging (Self-Correction):** When the user drags a misplaced tab from one native Chrome Tab Group into another, TMTO treats that manual fix as feedback. Future grouping requests see recent human corrections as personal boundary examples, reducing repeat mistakes.
 - **Graduating Repeated Fixes into Permanent Rules:** Once the user corrects the same site-to-category move three times, TMTO offers to turn that pattern into a permanent instant local rule—eliminating future ambiguity and cloud token usage for that site altogether.
 

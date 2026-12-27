@@ -42,7 +42,10 @@ Formal Manifest V3 contracts, wave-tagged WXT module budgets, Day-One forward-co
 - **`captureVisibleTab` rate limit *(W4)*:** `MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND = 2` **globally per extension across all windows**. Enforce a **global** token-bucket ceiling of **`<= 1 call/sec` extension-wide**, skip `chrome://`, `chrome-extension://`, `edge://`, Chrome Web Store, PDF restrictions, and minimized windows, and downscale via `createImageBitmap` + `OffscreenCanvas` to **WebP (`<= 320px` wide, quality `0.62`, target `12–25 KB`)**.
 - **`chrome.storage.local` budget:** `10 MB` Chrome default. Hard soft-cap **`6 MB`** for thumbnails (LRU eviction oldest unparked/closed first), leaving `4 MB` for taxonomy, correction ledger, settings, and offline sync queue.
 - **OAuth Scope & Manifest Key *(W2+)*:** Configure top-level `oauth2` (`client_id`, `scopes: ["https://www.googleapis.com/auth/drive.file"]`) alongside a pinned `manifest.key` so Workstation and Travel Laptop unpacked builds share one extension ID for `chrome.identity.getAuthToken()` (validated in Wave 2 spike).
-- **Wave 1 Model Dropdown Defaults:** Default `gemini-3.8-flash` with verified selectable IDs (`gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`) plus optional custom model input.
+- **Wave 1 Live Model Verification & Cache:** **Verify and Load Models** queries `GET https://generativelanguage.googleapis.com/v1beta/models` (`x-goog-api-key` header, following `nextPageToken` when present), filters to entries whose `supportedGenerationMethods` includes `"generateContent"`, sorts fast `flash-lite` / `flash` models to the top, and caches results locally in `tmto:modelCache` (fallback default: `gemini-3.8-flash`).
+- **Wave 1 Freedom & Scope Enums:**
+  - `freedomMode`: `"strict" | "balanced" | "flexible"` (default: `"balanced"`)
+  - `scopeMode`: `"organize_ungrouped" | "clean_window" | "clean_all_windows"` (default: `"organize_ungrouped"`)
 
 ---
 
@@ -54,19 +57,19 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 | --- | --- | --- | --- | --- |
 | `wxt.config.ts` | W1+ | Progressive MV3 manifest, permissions, W2 pinned `key` + `oauth2`, W3 `commands` | `<= 140` | WXT config only |
 | `entrypoints/background.ts` | W1+ | Event wiring (`tabs`, `tabGroups`, W3 `commands`/`contextMenus`, W5 drag listener) | `<= 320` | `src/*` |
-| `entrypoints/popup/index.html` & `main.ts` | **W1** | Compact `360–390px` dropdown MVP (`WF-05`): key, model, categories, Group/Undo | `<= 320` ea | `src/ui/*`, `src/storage/*`, `src/ai/*`, `src/grouping/*` |
+| `entrypoints/popup/index.html` & `main.ts` | **W1** | Two-tab `360–390px` popup (`WF-05`): Tab 1 action bar/split caret/8 categories, Tab 2 key/Verify & Load Models/Protected Domains | `<= 360` ea | `src/ui/*`, `src/storage/*`, `src/ai/*`, `src/grouping/*` |
 | `entrypoints/popup/styles.css` | **W1** | Calm daylight Material tokens, labeled forms, readable disabled reasons | `<= 260` | None |
 | `entrypoints/options/index.html` & `main.ts` | W2+ | Drive connect, Bookmark paths, protected domains, W4 host opt-in, W5 ledger | `<= 360` ea | `src/storage/*`, `src/drive/*`, `src/ai/*` |
 | `entrypoints/sidepanel/index.html`, `main.ts`, `styles.css` | W3+ | On-demand 380px panel (`<details>` Inspect, `popover` menus, `390/900/1440`) | `<= 380` ea | `src/ui/*`, `src/storage/*`, `src/models/*` |
-| `src/config/constants.ts` | **W1** | Preloaded starter categories, protected-tab defaults, dwell ms, LRU cap, colors | `<= 160` | None |
-| `src/models/types.ts` | **W1** | Day-One interfaces (`Taxonomy`, `ProvenanceEntry`, `CorrectionEntry`, `UndoSnapshot`, `ProtectedConfig`, `ParkedGroup`, `GroupPlan`, `SplitPlan`) | `<= 320` | None |
-| `src/utils/urlUtils.ts` | **W1** | eTLD+1 normalization, query/fragment/userinfo secret stripping, protected-domain matcher, search parser | `<= 220` | None |
+| `src/config/constants.ts` | **W1** | 8 universal starter categories, protected-tab defaults, dwell ms, LRU cap, colors | `<= 180` | None |
+| `src/models/types.ts` | **W1** | Day-One interfaces (`Taxonomy`, `FreedomMode`, `ScopeMode`, `ModelCache`, `ProvenanceEntry`, `CorrectionEntry`, `UndoSnapshot`, `ProtectedConfig`, `ParkedGroup`, `GroupPlan`, `SplitPlan`) | `<= 340` | None |
+| `src/utils/urlUtils.ts` | **W1** | eTLD+1 & `subdomainHost`/`pathStem` normalization, query/fragment/userinfo secret stripping, protected-domain matcher, search parser | `<= 240` | None |
 | `src/storage/envelope.ts` | **W1** | `schemaVersion: 1` serializer preserving unknown fields on read-modify-write | `<= 140` | `models` |
-| `src/storage/localStore.ts` | **W1** | Typed `chrome.storage.local`/`session` store, provenance map, 5-step Undo ring, correction ledger, LRU eviction | `<= 380` | `config`, `models`, `envelope`, `utils` |
+| `src/storage/localStore.ts` | **W1** | Typed `chrome.storage.local`/`session` store, `tmto:modelCache`, provenance map, 5-step Undo ring, correction ledger, LRU eviction | `<= 400` | `config`, `models`, `envelope`, `utils` |
 | `src/grouping/domainMatcher.ts` | **W1** | Fast-rule domain matcher, W4 opener-graph components, offline cluster naming | `<= 340` | `models`, `utils` |
-| `src/grouping/groupExecutor.ts` | **W1** | Protected-tab filter (never move or close), atomic apply (`chrome.tabs.group`), provenance tagging, 5-step Undo restore | `<= 340` | `models`, `storage`, `utils` |
-| `src/ai/promptBuilder.ts` | **W1** | Minimal redacted prompt builder (with descriptions, `excludeHints`, W5 corrections) + `GroupPlan`/`SplitPlan` validators | `<= 320` | `models`, `utils` |
-| `src/ai/geminiAdapter.ts` | **W1** | Single-batch Gemini Flash REST client (`8s` timeout, zero 429 retry loop) | `<= 240` | `models`, `ai/promptBuilder` |
+| `src/grouping/groupExecutor.ts` | **W1** | Protected-tab filter (never move or close), Current-Group Gravity, atomic apply, provenance tagging, 5-step Undo restore | `<= 360` | `models`, `storage`, `utils` |
+| `src/ai/promptBuilder.ts` | **W1** | 4-signal redacted prompt builder (descriptions, `excludeHints`, manual targets, W5 corrections) + `GroupPlan`/`SplitPlan` validators | `<= 360` | `models`, `utils` |
+| `src/ai/geminiAdapter.ts` | **W1** | Live `models.list` verification + single-batch Gemini Flash REST client (`8s` timeout, zero 429 retry loop) | `<= 280` | `models`, `ai/promptBuilder` |
 | `src/drive/driveAuth.ts` | W2 | `chrome.identity` OAuth helper (`drive.file` only) | `<= 180` | `config` |
 | `src/drive/driveClient.ts` | W2 | `TMTO/` folder ensure, per-file upload/download, `version`/`headRevisionId` merge | `<= 380` | `models`, `envelope`, `drive/driveAuth` |
 | `src/bookmarks/baselineSync.ts` | W2 | Normalized path resolver, bookmark-plus promote, protected-tab-safe reload baseline | `<= 280` | `models`, `storage`, `utils` |
@@ -85,15 +88,15 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 
 **Unknown-Field Preservation Rule (All Envelopes):** Every persisted JSON document carries `"schemaVersion": 1`. When reading and re-saving any document, `src/storage/envelope.ts` retains unknown top-level and array-item properties verbatim (passing them through via `Record<string, unknown>` extras) so older clients never strip newer fields across Workstation and Travel Laptop.
 
-**Forbidden in Google Drive JSON:** Ephemeral integer IDs (`tabId`, `windowId`, `groupId`, raw `bookmarkFolderId`), machine-local `windowProfile` defaults, and the user's Gemini API key. Before uploading any parked `url`, `urlUtils.ts` strips URL `user:pass@` userinfo, sensitive query parameters (`access_token`, `token`, `code`, `api_key`, `key`, `sig`, `session`, `auth`), and OAuth/token hash fragments (`#access_token=`, `#id_token=`, `#token=`)—surfacing an inline redaction notice when modified.
+**Forbidden in Google Drive JSON:** Ephemeral integer IDs (`tabId`, `windowId`, `groupId`, raw `bookmarkFolderId`), machine-local `windowProfile` defaults, `tmto:modelCache`, and the user's Gemini API key. Before uploading any parked `url`, `urlUtils.ts` strips URL `user:pass@` userinfo, sensitive query parameters (`access_token`, `token`, `code`, `api_key`, `key`, `sig`, `session`, `auth`), and OAuth/token hash fragments (`#access_token=`, `#id_token=`, `#token=`)—surfacing an inline redaction notice when modified.
 
-- `TMTO/tmto-taxonomy.json` *(W2+)* — Standing categories, descriptions, `excludeHints`, domain fast-rules, protected-tab defaults
+- `TMTO/tmto-taxonomy.json` *(W2+)* — Standing categories (`enabled` flag, descriptions, `excludeHints`, domain fast-rules), protected-tab defaults
 - `TMTO/tmto-corrections.json` *(W5 sync, Day-One schema)* — Capped append-only correction ledger (`max 100` entries)
 - `TMTO/tmto-index.json` *(W3+)* — Lightweight index of parked groups (`< 50 KB`, optimistic `version`/`headRevisionId` merge)
 - `TMTO/tmto-park-<groupUuid>.json` *(W3+)* — Immutable/versioned per-group parked snapshot (`<= 500 KB` hard JSON cap)
 - `TMTO/tmto-thumb-<sha256>.webp` *(W4+)* — Detached thumbnails when total inline previews exceed `250 KB`
 
-### 3.1 `tmto-taxonomy.json` (Category Descriptions & Exclude Hints)
+### 3.1 `tmto-taxonomy.json` (8 Universal Default Categories)
 
 ```json
 {
@@ -108,32 +111,31 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
   },
   "categories": [
     {
-      "categoryKey": "shopping",
-      "label": "Shopping",
-      "description": "Product pages, price comparisons, reviews, and active purchase research.",
-      "excludeHints": ["Monthly utility bills", "Order tax receipts"],
+      "categoryKey": "work-and-projects",
+      "label": "Work and Projects",
+      "enabled": true,
+      "description": "Work documents, spreadsheets, slides, project boards, dashboards, and dev tools.",
+      "excludeHints": [],
       "color": "blue",
-      "bookmarkFolderPath": "Bookmarks bar/TMTO/Shopping",
-      "matchDomains": ["amazon.com", "bhphotovideo.com", "rtings.com"],
-      "keywords": ["buy", "price", "review", "oled", "solar"],
-      "lastActiveAt": "2026-12-26T21:45:00Z"
-    },
-    {
-      "categoryKey": "home-lab",
-      "label": "Home Lab",
-      "description": "Self-hosted servers, networking gear, containers, backups, and automation dashboards.",
-      "excludeHints": ["Cloud hosting invoices and billing portals"],
-      "color": "green",
-      "bookmarkFolderPath": "Bookmarks bar/TMTO/Home Lab",
-      "matchDomains": ["github.com", "ui.com"],
-      "keywords": ["docker", "vlan", "ups", "nas"],
-      "lastActiveAt": "2026-12-26T21:10:00Z"
+      "bookmarkFolderPath": "Bookmarks bar/TMTO/Work and Projects",
+      "matchDomains": [],
+      "keywords": [],
+      "lastActiveAt": null
     }
   ]
 }
 ```
 
-*Preloaded Wave 1 starter categories:* `Shopping`, `Home Lab`, `Research`, `Work`, `Finance`, `Travel`, `Reference`—each seeded with a `description`, optional `excludeHints`, and Chrome `color` enum.
+| `categoryKey` | Label | Color | `enabled` Default | Description |
+| --- | --- | --- | --- | --- |
+| `work-and-projects` | Work and Projects | `blue` | `true` | Work documents, spreadsheets, slides, project boards, dashboards, and dev tools. |
+| `shopping-and-deals` | Shopping and Deals | `orange` | `true` | Store listings, price checks, carts, buyer reviews, and order tracking. |
+| `finance-and-bills` | Finance and Bills | `green` | `true` | Banking, credit cards, utility bills, taxes, insurance, and investments. |
+| `reading-and-research` | Reading and Research | `purple` | `true` | News, long-form articles, how-to guides, wikis, recipes, and reference lookups. |
+| `inbox-and-social` | Inbox and Social | `cyan` | `true` | Email, calendars, messaging, forums, and social feeds. |
+| `media-and-entertainment` | Media and Entertainment | `red` | `true` | Streaming video, music, podcasts, gaming, and sports. |
+| `travel-and-plans` | Travel and Plans | `yellow` | `true` | Maps, flights, hotels, restaurants, events, and local errands. |
+| `school-and-learning` | School and Learning | `pink` | `false` | Courses, tutorials, study portals, and assignments. |
 
 ### 3.2 `correctionLedger` Schema (`tmto:correctionLedger` local / `TMTO/tmto-corrections.json` Drive)
 
@@ -250,7 +252,9 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 
 - `tmto:device` — `{ deviceId, deviceLabel, windowProfile: string | null }` (machine-local only; stamped as origin metadata onto immutable `tmto-park-*.json` snapshots, never synced inside shared `tmto-taxonomy.json`)
 - `tmto:secrets` — `{ geminiApiKey?: string, geminiModel?: string }` (**never uploaded to Drive**)
-- `tmto:taxonomy` — single authoritative local mirror of §3.1 `tmto-taxonomy.json` (including `protectedTabs`: `{ ignorePinned, ignoreAudible, protectedDomains }`; source of truth in W1, synced in W2+)
+- `tmto:modelCache` — `{ verifiedAt: string, models: { id: string, displayName: string, isFastTier: boolean }[] }` (live-fetched text-generation models sorted Flash-Lite/Flash first; local-only, never uploaded to Drive)
+- `tmto:preferences` — `{ freedomMode: "strict" | "balanced" | "flexible", scopeMode: "organize_ungrouped" | "clean_window" | "clean_all_windows" }` (defaults: `"balanced"`, `"organize_ungrouped"`)
+- `tmto:taxonomy` — single authoritative local mirror of §3.1 `tmto-taxonomy.json` (including `enabled` flags and `protectedTabs`: `{ ignorePinned, ignoreAudible, protectedDomains }`; source of truth in W1, synced in W2+)
 - `tmto:correctionLedger` — local mirror of §3.2 (dormant in W1–W4, active in W5)
 - `tmto:thumbs:<thumbKey>` *(W4)* — `{ dataUrl, bytes, lastAccessAt }` (`6 MB` LRU eviction)
 - `tmto:syncQueue` *(W2+)* — pending offline-parked `groupUuid[]` / dirty taxonomy flag
@@ -259,38 +263,61 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 
 ## 4. Protected-Tab Filter, Domain Matcher & Opener-Graph Algorithm
 
-0. **Protected-Tab Guard *(W1+, runs first)*:** Exclude any tab where `(ignorePinned && tab.pinned)`, `(ignoreAudible && tab.audible)`, or `hostname` matches `protectedDomains` (exact or `*.suffix` wildcard; users add muted video-call domains here since `tab.audible` only reflects active sound). Protected tabs are **never passed to AI, never moved, and never closed** during Group Tabs (`WF-05`), Split by intent (`WF-02`), Park (`WF-03`), or Reload baseline (`WF-04`).
-1. **Normalize Hostname:** Lowercase hostname, strip leading `www.` / `m.`, extract registrable domain (`eTLD+1` via compact multi-part suffix list, defaulting to last 2 labels).
-2. **Standing Category Lookup *(W1 fast-rules + W4 offline fallback)*:** Match exact/suffix against `taxonomy.categories[].matchDomains` (including Wave 5 graduated rules). Tie-break by longest suffix, then keyword hits inside normalized title.
-3. **Opener & Search Graph *(W4)*:** Edge `(u, v)` if `v.openerTabUuid === u.tabUuid` or both share normalized `searchQuery` (`>= 2` tokens) within the **single group being split**.
-4. **Connected Components & Singleton Merge *(W4)*:** BFS/DFS clusters; baseline Bookmark URLs and singletons with no search query stay in the standing base (`isStandingBase: true`).
-5. **Deterministic Cluster Naming:** Shared `searchQuery` -> `<ParentLabel> - <TitleCased Top 3–4 Query Terms>`; else `>= 70%` shared domain -> `<ParentLabel> - <Capitalized Domain Stem>`. Hard max **36 chars** (word-boundary truncated).
-6. **Atomic Apply & Undo Invariant:** Acquire `tmto:mutationLock`, push pre-split/pre-group state to `tmto:undoStack` (cap 5), never call `chrome.tabs.remove()`, write `tmto:provenance`, apply parent color to child subgroups, release lock in `finally`.
+0. **Protected-Tab Guard *(W1+, runs first)*:** Exclude any tab where `(ignorePinned && tab.pinned)`, `(ignoreAudible && tab.audible)`, or `hostname` matches `protectedDomains` (exact or `*.suffix` wildcard; users add muted video-call domains here since `tab.audible` only reflects active sound). Protected tabs are **never passed to AI, never moved, and never closed** during **Organize Ungrouped** / **Clean** (`WF-05`), **Split by intent** (`WF-02`), **Park** (`WF-03`), or **Reload baseline** (`WF-04`).
+1. **Normalize Hostname:** Lowercase hostname, extract full `subdomainHost` (retaining `mail.*`, `calendar.*`, `docs.*` prefixes) plus secret-stripped `pathStem` (`<= 3` path segments, zero query/fragment/userinfo), and extract registrable domain (`eTLD+1` via compact multi-part suffix list, defaulting to last 2 labels).
+2. **Standing Category Lookup *(W1 fast-rules + W4 offline fallback)*:** Match exact/suffix against enabled `taxonomy.categories[].matchDomains` (including Wave 5 graduated rules). Tie-break by longest suffix, then keyword hits inside normalized title.
+3. **Current-Group Gravity *(W1 `clean_window` / `clean_all_windows`)*:** When cleaning already-grouped tabs, preserve a tab's `currentGroup` unless the destination clearly contradicts it (e.g., a tutorial video inside `Work and Projects` stays put; a stray bank tab moves to `Finance and Bills`).
+4. **Opener & Search Graph *(W4)*:** Edge `(u, v)` if `v.openerTabUuid === u.tabUuid` or both share normalized `searchQuery` (`>= 2` tokens) within the **single group being split**.
+5. **Connected Components & Singleton Merge *(W4)*:** BFS/DFS clusters; baseline Bookmark URLs and singletons with no search query stay in the standing base (`isStandingBase: true`).
+6. **Deterministic Cluster Naming:** Shared `searchQuery` -> `<ParentLabel> - <TitleCased Top 3–4 Query Terms>`; else `>= 70%` shared domain -> `<ParentLabel> - <Capitalized Domain Stem>`. Hard max **36 chars** (word-boundary truncated).
+7. **Atomic Apply & Undo Invariant:** Acquire `tmto:mutationLock`, push pre-split/pre-group state to `tmto:undoStack` (cap 5), never call `chrome.tabs.remove()`, write `tmto:provenance`, apply parent color to child subgroups, release lock in `finally`.
 
 ---
 
 ## 5. Structured JSON Schema Contracts for AI Grouping
 
-### 5.1 Canonical `GroupPlan` (*W1 Multi-Category `WF-05`*) & `SplitPlan` (*W4 Single-Parent `WF-02`*)
+### 5.1 Canonical Four-Signal `GroupPlan` (*W1 `WF-05`*) & `SplitPlan` (*W4 `WF-02`*)
 
-Input payload (redacted — zero full query strings, cookies, HTML, or screenshots) includes category `description`, optional `excludeHints`, up to 10 recent `correctionLedger` examples *(W5)*, and eligible tab rows:
+Every eligible tab transmits **four zero-scraping structural signals** (never full page bodies, query-string secrets, cookies, or screenshots):
+1. **Page title:** `title`
+2. **Subdomain + clean path stem:** `subdomainHost`, `pathStem` (separating mail, calendar, and spreadsheets subdomains cleanly)
+3. **Group & opener ancestry:** `currentGroup`, `parentOpenerGroup` (populated when middle-clicked from a grouped tab)
+4. **Strip neighbors:** `stripIndex`, `leftNeighborGroup`, `leftNeighborDomain`, `rightNeighborGroup`, `rightNeighborDomain`
 
 ```json
 {
   "mode": "group",
+  "scopeMode": "organize_ungrouped",
+  "freedomMode": "balanced",
   "parentCategoryKey": null,
   "categories": [
-    { "categoryKey": "shopping", "label": "Shopping", "description": "Product research and price comparisons.", "excludeHints": ["Monthly bills"] },
-    { "categoryKey": "home-lab", "label": "Home Lab", "description": "Servers, networking, and automation.", "excludeHints": ["Cloud hosting invoices"] }
+    { "categoryKey": "work-and-projects", "label": "Work and Projects", "description": "Work documents, spreadsheets, slides, project boards, dashboards, and dev tools.", "excludeHints": [] },
+    { "categoryKey": "finance-and-bills", "label": "Finance and Bills", "description": "Banking, credit cards, utility bills, taxes, insurance, and investments.", "excludeHints": [] }
+  ],
+  "existingManualGroups": [
+    { "title": "Cabin Solar Build", "color": "cyan" }
   ],
   "recentCorrections": [],
   "tabs": [
-    { "i": 0, "domain": "amazon.com", "title": "12V 20W Solar Panel Kit", "searchQuery": "12v trailcam solar panel kit", "opener": null, "isBaseline": false }
+    {
+      "i": 0,
+      "title": "Q4 Budget Sheet",
+      "subdomainHost": "docs.google.com",
+      "pathStem": "/spreadsheets/d",
+      "currentGroup": null,
+      "parentOpenerGroup": "Work and Projects",
+      "stripIndex": 4,
+      "leftNeighborGroup": "Work and Projects",
+      "leftNeighborDomain": "github.com",
+      "rightNeighborGroup": null,
+      "rightNeighborDomain": "mail.google.com",
+      "isBaseline": false
+    }
   ]
 }
 ```
 
-*(For Wave 4 `mode: "split"`, `parentCategoryKey` is set to the single crowded group being split, e.g. `"shopping"`.)*
+*(Only `enabled: true` categories are sent in `categories[]`. Existing user-created manual groups are passed in `existingManualGroups[]` as first-class valid destination targets. For Wave 4 `mode: "split"`, `parentCategoryKey` is set to the single crowded group being split.)*
 
 Shared output schema (`GroupingPlanSchema`, Draft-07 subset):
 
@@ -323,7 +350,11 @@ Shared output schema (`GroupingPlanSchema`, Draft-07 subset):
 
 **Client-side post-validator (mandatory on Rung 1 & Rung 2):**
 - Enforce disjoint `tabIndices` covering `0..N-1`: drop duplicates/out-of-range indices and empty groups, and validate `purposeNote.length <= 120` chars and final `title.length` in `2..36` chars across both modes.
-- **Wave 1 `GroupPlan` (`mode: "group"`, `WF-05`):** Allow multiple standing-category groups (`categoryKey` validated against configured `taxonomy.categories[]`, recording `assignedGroupKey = categoryKey` in `tmto:provenance` for Wave 5 `fromCategoryKey`/`toCategoryKey`). Any unknown `categoryKey` or unassigned tab stays ungrouped (or falls back to a local fast-rule match)—zero tabs lost.
+- **Wave 1 `GroupPlan` (`mode: "group"`, `WF-05`):** Enforce `freedomMode` limits over any group whose `categoryKey` is not an enabled category or existing manual group title:
+  - `"strict"`: **0** invented topic groups (leave leftover unmatched tabs ungrouped).
+  - `"balanced"` *(default)*: at most **2** invented topic groups, each requiring **`>= 3`** leftover tabs.
+  - `"flexible"`: allow invented topic groups requiring **`>= 2`** leftover tabs.
+  - Record `assignedGroupKey` in `tmto:provenance` for Wave 5 `fromCategoryKey`/`toCategoryKey`; unassigned or rejected tabs stay safely untouched/ungrouped (zero tabs lost).
 - **Wave 4 `SplitPlan` (`mode: "split"`, `WF-02`):** Cap output to `<= 8` groups, require `categoryKey === parentCategoryKey`, and guarantee **exact single** `isStandingBase: true` group (keep first or synthesize `<ParentLabel>`). Unassigned indices fall back safely to the standing base group. Prefix child titles with `<ParentLabel> - ` if omitted and `isStandingBase === false`, **then** truncate/validate final `title.length` in `2..36` chars.
 
 ### 5.2 Chrome Built-in Prompt API Adapter (`nanoAdapter.ts`, *Wave 4*)
