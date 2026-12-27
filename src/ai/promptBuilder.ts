@@ -138,7 +138,7 @@ function sanitizeTabTitle(rawTitle: string, tabUrl: string, urlSignals: UrlSigna
   const sig = isUrlLike ? extractUrlSignals(trimmed) : urlSignals;
   const safeTitle = sig.subdomainHost
     ? `${sig.subdomainHost}${sig.pathStem === '/' ? '' : sig.pathStem}`
-    : redactUrl(trimmed).sanitizedUrl;
+    : (!sig.isRestricted && sig.pathStem ? sig.pathStem : redactUrl(trimmed).sanitizedUrl);
   return truncateAtWordBoundary(redactEmailAddresses(safeTitle), TAB_TITLE_MAX_LEN);
 }
 

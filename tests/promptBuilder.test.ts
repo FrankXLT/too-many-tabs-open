@@ -126,14 +126,14 @@ describe('validateGroupPlan', () => {
     expect(signals[0]?.title).toContain('docs.example.com');
   });
 
-  it('redacts emails in URL-like titles and avoids ReDoS on pathological input', () => {
-    const [tab] = buildFourSignalTabs(
-      [{ tabId: 3, windowId: 1, index: 0, url: 'https://example.com', title: 'https://example.com/users/alice@example.com', groupId: -1 }],
-      new Map(), new Map(),
-    );
+  it('redacts emails in URL-like and file: titles and avoids ReDoS on pathological input', () => {
+    const [tab, fileTab] = buildFourSignalTabs([
+      { tabId: 3, windowId: 1, index: 0, url: 'https://example.com', title: 'https://example.com/users/alice@example.com', groupId: -1 },
+      { tabId: 4, windowId: 1, index: 1, url: 'file:///Users/alice%40example.com/doc.pdf', title: 'file:///Users/alice%40example.com/doc.pdf', groupId: -1 },
+    ], new Map(), new Map());
     expect(tab?.title).toBe('example.com/users/redacted');
-    const pathological = `${'a.'.repeat(10_000)}@x`;
-    expect(redactEmailAddresses(pathological)).toBe(pathological);
+    expect(fileTab?.title).toBe('/Users/redacted/doc.pdf');
+    expect(redactEmailAddresses(`${'a.'.repeat(10_000)}@x`)).toBe(`${'a.'.repeat(10_000)}@x`);
   });
 
   it('canonicalizes standing category titles in group mode, truncates invented titles <=36 chars, and caps purposeNote <=120 chars', () => {
