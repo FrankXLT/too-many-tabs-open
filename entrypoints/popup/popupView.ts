@@ -257,7 +257,9 @@ export function renderModelOptions(
 
   const sorted = models.length === 0 ? [] : filterCachedModels(models);
   if (sorted.length === 0) {
-    select.appendChild(createEl('option', undefined, `${DEFAULT_GEMINI_MODEL} — Fast default`, { value: DEFAULT_GEMINI_MODEL }));
+    select.appendChild(
+      createEl('option', undefined, `${DEFAULT_GEMINI_MODEL} — Fastest default · Minimal thinking`, { value: DEFAULT_GEMINI_MODEL }),
+    );
     select.value = DEFAULT_GEMINI_MODEL;
     select.disabled = !hasKey;
     return;
@@ -360,4 +362,33 @@ export function updateActivityIndicator(
     return;
   }
   stateEl.textContent = activeRun.kind ? ACTIVE_RUN_LABELS[activeRun.kind] : 'Running...';
+}
+
+/** Wires two-step inline confirmation for resetting categories to defaults without modal prompts. */
+export function bindResetDefaultsControls(
+  resetBtn: HTMLButtonElement,
+  confirmBar: HTMLElement,
+  cancelBtn: HTMLButtonElement,
+  confirmBtn: HTMLButtonElement,
+  onConfirm: () => void,
+): void {
+  const hideAndFocusReset = (): void => {
+    confirmBar.hidden = true;
+    resetBtn.focus();
+  };
+  resetBtn.addEventListener('click', () => {
+    const opening = confirmBar.hidden;
+    confirmBar.hidden = !opening;
+    if (opening) cancelBtn.focus();
+  });
+  cancelBtn.addEventListener('click', hideAndFocusReset);
+  confirmBtn.addEventListener('click', () => {
+    hideAndFocusReset();
+    onConfirm();
+  });
+  confirmBar.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    hideAndFocusReset();
+  });
 }

@@ -156,6 +156,7 @@ const REDACTED_SEGMENT = 'redacted';
 
 const JWT_SEGMENT_PATTERN = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
 const GOOGLE_KEY_SEGMENT_RE = /AIza[0-9A-Za-z_-]{20,}/;
+const EMAIL_SEGMENT_PATTERN = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/;
 const UUID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HEX_ID_SEGMENT_PATTERN = /^[0-9a-f]{8,}$/i;
 const NUMERIC_ID_SEGMENT_PATTERN = /^\d{4,}$/;
@@ -196,6 +197,7 @@ function isOpaqueBase64Url(segment: string): boolean {
 
 function isSensitivePathSegment(segment: string): boolean {
   if (GOOGLE_KEY_SEGMENT_RE.test(segment)) return true;
+  if (EMAIL_SEGMENT_PATTERN.test(segment)) return true;
   if (JWT_SEGMENT_PATTERN.test(segment)) return true;
   if (UUID_SEGMENT_PATTERN.test(segment)) return true;
   if (HEX_ID_SEGMENT_PATTERN.test(segment)) return true;

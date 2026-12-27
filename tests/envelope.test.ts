@@ -23,7 +23,7 @@ describe('parseEnvelope', () => {
       categories: [
         {
           ...fallback.categories[0],
-          categoryKey: 'work-and-projects',
+          categoryKey: 'productivity',
           label: 'Work Custom',
           futureCategoryMeta: { weight: 10 },
         },
@@ -78,7 +78,7 @@ describe('updateEnvelope', () => {
         futureEnvelopeTag: 'v2-field',
         protectedTabs: { ...fallback.protectedTabs, futureFlag: true },
         categories: fallback.categories.map((cat) =>
-          cat.categoryKey === 'work-and-projects'
+          cat.categoryKey === 'productivity'
             ? { ...cat, futureItemTag: 'keep-category-extra' }
             : cat,
         ),
@@ -89,7 +89,7 @@ describe('updateEnvelope', () => {
         {
           protectedTabs: { ...fallback.protectedTabs, ignorePinned: false },
           categories: current.categories.map((cat) =>
-            cat.categoryKey === 'work-and-projects' ? { ...cat, label: 'Work Updated' } : cat,
+            cat.categoryKey === 'productivity' ? { ...cat, label: 'Work Updated' } : cat,
           ),
         },
         fallback,
@@ -103,7 +103,7 @@ describe('updateEnvelope', () => {
       expect(Reflect.get(updated.protectedTabs, 'futureFlag')).toBe(true);
       expect(updated.protectedTabs.ignorePinned).toBe(false);
 
-      const workCat = updated.categories.find((cat) => cat.categoryKey === 'work-and-projects');
+      const workCat = updated.categories.find((cat) => cat.categoryKey === 'productivity');
       expect(workCat?.label).toBe('Work Updated');
       expect(workCat?.['futureItemTag']).toBe('keep-category-extra');
     } finally {
@@ -113,7 +113,7 @@ describe('updateEnvelope', () => {
 });
 
 describe('createDefaultTaxonomy', () => {
-  it('produces 8 universal categories with only school-and-learning disabled and exact Chrome colors', () => {
+  it('produces 8 enabled one-word categories in exact order with Chrome colors and excludeHints', () => {
     const taxonomy = createDefaultTaxonomy('device-123');
     expect(taxonomy.schemaVersion).toBe(1);
     expect(taxonomy.originDeviceId).toBe('device-123');
@@ -121,21 +121,32 @@ describe('createDefaultTaxonomy', () => {
 
     const enabled = taxonomy.categories.filter((cat) => cat.enabled);
     const disabled = taxonomy.categories.filter((cat) => !cat.enabled);
-    expect(enabled).toHaveLength(7);
-    expect(disabled.map((cat) => cat.categoryKey)).toEqual(['school-and-learning']);
+    expect(enabled).toHaveLength(8);
+    expect(disabled).toHaveLength(0);
 
-    const actualColors = Object.fromEntries(
-      taxonomy.categories.map((cat) => [cat.categoryKey, cat.color]),
+    expect(taxonomy.categories.map((cat) => [cat.categoryKey, cat.color])).toEqual([
+      ['productivity', 'blue'],
+      ['inbox', 'cyan'],
+      ['social', 'pink'],
+      ['shopping', 'orange'],
+      ['finance', 'green'],
+      ['research', 'purple'],
+      ['media', 'red'],
+      ['travel', 'yellow'],
+    ]);
+
+    const excludeHintsByKey = Object.fromEntries(
+      taxonomy.categories.map((cat) => [cat.categoryKey, cat.excludeHints]),
     );
-    expect(actualColors).toEqual({
-      'work-and-projects': 'blue',
-      'shopping-and-deals': 'orange',
-      'finance-and-bills': 'green',
-      'reading-and-research': 'purple',
-      'inbox-and-social': 'cyan',
-      'media-and-entertainment': 'red',
-      'travel-and-plans': 'yellow',
-      'school-and-learning': 'pink',
+    expect(excludeHintsByKey).toEqual({
+      productivity: ['email inboxes', 'social feeds', 'store checkouts'],
+      inbox: ['social feeds', 'public forums', 'discussion threads'],
+      social: ['email inboxes', 'direct-message portals'],
+      shopping: [],
+      finance: [],
+      research: [],
+      media: [],
+      travel: [],
     });
 
     for (const cat of taxonomy.categories) {

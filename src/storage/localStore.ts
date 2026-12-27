@@ -147,6 +147,16 @@ export async function saveTaxonomy(next: TaxonomyEnvelope): Promise<TaxonomyEnve
   return updated;
 }
 
+/** Restores the 8 default categories while preserving protectedTabs, unknown envelope fields, and incrementing revision. */
+export async function resetDefaultCategories(): Promise<TaxonomyEnvelope> {
+  const device = await ensureDeviceInfo();
+  const current = await getTaxonomy();
+  return saveTaxonomy({
+    ...current,
+    categories: createDefaultTaxonomy(device.deviceId).categories,
+  });
+}
+
 async function readSecretsUnlocked(): Promise<{ secrets: SecretsStore; needsModelMigration: boolean }> {
   const stored = await chrome.storage.local.get(STORAGE_KEYS.local.secrets);
   const raw = stored[STORAGE_KEYS.local.secrets];

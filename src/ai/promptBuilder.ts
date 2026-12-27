@@ -113,6 +113,17 @@ function resolveGroupTitle(groupId: number, groupTitleById: Map<number, string>)
   return title ? title : null;
 }
 
+const EMAIL_ADDRESS_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b/g;
+
+/** Redacts email addresses in text while leaving social handles intact. */
+export function redactEmailAddresses(text: string): string {
+  return text.replace(EMAIL_ADDRESS_RE, 'redacted');
+}
+
+function normalizeHostForCompare(value: string): string {
+  return value.trim().toLowerCase().replace(/^www\./, '');
+}
+
 function resolveNeighborDomain(url: string): string | null {
   const signals = extractUrlSignals(url);
   return signals.isRestricted ? null : (signals.registrableDomain || signals.subdomainHost || null);
@@ -122,13 +133,13 @@ function sanitizeTabTitle(rawTitle: string, tabUrl: string, urlSignals: UrlSigna
   const trimmed = rawTitle.trim();
   const isUrlLike = URL_LIKE_TITLE_RE.test(trimmed);
   if (trimmed && trimmed !== tabUrl.trim() && !isUrlLike) {
-    return truncateAtWordBoundary(trimmed, TAB_TITLE_MAX_LEN);
+    return truncateAtWordBoundary(redactEmailAddresses(trimmed), TAB_TITLE_MAX_LEN);
   }
   const sig = isUrlLike ? extractUrlSignals(trimmed) : urlSignals;
   const safeTitle = sig.subdomainHost
     ? `${sig.subdomainHost}${sig.pathStem === '/' ? '' : sig.pathStem}`
     : redactUrl(trimmed).sanitizedUrl;
-  return truncateAtWordBoundary(safeTitle, TAB_TITLE_MAX_LEN);
+  return truncateAtWordBoundary(redactEmailAddresses(safeTitle), TAB_TITLE_MAX_LEN);
 }
 
 function findStripNeighbors(
@@ -195,7 +206,7 @@ export function buildSystemInstruction(input: GroupPlanInput): string {
     : 'Group mode: use checked categories (honoring description and excludeHints) and existingManualGroups as first-class valid destination targets.';
   const scopeRule = input.scopeMode === 'organize_ungrouped'
     ? 'organize_ungrouped: group the listed ungrouped tabs into matching destinations.'
-    : `${input.scopeMode}: apply Current-Group Gravity — keep already-grouped tabs in currentGroup unless clearly contradicting it (e.g. keep a tutorial video in Work and Projects; move a stray bank statement to Finance and Bills).`;
+    : `${input.scopeMode}: apply Current-Group Gravity — keep already-grouped tabs in currentGroup unless clearly contradicting it (e.g. keep a tutorial video in Productivity; move a stray bank statement to Finance).`;
   const schemaRule = input.mode === 'split'
     ? 'Return strict JSON matching the schema: disjoint integer tabIndices in 0..tabs.length-1, title 2-36 chars, purposeNote <= 120 chars, no empty groups.'
     : 'Return strict JSON matching the schema: each group has target (category label, categoryKey, existing manual group title, or short 2-36 char topic name) and disjoint integer tabs in 0..tabs.length-1; no empty groups.';
@@ -209,15 +220,39 @@ export function buildSystemInstruction(input: GroupPlanInput): string {
   ].join('\n');
 }
 
-function compactTabSignal(tab: TabSignalContext): Record<string, unknown> {
+interface StripNeighborRef {
+  stripIndex: number;
+  windowId: number;
+}
+
+function compactTabSignal(
+  tab: TabSignalContext,
+  prev?: StripNeighborRef,
+  next?: StripNeighborRef,
+  currentWindowId = 0,
+): Record<string, unknown> {
   const compact: Record<string, unknown> = { i: tab.i, stripIndex: tab.stripIndex };
+  const cleanTitle = redactEmailAddresses(tab.title);
+  const isDuplicateHost = tab.subdomainHost.length > 0
+    && normalizeHostForCompare(cleanTitle) === normalizeHostForCompare(tab.subdomainHost);
+  if (cleanTitle.trim() !== '' && !isDuplicateHost) compact.title = cleanTitle;
+
+  const isContiguousLeft = prev !== undefined
+    && prev.windowId === currentWindowId
+    && prev.stripIndex === tab.stripIndex - 1;
+  const isContiguousRight = next !== undefined
+    && next.windowId === currentWindowId
+    && next.stripIndex === tab.stripIndex + 1;
+
   const optionalStrings = [
-    'title', 'subdomainHost', 'pathStem',
+    'subdomainHost', 'pathStem',
     'currentGroup', 'parentOpenerGroup',
     'leftNeighborGroup', 'leftNeighborDomain',
     'rightNeighborGroup', 'rightNeighborDomain',
   ] as const;
   for (const key of optionalStrings) {
+    if (key === 'leftNeighborDomain' && isContiguousLeft) continue;
+    if (key === 'rightNeighborDomain' && isContiguousRight) continue;
     const value = tab[key];
     if (typeof value === 'string' && value !== '') compact[key] = value;
   }
@@ -225,7 +260,7 @@ function compactTabSignal(tab: TabSignalContext): Record<string, unknown> {
   return compact;
 }
 
-function serializeGroupModeInput(input: GroupPlanInput): Record<string, unknown> {
+function serializeGroupModeInput(input: GroupPlanInput, tabWindowIds?: readonly number[]): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     mode: input.mode,
     scopeMode: input.scopeMode,
@@ -243,13 +278,23 @@ function serializeGroupModeInput(input: GroupPlanInput): Record<string, unknown>
   });
   if (input.existingManualGroups.length > 0) payload.existingManualGroups = input.existingManualGroups;
   if (input.recentCorrections.length > 0) payload.recentCorrections = input.recentCorrections;
-  payload.tabs = input.tabs.map(compactTabSignal);
+  const winOf = (idx: number): number => (tabWindowIds ? (tabWindowIds[idx] ?? -1 - idx) : 0);
+  payload.tabs = input.tabs.map((tab, idx) => {
+    const prevTab = idx > 0 ? input.tabs[idx - 1] : undefined;
+    const nextTab = idx + 1 < input.tabs.length ? input.tabs[idx + 1] : undefined;
+    return compactTabSignal(
+      tab,
+      prevTab ? { stripIndex: prevTab.stripIndex, windowId: winOf(idx - 1) } : undefined,
+      nextTab ? { stripIndex: nextTab.stripIndex, windowId: winOf(idx + 1) } : undefined,
+      winOf(idx),
+    );
+  });
   return payload;
 }
 
 /** Serializes the GroupPlanInput payload with concise framing for the user prompt. */
-export function buildPromptText(input: GroupPlanInput): string {
-  const payload = input.mode === 'group' ? serializeGroupModeInput(input) : input;
+export function buildPromptText(input: GroupPlanInput, tabWindowIds?: readonly number[]): string {
+  const payload = input.mode === 'group' ? serializeGroupModeInput(input, tabWindowIds) : input;
   return `Organize these tabs according to the system rules and return strict JSON.\n${JSON.stringify(payload)}`;
 }
 

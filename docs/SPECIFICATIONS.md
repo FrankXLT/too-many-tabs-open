@@ -1,6 +1,6 @@
 # Pillar 4 — Technical Specifications
 
-Formal Manifest V3 contracts, wave-tagged WXT module budgets, Day-One forward-compatible JSON schemas, deterministic fallback algorithms, and structured AI output contracts for Too Many Tabs Open (TMTO). Wave 0B ships zero runtime code; implementation starts with **Wave 1 (`WF-05`)**.
+Formal Manifest V3 contracts, wave-tagged WXT module budgets, Day-One forward-compatible JSON schemas, deterministic fallback algorithms, and structured AI output contracts for Too Many Tabs Open (TMTO). Wave 1 (`WF-05`) is implemented on `develop` with Day-One forward-compatible schema hooks for Waves 2–5.
 
 ---
 
@@ -42,7 +42,7 @@ Formal Manifest V3 contracts, wave-tagged WXT module budgets, Day-One forward-co
 - **`captureVisibleTab` rate limit *(W4)*:** `MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND = 2` **globally per extension across all windows**. Enforce a **global** token-bucket ceiling of **`<= 1 call/sec` extension-wide**, skip `chrome://`, `chrome-extension://`, `edge://`, Chrome Web Store, PDF restrictions, and minimized windows, and downscale via `createImageBitmap` + `OffscreenCanvas` to **WebP (`<= 320px` wide, quality `0.62`, target `12–25 KB`)**.
 - **`chrome.storage.local` budget:** `10 MB` Chrome default. Hard soft-cap **`6 MB`** for thumbnails (LRU eviction oldest unparked/closed first), leaving `4 MB` for taxonomy, correction ledger, settings, and offline sync queue.
 - **OAuth Scope & Manifest Key *(W2+)*:** Configure top-level `oauth2` (`client_id`, `scopes: ["https://www.googleapis.com/auth/drive.file"]`) alongside a pinned `manifest.key` so Workstation and Travel Laptop unpacked builds share one extension ID for `chrome.identity.getAuthToken()` (validated in Wave 2 spike).
-- **Wave 1 Live Model Verification & Cache:** **Verify and Load Models** queries `GET https://generativelanguage.googleapis.com/v1beta/models` (`x-goog-api-key` header, following `nextPageToken` when present), filters strictly to **Gemini 4 text-generation models** whose `supportedGenerationMethods` includes `"generateContent"` (Hydrogen, Carbon, Helium, Neon; excluding Gemini 1.x/2.x/3.x, deprecated `gemini-4-argon`, non-Gemini families, media/live/vision/robotics/computer-use/research/tuning variants, and duplicate `-latest`/dated aliases; re-filtered on cache read), sorts fastest-first in `Hydrogen -> Carbon -> Helium -> Neon` order, caches results locally in `tmto:modelCache` (default: `gemini-4-hydrogen`), and automatically migrates legacy Gemini 2/3 saved model selections to `gemini-4-hydrogen`.
+- **Wave 1 Live Model Verification & Cache:** **Verify and Load Models** queries `GET https://generativelanguage.googleapis.com/v1beta/models` (`x-goog-api-key` header, following `nextPageToken` when present), filters strictly to **Gemini 4 text-generation models** whose `supportedGenerationMethods` includes `"generateContent"` (Helium, Hydrogen, Carbon, Neon; excluding Gemini 1.x/2.x/3.x, deprecated `gemini-4-argon`, non-Gemini families, media/live/vision/robotics/computer-use/research/tuning variants, and duplicate `-latest`/dated aliases; re-filtered on cache read), sorts fastest-first in `Helium -> Hydrogen -> Carbon -> Neon` order (**Helium** `Fastest default · Minimal thinking`, **Hydrogen** `Fast · Low thinking`, **Carbon** `Balanced · Low thinking`, **Neon** `Deep reasoning · Low thinking`), caches results locally in `tmto:modelCache` (`DEFAULT_GEMINI_MODEL = gemini-4-helium`), and automatically migrates legacy non-Gemini-4 saved model selections to `gemini-4-helium`.
 - **Wave 1 Freedom & Scope Enums:**
   - `freedomMode`: `"strict" | "balanced" | "flexible"` (default: `"balanced"`)
   - `scopeMode`: `"organize_ungrouped" | "clean_window" | "clean_all_windows"` (default: `"organize_ungrouped"`)
@@ -57,19 +57,19 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 | --- | --- | --- | --- | --- |
 | `wxt.config.ts` | W1+ | Progressive MV3 manifest, permissions, W2 pinned `key` + `oauth2`, W3 `commands` | `<= 140` | WXT config only |
 | `entrypoints/background.ts` | W1+ | Event wiring (`tabs`, `tabGroups`, W3 `commands`/`contextMenus`, W5 drag listener) | `<= 320` | `src/*` |
-| `entrypoints/popup/index.html` & `main.ts` | **W1** | Two-tab `360–390px` popup (`WF-05`): Tab 1 action bar/split caret/8 categories, Tab 2 key/Verify & Load Models/Protected Domains | `<= 360` ea | `src/ui/*`, `src/storage/*`, `src/ai/*`, `src/grouping/*` |
+| `entrypoints/popup/index.html` & `main.ts` | **W1** | Three-tab `420×580px` popup (`WF-05`): Tab 1 Organize (action bar, split caret, 8 categories, `+ Add Category` / `Reset defaults` inline confirm, zero vertical scrollbar), Tab 2 Gemini & Rules (key, Verify & Load Models, Protected Domains), Tab 3 Activity (live dot, `<= 60` entries, Clear) | `<= 360` ea | `src/ui/*`, `src/storage/*`, `src/ai/*`, `src/grouping/*` |
 | `entrypoints/popup/styles.css` | **W1** | Calm daylight Material tokens, labeled forms, readable disabled reasons | `<= 260` | None |
 | `entrypoints/options/index.html` & `main.ts` | W2+ | Drive connect, Bookmark paths, protected domains, W4 host opt-in, W5 ledger | `<= 360` ea | `src/storage/*`, `src/drive/*`, `src/ai/*` |
 | `entrypoints/sidepanel/index.html`, `main.ts`, `styles.css` | W3+ | On-demand 380px panel (`<details>` Inspect, `popover` menus, `390/900/1440`) | `<= 380` ea | `src/ui/*`, `src/storage/*`, `src/models/*` |
-| `src/config/constants.ts` | **W1** | 8 universal starter categories, protected-tab defaults, dwell ms, LRU cap, colors | `<= 180` | None |
+| `src/config/constants.ts` | **W1** | 8 all-enabled one-word default categories, `DEFAULT_GEMINI_MODEL = gemini-4-helium`, model rank/tier metadata, protected-tab defaults, dwell ms, LRU cap, colors | `<= 180` | None |
 | `src/models/types.ts` | **W1** | Day-One interfaces (`Taxonomy`, `FreedomMode`, `ScopeMode`, `ModelCache`, `ProvenanceEntry`, `CorrectionEntry`, `UndoSnapshot`, `ProtectedConfig`, `ParkedGroup`, `GroupPlan`, `SplitPlan`) | `<= 340` | None |
 | `src/utils/urlUtils.ts` | **W1** | eTLD+1 & `subdomainHost`/`pathStem` normalization, query/fragment/userinfo secret stripping, protected-domain matcher, search parser | `<= 240` | None |
 | `src/storage/envelope.ts` | **W1** | `schemaVersion: 1` serializer preserving unknown fields on read-modify-write | `<= 140` | `models` |
 | `src/storage/localStore.ts` | **W1** | Typed `chrome.storage.local`/`session` store, `tmto:modelCache`, provenance map, 5-step Undo ring, correction ledger, LRU eviction | `<= 400` | `config`, `models`, `envelope`, `utils` |
 | `src/grouping/domainMatcher.ts` | **W1** | Fast-rule domain matcher, W4 opener-graph components, offline cluster naming | `<= 340` | `models`, `utils` |
 | `src/grouping/groupExecutor.ts` | **W1** | Protected-tab filter (never move or close), Current-Group Gravity, atomic apply, provenance tagging, 5-step Undo restore | `<= 360` | `models`, `storage`, `utils` |
-| `src/ai/promptBuilder.ts` | **W1** | 4-signal redacted prompt builder (descriptions, `excludeHints`, manual targets, W5 corrections) + `GroupPlan`/`SplitPlan` validators | `<= 360` | `models`, `utils` |
-| `src/ai/geminiAdapter.ts` | **W1** | Live `models.list` verification + single-batch Gemini Flash REST client (`8s` timeout, zero 429 retry loop) | `<= 280` | `models`, `ai/promptBuilder` |
+| `src/ai/promptBuilder.ts` | **W1** | 4-signal redacted prompt builder (title email scrubbing, host-duplicate title omission, adjacent-row neighbor domain omission, descriptions, `excludeHints`, manual targets, W5 corrections) + `GroupPlan`/`SplitPlan` validators | `<= 360` | `models`, `utils` |
+| `src/ai/geminiAdapter.ts` | **W1** | Live `models.list` verification + single-batch Gemini 4 REST client (`25s` timeout, `MINIMAL -> LOW` / schema HTTP 400 fallback, zero 429 retry loop) | `<= 280` | `models`, `ai/promptBuilder` |
 | `src/drive/driveAuth.ts` | W2 | `chrome.identity` OAuth helper (`drive.file` only) | `<= 180` | `config` |
 | `src/drive/driveClient.ts` | W2 | `TMTO/` folder ensure, per-file upload/download, `version`/`headRevisionId` merge | `<= 380` | `models`, `envelope`, `drive/driveAuth` |
 | `src/bookmarks/baselineSync.ts` | W2 | Normalized path resolver, bookmark-plus promote, protected-tab-safe reload baseline | `<= 280` | `models`, `storage`, `utils` |
@@ -96,7 +96,7 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 - `TMTO/tmto-park-<groupUuid>.json` *(W3+)* — Immutable/versioned per-group parked snapshot (`<= 500 KB` hard JSON cap)
 - `TMTO/tmto-thumb-<sha256>.webp` *(W4+)* — Detached thumbnails when total inline previews exceed `250 KB`
 
-### 3.1 `tmto-taxonomy.json` (8 Universal Default Categories)
+### 3.1 `tmto-taxonomy.json` (8 All-Enabled One-Word Default Categories)
 
 ```json
 {
@@ -111,13 +111,17 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
   },
   "categories": [
     {
-      "categoryKey": "work-and-projects",
-      "label": "Work and Projects",
+      "categoryKey": "productivity",
+      "label": "Productivity",
       "enabled": true,
-      "description": "Work documents, spreadsheets, slides, project boards, dashboards, and dev tools.",
-      "excludeHints": [],
+      "description": "Documents, spreadsheets, slides, cloud drives, notes, AI assistants, dashboards, dev or admin consoles, and workspace apps.",
+      "excludeHints": [
+        "email inboxes",
+        "social feeds",
+        "store checkouts"
+      ],
       "color": "blue",
-      "bookmarkFolderPath": "Bookmarks bar/TMTO/Work and Projects",
+      "bookmarkFolderPath": "Bookmarks bar/TMTO/Productivity",
       "matchDomains": [],
       "keywords": [],
       "lastActiveAt": null
@@ -126,16 +130,16 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 }
 ```
 
-| `categoryKey` | Label | Color | `enabled` Default | Description |
-| --- | --- | --- | --- | --- |
-| `work-and-projects` | Work and Projects | `blue` | `true` | Work documents, spreadsheets, slides, project boards, dashboards, and dev tools. |
-| `shopping-and-deals` | Shopping and Deals | `orange` | `true` | Store listings, price checks, carts, buyer reviews, and order tracking. |
-| `finance-and-bills` | Finance and Bills | `green` | `true` | Banking, credit cards, utility bills, taxes, insurance, and investments. |
-| `reading-and-research` | Reading and Research | `purple` | `true` | News, long-form articles, how-to guides, wikis, recipes, and reference lookups. |
-| `inbox-and-social` | Inbox and Social | `cyan` | `true` | Email, calendars, messaging, forums, and social feeds. |
-| `media-and-entertainment` | Media and Entertainment | `red` | `true` | Streaming video, music, podcasts, gaming, and sports. |
-| `travel-and-plans` | Travel and Plans | `yellow` | `true` | Maps, flights, hotels, restaurants, events, and local errands. |
-| `school-and-learning` | School and Learning | `pink` | `false` | Courses, tutorials, study portals, and assignments. |
+| `categoryKey` | Label | Color | `enabled` Default | Description | `excludeHints` |
+| --- | --- | --- | --- | --- | --- |
+| `productivity` | Productivity | `blue` | `true` | Documents, spreadsheets, slides, cloud drives, notes, AI assistants, dashboards, dev or admin consoles, and workspace apps. | `["email inboxes", "social feeds", "store checkouts"]` |
+| `inbox` | Inbox | `cyan` | `true` | Email, calendars, team chat, calls, and direct messaging portals including social-media DMs and Messenger. | `["social feeds", "public forums", "discussion threads"]` |
+| `social` | Social | `pink` | `true` | Social media feeds, posts, comments, community forums, Reddit, and discussion threads. | `["email inboxes", "direct-message portals"]` |
+| `shopping` | Shopping | `orange` | `true` | Store listings, marketplaces, price checks, carts, buyer reviews, and order or package tracking. | `[]` |
+| `finance` | Finance | `green` | `true` | Banking, budgets, bills, taxes, insurance, employee benefits, healthcare or pharmacy portals, and government or licensing portals. | `[]` |
+| `research` | Research | `purple` | `true` | News, long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups. | `[]` |
+| `media` | Media | `red` | `true` | Streaming video, music, podcasts, gaming, live sports, and entertainment. | `[]` |
+| `travel` | Travel | `yellow` | `true` | Maps, flights, hotels, transit, restaurants, event tickets, and local outings. | `[]` |
 
 ### 3.2 `correctionLedger` Schema (`tmto:correctionLedger` local / `TMTO/tmto-corrections.json` Drive)
 
@@ -252,7 +256,7 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 
 - `tmto:device` — `{ deviceId, deviceLabel, windowProfile: string | null }` (machine-local only; stamped as origin metadata onto immutable `tmto-park-*.json` snapshots, never synced inside shared `tmto-taxonomy.json`)
 - `tmto:secrets` — `{ geminiApiKey?: string, geminiModel?: string }` (**never uploaded to Drive**)
-- `tmto:modelCache` — `{ verifiedAt: string, models: { id: string, displayName: string, isFastTier: boolean }[] }` (live-fetched Gemini 4 text-generation models sorted Hydrogen first — Hydrogen, Carbon, Helium, Neon; local-only, never uploaded to Drive)
+- `tmto:modelCache` — `{ verifiedAt: string, models: { id: string, displayName: string, isFastTier: boolean }[] }` (live-fetched Gemini 4 text-generation models sorted Helium first — Helium, Hydrogen, Carbon, Neon; local-only, never uploaded to Drive)
 - `tmto:preferences` — `{ freedomMode: "strict" | "balanced" | "flexible", scopeMode: "organize_ungrouped" | "clean_window" | "clean_all_windows" }` (defaults: `"balanced"`, `"organize_ungrouped"`)
 - `tmto:taxonomy` — single authoritative local mirror of §3.1 `tmto-taxonomy.json` (including `enabled` flags and `protectedTabs`: `{ ignorePinned, ignoreAudible, protectedDomains }`; source of truth in W1, synced in W2+)
 - `tmto:correctionLedger` — local mirror of §3.2 (dormant in W1–W4, active in W5)
@@ -266,7 +270,7 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 0. **Protected-Tab Guard *(W1+, runs first)*:** Exclude any tab where `(ignorePinned && tab.pinned)`, `(ignoreAudible && tab.audible)`, or `hostname` matches `protectedDomains` (exact or `*.suffix` wildcard; users add muted video-call domains here since `tab.audible` only reflects active sound). Protected tabs are **never passed to AI, never moved, and never closed** during **Organize Ungrouped** / **Clean** (`WF-05`), **Split by intent** (`WF-02`), **Park** (`WF-03`), or **Reload baseline** (`WF-04`).
 1. **Normalize Hostname:** Lowercase hostname, extract full `subdomainHost` (retaining `mail.*`, `calendar.*`, `docs.*` prefixes) plus secret-stripped `pathStem` (`<= 4` path segments, capped at `<= 80` chars, zero query/fragment/userinfo, replacing UUIDs, `>= 8`-char hex strings, JWTs, `>= 4`-digit numeric IDs, `>= 8`-char mixed letter-and-digit opaque IDs without natural hyphenated words, and `>= 16`-char random base64url strings with literal `redacted` while collapsing consecutive `redacted` segments), and extract registrable domain (`eTLD+1` via compact multi-part suffix list, defaulting to last 2 labels).
 2. **Standing Category Lookup *(W1 fast-rules + W4 offline fallback)*:** Match exact/suffix against enabled `taxonomy.categories[].matchDomains` (including Wave 5 graduated rules). Tie-break by longest suffix, then keyword hits inside normalized title.
-3. **Current-Group Gravity *(W1 `clean_window` / `clean_all_windows`)*:** When cleaning already-grouped tabs, preserve a tab's `currentGroup` unless the destination clearly contradicts it (e.g., a tutorial video inside `Work and Projects` stays put; a stray bank tab moves to `Finance and Bills`).
+3. **Current-Group Gravity *(W1 `clean_window` / `clean_all_windows`)*:** When cleaning already-grouped tabs, preserve a tab's `currentGroup` unless the destination directly contradicts it (e.g., a tutorial video inside `Productivity` stays put; a stray bank tab moves to `Finance`).
 4. **Opener & Search Graph *(W4)*:** Edge `(u, v)` if `v.openerTabUuid === u.tabUuid` or both share normalized `searchQuery` (`>= 2` tokens) within the **single group being split**.
 5. **Connected Components & Singleton Merge *(W4)*:** BFS/DFS clusters; baseline Bookmark URLs and singletons with no search query stay in the standing base (`isStandingBase: true`).
 6. **Deterministic Cluster Naming:** Shared `searchQuery` -> `<ParentLabel> - <TitleCased Top 3–4 Query Terms>`; else `>= 70%` shared domain -> `<ParentLabel> - <Capitalized Domain Stem>`. Hard max **36 chars** (word-boundary truncated).
@@ -279,10 +283,10 @@ Parked group file (`tmto-park-<groupUuid>.json`):
 ### 5.1 Canonical Four-Signal `GroupPlan` (*W1 `WF-05`*) & `SplitPlan` (*W4 `WF-02`*)
 
 Every eligible tab transmits **four zero-scraping structural signals** (never full page bodies, query-string secrets, cookies, or screenshots):
-1. **Page title:** `title`
+1. **Page title:** `title` (email addresses scrubbed to `redacted`; omitted when duplicating `subdomainHost`)
 2. **Subdomain + clean path stem:** `subdomainHost`, `pathStem` (separating mail, calendar, and spreadsheets subdomains cleanly)
 3. **Group & opener ancestry:** `currentGroup`, `parentOpenerGroup` (populated when middle-clicked from a grouped tab)
-4. **Strip neighbors:** `stripIndex`, `leftNeighborGroup`, `leftNeighborDomain`, `rightNeighborGroup`, `rightNeighborDomain`
+4. **Strip neighbors:** `stripIndex`, `leftNeighborGroup`, `leftNeighborDomain`, `rightNeighborGroup`, `rightNeighborDomain` (omitting `leftNeighborDomain` / `rightNeighborDomain` when the neighbor is already the adjacent prompt row in the same window)
 
 ```json
 {
@@ -290,8 +294,8 @@ Every eligible tab transmits **four zero-scraping structural signals** (never fu
   "scopeMode": "organize_ungrouped",
   "freedomMode": "balanced",
   "categories": [
-    { "categoryKey": "work-and-projects", "label": "Work and Projects", "description": "Work documents, spreadsheets, slides, project boards, dashboards, and dev tools." },
-    { "categoryKey": "finance-and-bills", "label": "Finance and Bills", "description": "Banking, credit cards, utility bills, taxes, insurance, and investments." }
+    { "categoryKey": "productivity", "label": "Productivity", "description": "Work documents, spreadsheets, slides, project boards, code repositories, and coursework." },
+    { "categoryKey": "finance", "label": "Finance", "description": "Banking, credit cards, billing portals, utility bills, taxes, insurance, and investments." }
   ],
   "existingManualGroups": [
     { "title": "Cabin Solar Build", "color": "cyan" }
@@ -302,9 +306,9 @@ Every eligible tab transmits **four zero-scraping structural signals** (never fu
       "title": "Q4 Budget Sheet",
       "subdomainHost": "docs.google.com",
       "pathStem": "/spreadsheets/d",
-      "parentOpenerGroup": "Work and Projects",
+      "parentOpenerGroup": "Productivity",
       "stripIndex": 4,
-      "leftNeighborGroup": "Work and Projects",
+      "leftNeighborGroup": "Productivity",
       "leftNeighborDomain": "github.com",
       "rightNeighborDomain": "mail.google.com"
     }
@@ -312,7 +316,12 @@ Every eligible tab transmits **four zero-scraping structural signals** (never fu
 }
 ```
 
-*(Only `enabled: true` categories are sent in `categories[]`. Existing user-created manual groups are passed in `existingManualGroups[]` as first-class valid destination targets when non-empty. **Sparse group-mode serialization (`mode: "group"`):** omit `parentCategoryKey: null`, empty `excludeHints`, empty `existingManualGroups`, and empty `recentCorrections`, and serialize each tab sparsely by always preserving `i` and `stripIndex` while omitting `null`, empty, and `false` optional fields (`currentGroup`, `parentOpenerGroup`, `leftNeighborGroup`, `leftNeighborDomain`, `rightNeighborGroup`, `rightNeighborDomain`, `isBaseline`). For Wave 4 `mode: "split"`, `parentCategoryKey` is set to the single crowded group being split.)*
+*(Only `enabled: true` categories are sent in `categories[]`. Existing user-created manual groups are passed in `existingManualGroups[]` as first-class valid destination targets when non-empty. **Sparse group-mode serialization (`mode: "group"`):** omit `parentCategoryKey: null`, empty `excludeHints`, empty `existingManualGroups`, and empty `recentCorrections`, and serialize each tab sparsely by always preserving `i` and `stripIndex` while omitting `null`, empty, and `false` optional fields (`title` when omitted by payload hygiene, `currentGroup`, `parentOpenerGroup`, `leftNeighborGroup`, `leftNeighborDomain`, `rightNeighborGroup`, `rightNeighborDomain`, `isBaseline`). For Wave 4 `mode: "split"`, `parentCategoryKey` is set to the single crowded group being split.)*
+
+**Wire Payload Hygiene (`promptBuilder.ts`):**
+- **Email scrubbing in `title`:** Scrub email addresses inside tab titles to literal `redacted`.
+- **Host-duplicate `title` omission:** Omit `title` when it merely duplicates `subdomainHost` (case-insensitive comparison, ignoring an optional leading `www.` on either side).
+- **Adjacent-row neighbor domain omission:** Omit `leftNeighborDomain` / `rightNeighborDomain` when the neighbor is the adjacent prompt row in the same window (`stripIndex - 1` / `stripIndex + 1`); still emit `leftNeighborDomain` / `rightNeighborDomain` whenever a protected tab, an already-grouped tab omitted from the prompt, or a window boundary sits between them.
 
 Wave 1 group-mode compact output schema (`CompactGroupPlanSchema`, `mode: "group"`, `WF-05` — normalized inside `validateGroupPlan` to canonical `GroupingPlan`):
 
@@ -389,7 +398,7 @@ Wave 4 split-mode full output schema (`GroupingPlanSchema`, `mode: "split"`, `WF
 
 ### 5.3 Gemini 4 REST API Adapter (`geminiAdapter.ts`, *Wave 1+*)
 
-- **Default model:** `gemini-4-hydrogen` (selectable dropdown in Wave 1 popup; ordered `Hydrogen -> Carbon -> Helium -> Neon`; legacy Gemini 2/3 saved selections auto-migrate to `gemini-4-hydrogen`).
+- **Default model:** `DEFAULT_GEMINI_MODEL = gemini-4-helium` (`Fastest default · Minimal thinking`; selectable dropdown in Wave 1 popup ordered **Helium** [`Fastest default · Minimal thinking`] -> **Hydrogen** [`Fast · Low thinking`] -> **Carbon** [`Balanced · Low thinking`] -> **Neon** [`Deep reasoning · Low thinking`]; legacy non-Gemini-4 saved selections auto-migrate to `gemini-4-helium`).
 - **Endpoint & Schema Config:** `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent` (`x-goog-api-key` header, never logged) with `generationConfig.responseMimeType: "application/json"` and `generationConfig.responseJsonSchema` (`CompactGroupPlanSchema` for Wave 1 group mode; `GroupingPlanSchema` for Wave 4 split mode; omit `responseSchema`; skip thought parts and strip markdown fences on response parse).
 - **Thinking Tier (`thinkingConfig`):** Always configure `generationConfig.thinkingConfig: { thinkingLevel: "MINIMAL" | "LOW", includeThoughts: false }` (never `thinkingBudget`). Use `"MINIMAL"` for `gemini-4-helium` / `gemini-helium`, and `"LOW"` for all other Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`, etc.).
 - **HTTP Guardrails & HTTP 400 Fallback State Machine:** `AbortController` `25_000 ms` timeout (matching `src/config/constants.ts`), **max 3 attempts** per request:
@@ -402,8 +411,8 @@ Wave 4 split-mode full output schema (`GroupingPlanSchema`, `mode: "split"`, `WF
 
 ## 6. Wave 1 Readiness Gate (`WF-05` MVP)
 
-- [ ] Scaffold `wxt.config.ts`, `package.json`, `tsconfig.json` (zero Vue, zero WebLLM, W1 permissions only: `tabs`, `tabGroups`, `storage`, `activeTab`).
-- [ ] Implement `src/config/constants.ts`, `src/models/types.ts`, `src/storage/envelope.ts`, `src/utils/urlUtils.ts`, `src/storage/localStore.ts`, `src/grouping/domainMatcher.ts`, `src/grouping/groupExecutor.ts`, `src/ai/promptBuilder.ts`, `src/ai/geminiAdapter.ts` with Vitest suites first.
-- [ ] Validate `additionalProperties: false` against the selected Gemini Flash endpoint (`Interactions` vs `generateContent`).
-- [ ] Build `entrypoints/popup/` (`360–390px` calm daylight Material dropdown) and verify `390px` / `900px` / `1440px` matrix per `docs/WORKFLOWS.md` §5.
+- [x] Scaffold `wxt.config.ts`, `package.json`, `tsconfig.json` (zero Vue, zero WebLLM, W1 permissions only: `tabs`, `tabGroups`, `storage`, `activeTab`).
+- [x] Implement `src/config/constants.ts`, `src/models/types.ts`, `src/storage/envelope.ts`, `src/utils/urlUtils.ts`, `src/storage/localStore.ts`, `src/grouping/domainMatcher.ts`, `src/grouping/groupExecutor.ts`, `src/ai/promptBuilder.ts`, `src/ai/geminiAdapter.ts` with Vitest suites.
+- [ ] Validate `additionalProperties: false` with a live Gemini 4 key against `generateContent` (and `MINIMAL -> LOW` / plain-JSON fallback if HTTP `400` occurs).
+- [x] Build `entrypoints/popup/` (`420×580px` three-tab calm daylight Material dropdown with zero vertical scrollbar on Tab 1, `+ Add Category` / `Reset defaults` inline `Confirm reset` / `Cancel` logging to Activity) and verify `390px` / `900px` / `1440px` matrix per `docs/WORKFLOWS.md` §5.
 - [ ] Defer `drive.file` OAuth spike to **Wave 2**, `sidePanel`/Park to **Wave 3**, `captureVisibleTab`/Nano spikes to **Wave 4**, and manual-drag listener spike to **Wave 5**.

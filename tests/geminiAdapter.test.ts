@@ -16,11 +16,11 @@ function makePlanInput(mode: GroupPlanInput['mode'] = 'group'): GroupPlanInput {
     mode,
     scopeMode: 'organize_ungrouped',
     freedomMode: 'balanced',
-    parentCategoryKey: mode === 'split' ? 'work-and-projects' : null,
+    parentCategoryKey: mode === 'split' ? 'productivity' : null,
     categories: [
       {
-        categoryKey: 'work-and-projects',
-        label: 'Work and Projects',
+        categoryKey: 'productivity',
+        label: 'Productivity',
         description: 'Docs and dev tools.',
         excludeHints: [],
       },
@@ -57,8 +57,8 @@ function makeValidPlanPayload(): Record<string, unknown> {
   return {
     groups: [
       {
-        categoryKey: 'work-and-projects',
-        title: 'Work and Projects',
+        categoryKey: 'productivity',
+        title: 'Productivity',
         isStandingBase: true,
         purposeNote: 'Active sprint board',
         tabIndices: [0],
@@ -107,21 +107,21 @@ describe('filterAndSortModels', () => {
 
     const sorted = filterAndSortModels(raw);
     expect(sorted.map((m) => m.id)).toEqual([
-      'gemini-4-hydrogen',
-      'gemini-4-carbon',
       'gemini-4-helium',
       'gemini-helium',
+      'gemini-4-hydrogen',
+      'gemini-4-carbon',
       'gemini-4-neon',
     ]);
-    expect(sorted.map((m) => m.isFastTier)).toEqual([true, false, true, true, false]);
+    expect(sorted.map((m) => m.isFastTier)).toEqual([true, true, true, false, false]);
     expect(sorted.map((m) => getModelSpeedHint(m.id))).toEqual([
-      'Fast default',
-      'Balanced',
-      'Fast · Minimal thinking',
-      'Fast · Minimal thinking',
-      'Deep reasoning',
+      'Fastest default · Minimal thinking',
+      'Fastest default · Minimal thinking',
+      'Fast · Low thinking',
+      'Balanced · Low thinking',
+      'Deep reasoning · Low thinking',
     ]);
-    expect(getModelSpeedHint('gemini-4-other')).toBe('Gemini 4');
+    expect(getModelSpeedHint('gemini-4-other')).toBe('Gemini 4 · Low thinking');
   });
 
   it('deduplicates -latest and dated/numeric aliases when base ID exists, but keeps orphan dated previews', () => {
@@ -241,8 +241,8 @@ describe('requestGroupingPlan', () => {
   it('posts mode-aware schema (compact for group, full for split), skips thought parts, and strips fences', async () => {
     const fencedJson = `\`\`\`json\n${JSON.stringify({
       groups: [{
-        categoryKey: 'work-and-projects',
-        title: 'Work and Projects',
+        categoryKey: 'productivity',
+        title: 'Productivity',
         isStandingBase: true,
         purposeNote: 'Active sprint board',
         tabIndices: [0, 0, 99],
@@ -294,8 +294,8 @@ describe('requestGroupingPlan', () => {
       thinkingLevel: 'LOW',
     }));
     expect(groupPlan.groups).toEqual([{
-      categoryKey: 'work-and-projects',
-      title: 'Work and Projects',
+      categoryKey: 'productivity',
+      title: 'Productivity',
       isStandingBase: true,
       purposeNote: 'Active sprint board',
       tabIndices: [0],

@@ -1,11 +1,11 @@
 import { STORAGE_KEYS } from '../../src/config/constants';
 import type { ActiveRunKind, ActiveRunState, ActivityEntry, BackgroundRequest, BackgroundResponse, CategoryEntry, FreedomMode, ModelCache, OrganizeRunResult, Preferences, ProtectedConfig, ScopeMode, SecretsStore, TaxonomyEnvelope } from '../../src/models/types';
 import { redactSecret } from '../../src/ai/geminiAdapter';
-import { clearGeminiApiKey, clearModelCache, getModelCache, getPreferences, getSecrets, getTaxonomy, peekUndoStack, savePreferences, saveSecrets, saveTaxonomy } from '../../src/storage/localStore';
-import { clearActivityLog, getActiveRun, getActivityLog } from '../../src/storage/activityLog';
+import { clearGeminiApiKey, clearModelCache, getModelCache, getPreferences, getSecrets, getTaxonomy, peekUndoStack, resetDefaultCategories, savePreferences, saveSecrets, saveTaxonomy } from '../../src/storage/localStore';
+import { appendActivity, clearActivityLog, getActiveRun, getActivityLog } from '../../src/storage/activityLog';
 import { collectOrganizeContext } from '../../src/grouping/groupExecutor';
 import { parseProtectedPattern, slugifyCategoryKey } from '../../src/utils/urlUtils';
-import { SCOPE_LABELS, renderActivityLog, renderAddCategoryForm, renderCategoryList, renderModelOptions, renderProtectedDomains, setStatusMessage, updateActivityIndicator, type CategoryPatch } from './popupView';
+import { SCOPE_LABELS, bindResetDefaultsControls, renderActivityLog, renderAddCategoryForm, renderCategoryList, renderModelOptions, renderProtectedDomains, setStatusMessage, updateActivityIndicator, type CategoryPatch } from './popupView';
 
 interface VerifyModelsResult { cache: ModelCache; geminiModel: string; modelsCount: number; }
 interface UndoResult { restoredTabs: number; remainingSteps: number; skippedClosedTabs: number; }
@@ -292,8 +292,11 @@ function bindOrganizeControls(dom: DomRefs, state: PopupState): void {
     });
   });
   const addFormEl = byId('add-category-form');
+  const resetBarEl = byId('reset-confirm-bar');
+  const resetBtn = byId<HTMLButtonElement>('reset-defaults-btn');
+  const closeForm = () => { addFormEl.hidden = true; addFormEl.replaceChildren(); };
   byId('add-category-btn').addEventListener('click', () => {
-    const closeForm = () => { addFormEl.hidden = true; addFormEl.replaceChildren(); };
+    resetBarEl.hidden = true;
     renderAddCategoryForm(addFormEl, (draft) => {
       closeForm();
       void guardUi(dom.statusRegion, 'Could not add category.', state, () => updateCategories(dom, state, (cats) => [...cats, {
@@ -303,6 +306,12 @@ function bindOrganizeControls(dom: DomRefs, state: PopupState): void {
       }]));
     }, closeForm);
   });
+  resetBtn.addEventListener('click', closeForm);
+  bindResetDefaultsControls(resetBtn, resetBarEl, byId<HTMLButtonElement>('reset-cancel-btn'), byId<HTMLButtonElement>('reset-confirm-btn'), () =>
+    void guardUi(dom.statusRegion, 'Could not reset categories.', state, () => enqueueQueue(state, 'taxonomyQueue', async () => {
+      closeForm(); state.editingKey = null; state.taxonomy = await resetDefaultCategories(); renderCategories(dom, state);
+      await appendActivity('Reset categories to the 8 defaults.', 'info'); setStatusMessage(dom.statusRegion, 'Restored the 8 default categories.', 'success');
+    })));
 }
 
 async function persistTrimmedApiKey(dom: DomRefs, state: PopupState): Promise<string> {
@@ -335,7 +344,7 @@ async function handleVerifyModels(dom: DomRefs, state: PopupState): Promise<void
     state.secrets = { ...state.secrets, geminiApiKey: key, geminiModel: res.data.geminiModel };
     renderModelOptions(dom.modelSelect, res.data.cache.models, state.secrets.geminiModel, true);
     const n = res.data.modelsCount;
-    setStatusMessage(dom.keyStatus, `Loaded ${n} usable Gemini 4 ${n === 1 ? 'model' : 'models'} (Hydrogen first).`, 'success');
+    setStatusMessage(dom.keyStatus, `Loaded ${n} usable Gemini 4 ${n === 1 ? 'model' : 'models'} (Helium first).`, 'success');
   } catch (error) {
     if (runVersion !== undefined && state.secretVersion !== runVersion) return;
     reportError(dom.keyStatus, 'Could not verify key.', error, dom.apiKeyInput.value);
@@ -484,8 +493,5 @@ async function initPopup(): Promise<void> {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  try { await initPopup(); } catch (err) {
-    const statusEl = document.getElementById('status-region');
-    if (statusEl) reportError(statusEl, 'Could not load popup.', err);
-  }
+  try { await initPopup(); } catch (err) { const el = document.getElementById('status-region'); if (el) reportError(el, 'Could not load popup.', err); }
 });

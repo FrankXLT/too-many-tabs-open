@@ -18,44 +18,84 @@ export interface MatchResult {
 
 const BUILTIN_RULE_SPECS: ReadonlyArray<readonly [string, readonly string[], readonly string[]]> = [
   [
-    'work-and-projects',
-    ['github.com', 'gitlab.com', 'linear.app', 'jira.atlassian.com', 'docs.google.com', 'sheets.google.com', 'notion.so', 'figma.com', 'vercel.com', 'cloudflare.com', 'localhost'],
-    ['spreadsheet', 'dashboard', 'pull request', 'project', 'roadmap', 'spec', 'docs', 'ticket', 'api', 'sdk', 'tutorial', 'typescript', 'programming', 'developer', 'coding'],
+    'productivity',
+    [
+      'github.com', 'gitlab.com', 'linear.app', 'jira.atlassian.com', 'docs.google.com', 'sheets.google.com',
+      'slides.google.com', 'drive.google.com', 'notion.so', 'figma.com', 'vercel.com', 'cloudflare.com',
+      'gemini.google.com', 'claude.ai', 'chatgpt.com', 'localhost',
+    ],
+    [
+      'spreadsheet', 'dashboard', 'pull request', 'project', 'roadmap', 'spec', 'docs', 'ticket', 'api', 'sdk',
+      'console', 'admin', 'workspace', 'notebook',
+    ],
   ],
   [
-    'shopping-and-deals',
-    ['amazon.com', 'bestbuy.com', 'ebay.com', 'etsy.com', 'target.com', 'walmart.com', 'newegg.com', 'homedepot.com', 'lowes.com', 'wirecutter.com'],
-    ['cart', 'checkout', 'price', 'review', 'order tracking', 'buy', 'deals'],
+    'inbox',
+    [
+      'mail.google.com', 'outlook.live.com', 'outlook.office.com', 'calendar.google.com', 'slack.com', 'discord.com',
+      'teams.microsoft.com', 'zoom.us', 'meet.google.com', 'messages.google.com', 'messenger.com',
+      'facebook.com/messages', 'instagram.com/direct', 'x.com/messages', 'twitter.com/messages',
+      'linkedin.com/messaging', 'reddit.com/message', 'reddit.com/chat',
+    ],
+    ['inbox', 'email', 'calendar', 'direct message', 'dm', 'messenger', 'chat', 'slack', 'call', 'meeting'],
   ],
   [
-    'finance-and-bills',
-    ['chase.com', 'bankofamerica.com', 'wellsfargo.com', 'citi.com', 'capitalone.com', 'americanexpress.com', 'fidelity.com', 'vanguard.com', 'schwab.com', 'paypal.com', 'venmo.com', 'mint.com', 'irs.gov', 'turbotax.intuit.com'],
-    ['bank', 'statement', 'invoice', 'billing', 'bill', 'tax', 'credit card', 'checking', 'savings', 'insurance', 'mortgage', '401k'],
+    'social',
+    [
+      'reddit.com', 'x.com', 'twitter.com', 'linkedin.com', 'facebook.com', 'instagram.com', 'threads.net',
+      'bsky.app', 'mastodon.social', 'news.ycombinator.com',
+    ],
+    ['feed', 'post', 'comment', 'forum', 'thread', 'community', 'social', 'subreddit'],
   ],
   [
-    'reading-and-research',
-    ['wikipedia.org', 'arxiv.org', 'medium.com', 'substack.com', 'nytimes.com', 'arstechnica.com', 'theverge.com', 'news.ycombinator.com', 'stackoverflow.com', 'mdn.io', 'developer.mozilla.org', 'allrecipes.com'],
-    ['article', 'wiki', 'guide', 'recipe', 'research', 'paper', 'news', 'essay'],
+    'shopping',
+    [
+      'amazon.com', 'bestbuy.com', 'ebay.com', 'etsy.com', 'target.com', 'walmart.com', 'newegg.com',
+      'homedepot.com', 'lowes.com', 'wirecutter.com',
+    ],
+    ['cart', 'checkout', 'price', 'review', 'order tracking', 'buy', 'deals', 'package tracking'],
   ],
   [
-    'inbox-and-social',
-    ['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'calendar.google.com', 'slack.com', 'discord.com', 'reddit.com', 'x.com', 'twitter.com', 'linkedin.com', 'facebook.com', 'instagram.com', 'messages.google.com'],
-    ['inbox', 'email', 'calendar', 'messages', 'forum', 'social', 'chat', 'slack'],
+    'finance',
+    [
+      'chase.com', 'bankofamerica.com', 'wellsfargo.com', 'citi.com', 'capitalone.com', 'americanexpress.com',
+      'fidelity.com', 'vanguard.com', 'schwab.com', 'paypal.com', 'venmo.com', 'mint.com', 'irs.gov',
+      'turbotax.intuit.com', 'usa.gov', 'ssa.gov', 'medicare.gov', 'healthcare.gov', 'mychart.com', 'cvs.com',
+      'walgreens.com', 'uhc.com', 'aetna.com', 'cigna.com', 'anthem.com', 'kaiserpermanente.org',
+      'benefitsolver.com', 'workday.com', 'gov',
+    ],
+    [
+      'bank', 'budget', 'statement', 'invoice', 'billing', 'bill', 'tax', 'credit card', 'checking', 'savings',
+      'insurance', 'mortgage', '401k', 'benefit', 'healthcare', 'pharmacy', 'prescription', 'license', 'dmv',
+      'registration',
+    ],
   ],
   [
-    'media-and-entertainment',
-    ['youtube.com', 'netflix.com', 'twitch.tv', 'spotify.com', 'soundcloud.com', 'disneyplus.com', 'hulu.com', 'max.com', 'plex.tv', 'espn.com', 'imdb.com'],
+    'research',
+    [
+      'wikipedia.org', 'arxiv.org', 'medium.com', 'substack.com', 'nytimes.com', 'arstechnica.com',
+      'theverge.com', 'stackoverflow.com', 'mdn.io', 'developer.mozilla.org', 'allrecipes.com',
+    ],
+    ['article', 'wiki', 'guide', 'tutorial', 'recipe', 'research', 'paper', 'news', 'essay', 'how to', 'reference'],
+  ],
+  [
+    'media',
+    [
+      'youtube.com', 'netflix.com', 'twitch.tv', 'spotify.com', 'soundcloud.com', 'disneyplus.com', 'hulu.com',
+      'max.com', 'plex.tv', 'espn.com', 'imdb.com',
+    ],
     ['watch', 'stream', 'podcast', 'playlist', 'movie', 'episode', 'music', 'game', 'sports', 'score'],
   ],
   [
-    'travel-and-plans',
-    ['maps.google.com', 'google.com/maps', 'airbnb.com', 'booking.com', 'expedia.com', 'kayak.com', 'tripadvisor.com', 'yelp.com', 'opentable.com', 'southwest.com', 'delta.com', 'united.com', 'aa.com'],
-    ['flight', 'hotel', 'maps', 'directions', 'itinerary', 'restaurant', 'reservation', 'booking', 'trip', 'travel'],
-  ],
-  [
-    'school-and-learning',
-    ['canvas.instructure.com', 'blackboard.com', 'coursera.org', 'edx.org', 'udemy.com', 'khanacademy.org', 'duolingo.com', 'quizlet.com', 'piazza.com'],
-    ['course', 'syllabus', 'assignment', 'lecture', 'exam', 'homework', 'study', 'quiz', 'grade'],
+    'travel',
+    [
+      'maps.google.com', 'google.com/maps', 'airbnb.com', 'booking.com', 'expedia.com', 'kayak.com',
+      'tripadvisor.com', 'yelp.com', 'opentable.com', 'southwest.com', 'delta.com', 'united.com', 'aa.com',
+    ],
+    [
+      'flight', 'hotel', 'maps', 'directions', 'itinerary', 'restaurant', 'reservation', 'booking', 'trip',
+      'travel', 'transit', 'tickets',
+    ],
   ],
 ];
 
@@ -135,7 +175,13 @@ export function matchesExcludeHint(
   for (const rawHint of excludeHints) {
     const hint = rawHint.trim().toLowerCase();
     if (!hint) continue;
-    if (titleLower.includes(hint) || hostLower.includes(hint) || pathLower.includes(hint) || hostPathLower.includes(hint)) {
+    const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(hint)}(?:$|[^a-z0-9])`);
+    if (
+      pattern.test(titleLower)
+      || pattern.test(hostLower)
+      || pattern.test(pathLower)
+      || pattern.test(hostPathLower)
+    ) {
       return true;
     }
   }
@@ -184,7 +230,7 @@ export function matchTabToCategory(
 function hasCategoryOverlap(tab: EligibleTabInfo, cat: CategoryEntry): boolean {
   const haystack = buildHaystack(tab.title, tab.subdomainHost, tab.pathStem);
   if (scoreCategoryForTab(tab, cat, haystack) !== null) return true;
-  return cat.categoryKey === 'work-and-projects' && countKeywordHits(haystack, WORK_COMPAT_HINTS) > 0;
+  return cat.categoryKey === 'productivity' && countKeywordHits(haystack, WORK_COMPAT_HINTS) > 0;
 }
 
 function isHighConfidenceMatch(match: MatchResult | null, targetKeyLower: string): boolean {

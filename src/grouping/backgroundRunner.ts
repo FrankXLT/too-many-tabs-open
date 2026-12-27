@@ -93,7 +93,7 @@ async function executeVerifyModels(): Promise<BackgroundResponse<unknown>> {
       await safeLog('API key changed or was cleared — cancelled saving model list.', 'warning');
       return { ok: false, error: 'Gemini API key changed while verifying.' };
     }
-    await safeLog(`Loaded ${models.length} usable Gemini text models (Gemini 4, Hydrogen first).`, 'success');
+    await safeLog(`Loaded ${models.length} usable Gemini text models (Gemini 4, Helium first).`, 'success');
     return { ok: true, data: { cache, geminiModel, modelsCount: models.length } };
   } catch (error) {
     const { message, kind: errorKind } = scrubError(error, apiKey);

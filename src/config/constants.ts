@@ -29,7 +29,7 @@ export const MUTATION_LOCK_TTL_MS = 30_000;
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 /** Default Gemini 4 model used when no model is explicitly selected. */
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-helium';
 
 /** Hard timeout (ms) for Gemini REST calls before falling back to local rules. */
 export const GEMINI_TIMEOUT_MS = 25_000;
@@ -94,26 +94,33 @@ export const DEFAULT_PREFERENCES: Preferences = {
 };
 
 const DEFAULT_CATEGORY_SPECS: ReadonlyArray<
-  readonly [key: string, label: string, color: TabGroupColor, enabled: boolean, desc: string]
+  readonly [
+    key: string,
+    label: string,
+    color: TabGroupColor,
+    enabled: boolean,
+    desc: string,
+    excludeHints: readonly string[],
+  ]
 > = [
-  ['work-and-projects', 'Work and Projects', 'blue', true, 'Work documents, spreadsheets, slides, project boards, dashboards, and dev tools.'],
-  ['shopping-and-deals', 'Shopping and Deals', 'orange', true, 'Store listings, price checks, carts, buyer reviews, and order tracking.'],
-  ['finance-and-bills', 'Finance and Bills', 'green', true, 'Banking, credit cards, utility bills, taxes, insurance, and investments.'],
-  ['reading-and-research', 'Reading and Research', 'purple', true, 'News, long-form articles, how-to guides, wikis, recipes, and reference lookups.'],
-  ['inbox-and-social', 'Inbox and Social', 'cyan', true, 'Email, calendars, messaging, forums, and social feeds.'],
-  ['media-and-entertainment', 'Media and Entertainment', 'red', true, 'Streaming video, music, podcasts, gaming, and sports.'],
-  ['travel-and-plans', 'Travel and Plans', 'yellow', true, 'Maps, flights, hotels, restaurants, events, and local errands.'],
-  ['school-and-learning', 'School and Learning', 'pink', false, 'Courses, tutorials, study portals, and assignments.'],
+  ['productivity', 'Productivity', 'blue', true, 'Documents, spreadsheets, slides, cloud drives, notes, AI assistants, dashboards, dev or admin consoles, and workspace apps.', ['email inboxes', 'social feeds', 'store checkouts']],
+  ['inbox', 'Inbox', 'cyan', true, 'Email, calendars, team chat, calls, and direct messaging portals including social-media DMs and Messenger.', ['social feeds', 'public forums', 'discussion threads']],
+  ['social', 'Social', 'pink', true, 'Social media feeds, posts, comments, community forums, Reddit, and discussion threads.', ['email inboxes', 'direct-message portals']],
+  ['shopping', 'Shopping', 'orange', true, 'Store listings, marketplaces, price checks, carts, buyer reviews, and order or package tracking.', []],
+  ['finance', 'Finance', 'green', true, 'Banking, budgets, bills, taxes, insurance, employee benefits, healthcare or pharmacy portals, and government or licensing portals.', []],
+  ['research', 'Research', 'purple', true, 'News, long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups.', []],
+  ['media', 'Media', 'red', true, 'Streaming video, music, podcasts, gaming, live sports, and entertainment.', []],
+  ['travel', 'Travel', 'yellow', true, 'Maps, flights, hotels, transit, restaurants, event tickets, and local outings.', []],
 ];
 
 /** Eight universal starter categories from SPECIFICATIONS.md §3.1. */
 export const DEFAULT_CATEGORIES: readonly CategoryEntry[] = DEFAULT_CATEGORY_SPECS.map(
-  ([categoryKey, label, color, enabled, description]) => ({
+  ([categoryKey, label, color, enabled, description, excludeHints]) => ({
     categoryKey,
     label,
     enabled,
     description,
-    excludeHints: [],
+    excludeHints: [...excludeHints],
     color,
     bookmarkFolderPath: `Bookmarks bar/TMTO/${label}`,
     matchDomains: [],

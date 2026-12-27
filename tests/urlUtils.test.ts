@@ -161,6 +161,17 @@ describe('extractUrlSignals', () => {
     expect(filename.redacted).toBe(false);
   });
 
+  it('redacts email and percent-encoded email path segments', () => {
+    for (const url of [
+      'https://app.example.com/users/alice@example.com/profile',
+      'https://app.example.com/users/alice%40example.com/profile',
+    ]) {
+      const signals = extractUrlSignals(url);
+      expect(signals.pathStem).toBe('/users/redacted/profile');
+      expect(signals.redacted).toBe(true);
+    }
+  });
+
   it('collapses consecutive redacted segments and caps pathStem at <= 80 chars', () => {
     const collapsed = extractUrlSignals('https://example.com/docs/12345/67890/settings');
     expect(collapsed.pathStem).toBe('/docs/redacted/settings');

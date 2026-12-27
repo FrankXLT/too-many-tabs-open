@@ -350,6 +350,7 @@ export async function runOrganize(options?: {
     await logStep(`Calling ${modelId} (thinking: ${initialThinking}, ${freedomMode})...`);
     try {
       plan = await requestGroupingPlan(apiKey, modelId, input, options?.fetchImpl, {
+        tabWindowIds: ctx.eligibleTabs.map((t) => t.windowId),
         onThinkingRetry: (reason, fallbackLevel) => { activeThinking = fallbackLevel; void logStep(`HTTP 400 on MINIMAL — retrying ${fallbackLevel} (${redactSecret(reason, apiKey)}).`, 'warning'); },
         onSchemaRetry: (reason) => { void logStep(`HTTP 400 on schema — retrying plain JSON (${redactSecret(reason, apiKey)}).`, 'warning'); },
         onComplete: (meta) => { activeThinking = meta.thinkingLevel; elapsedMs = meta.elapsedMs; },

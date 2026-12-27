@@ -52,20 +52,20 @@ function isAliasDuplicate(id: string, validIds: Set<string>): boolean {
 }
 
 function getModelTier(id: string): number {
-  if (/hydrogen/i.test(id)) return 0;
-  if (/carbon/i.test(id)) return 1;
-  if (/helium/i.test(id)) return 2;
+  if (/helium/i.test(id)) return 0;
+  if (/hydrogen/i.test(id)) return 1;
+  if (/carbon/i.test(id)) return 2;
   if (/neon/i.test(id)) return 3;
   return 4;
 }
 
 /** Returns a concise human-readable speed/capability hint for a Gemini 4 model ID. */
 export function getModelSpeedHint(id: string): string {
-  if (/hydrogen/i.test(id)) return 'Fast default';
-  if (/carbon/i.test(id)) return 'Balanced';
-  if (/helium/i.test(id)) return 'Fast · Minimal thinking';
-  if (/neon/i.test(id)) return 'Deep reasoning';
-  return 'Gemini 4';
+  if (/helium/i.test(id)) return 'Fastest default · Minimal thinking';
+  if (/hydrogen/i.test(id)) return 'Fast · Low thinking';
+  if (/carbon/i.test(id)) return 'Balanced · Low thinking';
+  if (/neon/i.test(id)) return 'Deep reasoning · Low thinking';
+  return 'Gemini 4 · Low thinking';
 }
 
 /** Returns the preferred Gemini thinkingLevel for a given model ID. */
@@ -112,7 +112,7 @@ export function filterCachedModels(models: CachedModelEntry[]): CachedModelEntry
   return dedupeAndSortEntries(sanitized);
 }
 
-/** Filters `generateContent` text models, deduplicates aliases/IDs, and sorts Gemini 4 Hydrogen-first. */
+/** Filters `generateContent` text models, deduplicates aliases/IDs, and sorts Gemini 4 Helium-first. */
 export function filterAndSortModels(rawModels: GeminiRawModel[]): CachedModelEntry[] {
   const candidates = rawModels.flatMap((model) => {
     if (typeof model.name !== 'string' || model.name.trim().length === 0) return [];
@@ -343,6 +343,7 @@ function isSchemaRejectedError(message: string): boolean {
 
 /** Optional callbacks notified during `requestGroupingPlan` retries and completion. */
 export interface RequestGroupingOptions {
+  tabWindowIds?: readonly number[];
   onSchemaRetry?: (reason: string) => void;
   onThinkingRetry?: (reason: string, fallbackLevel: GeminiThinkingLevel) => void;
   onComplete?: (meta: { modelId: string; thinkingLevel: GeminiThinkingLevel; elapsedMs: number }) => void;
@@ -392,7 +393,7 @@ export async function requestGroupingPlan(
   const cleanModelId = modelId.trim().replace(/^models\//, '') || DEFAULT_GEMINI_MODEL;
   const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(cleanModelId)}:generateContent`;
   const baseSystem = buildSystemInstruction(input);
-  const promptText = buildPromptText(input);
+  const promptText = buildPromptText(input, options?.tabWindowIds);
   const activeSchema = getSchemaForMode(input.mode);
 
   let activeThinkingLevel = getPreferredThinkingLevel(cleanModelId);

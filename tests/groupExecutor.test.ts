@@ -187,7 +187,7 @@ describe('groupExecutor', () => {
     stub.addTab(5, { url: 'https://github.com/org/repo', title: 'Repo PR' });
 
     const fetchImpl = makeGeminiSuccessFetch({
-      groups: [{ categoryKey: 'work-and-projects', title: 'Work and Projects', isStandingBase: true, purposeNote: 'Dev repo', tabIndices: [0] }],
+      groups: [{ categoryKey: 'productivity', title: 'Productivity', isStandingBase: true, purposeNote: 'Dev repo', tabIndices: [0] }],
     });
 
     const result = await runOrganize({ scopeMode: 'organize_ungrouped', fetchImpl });
@@ -289,11 +289,11 @@ describe('groupExecutor', () => {
   });
 
   it('undoLastGrouping reverses ungrouped tabs, grouped tab metadata, and previousProvenance', async () => {
-    stub.addGroup(10, 'Work and Projects', 'blue', true);
+    stub.addGroup(10, 'Productivity', 'blue', true);
     stub.addTab(1, { groupId: 10, index: 0, url: 'https://chase.com/statement', title: 'Chase Checking Statement' });
     stub.addTab(2, { groupId: -1, index: 1, url: 'https://github.com/org/app', title: 'GitHub App PR' });
     await setProvenanceEntries({
-      '1': { assignedBy: 'user', assignedGroupKey: 'work-and-projects', updatedAt: '2026-01-01T00:00:00.000Z' },
+      '1': { assignedBy: 'user', assignedGroupKey: 'productivity', updatedAt: '2026-01-01T00:00:00.000Z' },
     });
 
     await runOrganize({ scopeMode: 'clean_window' });
@@ -306,11 +306,11 @@ describe('groupExecutor', () => {
     expect(stub.chromeMock.tabs.ungroup).toHaveBeenCalledWith([2]);
     expect(stub.tabsMap.get(2)?.groupId).toBe(-1);
     expect(stub.tabsMap.get(1)?.groupId).toBe(10);
-    expect(stub.groupsMap.get(10)).toMatchObject({ title: 'Work and Projects', color: 'blue', collapsed: true });
+    expect(stub.groupsMap.get(10)).toMatchObject({ title: 'Productivity', color: 'blue', collapsed: true });
 
     const provStored = await stub.chromeMock.storage.session.get(STORAGE_KEYS.session.provenance);
     expect(provStored[STORAGE_KEYS.session.provenance]).toEqual({
-      '1': { assignedBy: 'user', assignedGroupKey: 'work-and-projects', updatedAt: '2026-01-01T00:00:00.000Z' },
+      '1': { assignedBy: 'user', assignedGroupKey: 'productivity', updatedAt: '2026-01-01T00:00:00.000Z' },
     });
   });
 
@@ -331,7 +331,7 @@ describe('groupExecutor', () => {
     await saveSecrets({ geminiApiKey: 'AIzaTestKeyHelium', geminiModel: 'gemini-4-helium' });
     stub.addTab(1, { url: 'https://github.com/org/repo', title: 'Repo' });
     const plan: GroupingPlan = {
-      groups: [{ categoryKey: 'work-and-projects', title: 'Work and Projects', isStandingBase: true, purposeNote: 'Dev', tabIndices: [0] }],
+      groups: [{ categoryKey: 'productivity', title: 'Productivity', isStandingBase: true, purposeNote: 'Dev', tabIndices: [0] }],
     };
     let calls = 0;
     const fetchImpl = vi.fn<typeof fetch>(async () => {

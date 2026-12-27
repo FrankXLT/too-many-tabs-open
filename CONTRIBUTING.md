@@ -28,8 +28,8 @@ Guide for running, loading unpacked in Chrome, testing, and packaging **Too Many
 5. **Enable Developer mode:** Toggle **Developer mode** on in the top-right corner.
 6. **Load unpacked:** Click **Load unpacked** and select the generated `.output/chrome-mv3` folder inside this repository.
 7. **Pin TMTO to the toolbar:** Open the Chrome Extensions puzzle menu in the toolbar and pin **Too Many Tabs Open (TMTO)**.
-8. **Configure Gemini & load live models (Tab 2):** Click the TMTO toolbar icon, switch to **Gemini & Rules**, paste your Gemini API key, and click **Verify and Load Models**. Choose a Gemini 4 model from the populated **Model Selector** (Hydrogen — Fast default appears first, followed by Carbon, Helium, and Neon, cached locally).
-9. **Organize tabs (Tab 1):** Switch back to **Categories and Organize**, choose a freedom mode (**Balanced** default, **Strict**, or **Flexible**), and click **Organize Ungrouped**. Use the split-action caret menu to switch across **Organize Ungrouped**, **Clean This Window**, and **Clean All Windows**, and use **Undo** to reverse up to 5 recent grouping runs.
+8. **Configure Gemini & load live models (Tab 2):** Click the TMTO toolbar icon, switch to **Gemini & Rules**, paste your Gemini API key, and click **Verify and Load Models**. Choose a Gemini 4 model from the populated **Model Selector** (**Helium** — *Fastest default · Minimal thinking* appears first, followed by **Hydrogen**, **Carbon**, and **Neon**, cached locally).
+9. **Organize tabs (Tab 1):** Switch back to **Organize**, toggle any of the 8 default categories or add/reset via **+ Add Category** and **Reset defaults** (inline **Confirm reset** / **Cancel**), choose a freedom mode (**Balanced** default, **Strict**, or **Flexible**), and click **Organize Ungrouped**. Use the split-action caret menu to switch across **Organize Ungrouped**, **Clean This Window**, and **Clean All Windows**, and use **Undo** to reverse up to 5 recent grouping runs.
 
 > **No API key yet?** You can still run **Organize Ungrouped** without a key — TMTO falls back to local domain and keyword rules and leaves protected tabs (pinned, active audio/calls, and listed protected domains) untouched.
 
@@ -60,10 +60,11 @@ npx wxt zip           # store-ready archive in .output/*.zip
 
 Automated tests mock the Gemini REST API with zero live credentials. When testing with your own key in Chrome:
 
-1. Verify **Verify and Load Models** populates Gemini 4 models (Hydrogen — Fast default first, then Carbon, Helium, Neon) and rejects invalid keys with an inline notice.
+1. Verify **Verify and Load Models** populates Gemini 4 models (**Helium** — *Fastest default · Minimal thinking* first, then **Hydrogen**, **Carbon**, **Neon**) and rejects invalid keys with an inline notice.
 2. Confirm **Organize Ungrouped** accepts `additionalProperties: false` in `responseJsonSchema` on your chosen model and returns valid disjoint tab groups.
 3. Confirm pinned tabs, audible tabs, and any domains listed under **Protected Domains** remain untouched.
 4. Click **Undo** after organizing and verify tab titles, colors, collapse state, and group order return cleanly.
+5. On Tab 1, confirm all 8 one-word categories fit at `420×580px` with zero vertical scrollbar, and test **Reset defaults** (**Confirm reset** / **Cancel**) logs an entry to **Activity**.
 
 ## Architecture & Guardrails
 

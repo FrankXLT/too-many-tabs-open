@@ -3,6 +3,7 @@ import { createDefaultTaxonomy } from '../src/config/constants';
 import {
   applyCurrentGroupGravity,
   buildLocalGroupPlan,
+  matchesExcludeHint,
   matchTabToCategory,
 } from '../src/grouping/domainMatcher';
 import type { CategoryEntry, EligibleTabInfo, GroupPlanInput, GroupingPlan } from '../src/models/types';
@@ -45,32 +46,91 @@ describe('matchTabToCategory', () => {
     const docs = matchTabToCategory({ title: 'Q4 Roadmap', subdomainHost: 'docs.google.com', pathStem: '/document/d/1', registrableDomain: 'google.com' }, categories);
     const maps = matchTabToCategory({ title: 'Portland Directions', subdomainHost: 'maps.google.com', pathStem: '/maps', registrableDomain: 'google.com' }, categories);
 
-    expect(mail?.categoryKey).toBe('inbox-and-social');
-    expect(docs?.categoryKey).toBe('work-and-projects');
-    expect(maps?.categoryKey).toBe('travel-and-plans');
+    expect(mail?.categoryKey).toBe('inbox');
+    expect(docs?.categoryKey).toBe('productivity');
+    expect(maps?.categoryKey).toBe('travel');
   });
 
   it('gives user matchDomains precedence over builtin domain rules', () => {
     const categories = makeEnabledCategories();
-    categories.find((c) => c.categoryKey === 'reading-and-research')?.matchDomains.push('docs.google.com');
+    categories.find((c) => c.categoryKey === 'research')?.matchDomains.push('docs.google.com');
 
     const result = matchTabToCategory(
       { title: 'Research Notes', subdomainHost: 'docs.google.com', pathStem: '/document/d/2', registrableDomain: 'google.com' },
       categories,
     );
-    expect(result?.categoryKey).toBe('reading-and-research');
+    expect(result?.categoryKey).toBe('research');
     expect(result?.source).toBe('user-domain');
   });
 
   it('vetoes a matching category cleanly when excludeHints match', () => {
     const categories = makeEnabledCategories();
-    categories.find((c) => c.categoryKey === 'work-and-projects')?.excludeHints.push('personal-notes');
+    categories.find((c) => c.categoryKey === 'productivity')?.excludeHints.push('personal-notes');
 
     const result = matchTabToCategory(
       { title: 'Personal-Notes Scratchpad', subdomainHost: 'docs.google.com', pathStem: '/document/d/3', registrableDomain: 'google.com' },
       categories,
     );
     expect(result).toBeNull();
+  });
+
+  it('routes social DM paths to inbox', () => {
+    const categories = makeEnabledCategories();
+    const cases = [
+      { title: 'Messenger', subdomainHost: 'facebook.com', pathStem: '/messages/t/123', registrableDomain: 'facebook.com' },
+      { title: 'Direct', subdomainHost: 'instagram.com', pathStem: '/direct/inbox', registrableDomain: 'instagram.com' },
+      { title: 'Messages', subdomainHost: 'x.com', pathStem: '/messages', registrableDomain: 'x.com' },
+      { title: 'Messaging', subdomainHost: 'linkedin.com', pathStem: '/messaging', registrableDomain: 'linkedin.com' },
+      { title: 'Messenger', subdomainHost: 'messenger.com', pathStem: '/', registrableDomain: 'messenger.com' },
+      { title: 'Chat', subdomainHost: 'reddit.com', pathStem: '/chat', registrableDomain: 'reddit.com' },
+    ];
+    for (const tab of cases) {
+      expect(matchTabToCategory(tab, categories)?.categoryKey).toBe('inbox');
+    }
+  });
+
+  it('routes social feeds and forums to social', () => {
+    const categories = makeEnabledCategories();
+    const cases = [
+      { title: 'r/typescript', subdomainHost: 'reddit.com', pathStem: '/r/typescript', registrableDomain: 'reddit.com' },
+      { title: 'Home', subdomainHost: 'x.com', pathStem: '/home', registrableDomain: 'x.com' },
+      { title: 'Feed', subdomainHost: 'facebook.com', pathStem: '/feed', registrableDomain: 'facebook.com' },
+      { title: 'Feed', subdomainHost: 'linkedin.com', pathStem: '/feed', registrableDomain: 'linkedin.com' },
+      { title: 'Hacker News', subdomainHost: 'news.ycombinator.com', pathStem: '/item', registrableDomain: 'ycombinator.com' },
+    ];
+    for (const tab of cases) {
+      expect(matchTabToCategory(tab, categories)?.categoryKey).toBe('social');
+    }
+  });
+
+  it('routes government, healthcare, and benefits portals to finance', () => {
+    const categories = makeEnabledCategories();
+    const cases = [
+      { title: 'Virginia DMV', subdomainHost: 'dmv.virginia.gov', pathStem: '/', registrableDomain: 'virginia.gov' },
+      { title: 'HealthCare.gov', subdomainHost: 'healthcare.gov', pathStem: '/', registrableDomain: 'healthcare.gov' },
+      { title: 'MyChart', subdomainHost: 'mychart.com', pathStem: '/', registrableDomain: 'mychart.com' },
+      { title: 'CVS Pharmacy', subdomainHost: 'cvs.com', pathStem: '/pharmacy', registrableDomain: 'cvs.com' },
+      { title: 'Benefitsolver', subdomainHost: 'benefitsolver.com', pathStem: '/', registrableDomain: 'benefitsolver.com' },
+    ];
+    for (const tab of cases) {
+      expect(matchTabToCategory(tab, categories)?.categoryKey).toBe('finance');
+    }
+  });
+
+  it('does not hard-veto inbox or social tabs on single-word substrings or cross-domain titles', () => {
+    const categories = makeEnabledCategories();
+    const gmailComments = matchTabToCategory(
+      { title: '3 new comments on PR #42 - Gmail', subdomainHost: 'mail.google.com', pathStem: '/mail/u/0', registrableDomain: 'google.com' },
+      categories,
+    );
+    const hnEmail = matchTabToCategory(
+      { title: 'Show HN: Self-hosted email server', subdomainHost: 'news.ycombinator.com', pathStem: '/item', registrableDomain: 'ycombinator.com' },
+      categories,
+    );
+
+    expect(gmailComments?.categoryKey).toBe('inbox');
+    expect(hnEmail?.categoryKey).toBe('social');
+    expect(matchesExcludeHint('voicemail settings', 'example.com', '/', ['email'])).toBe(false);
   });
 });
 
@@ -79,45 +139,45 @@ describe('applyCurrentGroupGravity', () => {
     const categories = makeEnabledCategories();
     const tab = makeTab(0, {
       title: 'Chase Checking Statement', subdomainHost: 'chase.com', registrableDomain: 'chase.com',
-      groupId: 10, currentGroupTitle: 'Work and Projects', currentGroupKey: 'work-and-projects',
+      groupId: 10, currentGroupTitle: 'Productivity', currentGroupKey: 'productivity',
     });
     const plan: GroupingPlan = {
-      groups: [{ categoryKey: 'finance-and-bills', title: 'Finance and Bills', isStandingBase: true, purposeNote: 'Bank', tabIndices: [0] }],
+      groups: [{ categoryKey: 'finance', title: 'Finance', isStandingBase: true, purposeNote: 'Bank', tabIndices: [0] }],
     };
 
     expect(applyCurrentGroupGravity([tab], plan, 'organize_ungrouped', categories)).toBe(plan);
   });
 
-  it('keeps a YouTube TypeScript tutorial inside Work and Projects during clean_window', () => {
+  it('keeps a YouTube TypeScript tutorial inside Productivity during clean_window', () => {
     const categories = makeEnabledCategories();
     const tab = makeTab(0, {
       title: 'TypeScript Generics Tutorial', subdomainHost: 'youtube.com', registrableDomain: 'youtube.com',
-      groupId: 10, currentGroupTitle: 'Work and Projects', currentGroupColor: 'blue', currentGroupKey: 'work-and-projects',
+      groupId: 10, currentGroupTitle: 'Productivity', currentGroupColor: 'blue', currentGroupKey: 'productivity',
     });
     const plan: GroupingPlan = {
-      groups: [{ categoryKey: 'media-and-entertainment', title: 'Media and Entertainment', isStandingBase: true, purposeNote: 'Video', tabIndices: [0] }],
+      groups: [{ categoryKey: 'media', title: 'Media', isStandingBase: true, purposeNote: 'Video', tabIndices: [0] }],
     };
 
     const result = applyCurrentGroupGravity([tab], plan, 'clean_window', categories);
     expect(result.groups).toHaveLength(1);
-    expect(result.groups[0]?.categoryKey).toBe('work-and-projects');
-    expect(result.groups[0]?.title).toBe('Work and Projects');
+    expect(result.groups[0]?.categoryKey).toBe('productivity');
+    expect(result.groups[0]?.title).toBe('Productivity');
   });
 
-  it('moves a Chase Checking Statement out of Work and Projects to Finance and Bills during clean_window', () => {
+  it('moves a Chase Checking Statement out of Productivity to Finance during clean_window', () => {
     const categories = makeEnabledCategories();
     const tab = makeTab(0, {
       title: 'Chase Checking Statement', subdomainHost: 'chase.com', registrableDomain: 'chase.com',
-      groupId: 10, currentGroupTitle: 'Work and Projects', currentGroupColor: 'blue', currentGroupKey: 'work-and-projects',
+      groupId: 10, currentGroupTitle: 'Productivity', currentGroupColor: 'blue', currentGroupKey: 'productivity',
     });
     const plan: GroupingPlan = {
-      groups: [{ categoryKey: 'finance-and-bills', title: 'Finance and Bills', isStandingBase: true, purposeNote: 'Banking', tabIndices: [0] }],
+      groups: [{ categoryKey: 'finance', title: 'Finance', isStandingBase: true, purposeNote: 'Banking', tabIndices: [0] }],
     };
 
     const result = applyCurrentGroupGravity([tab], plan, 'clean_window', categories);
     expect(result.groups).toHaveLength(1);
-    expect(result.groups[0]?.categoryKey).toBe('finance-and-bills');
-    expect(result.groups[0]?.title).toBe('Finance and Bills');
+    expect(result.groups[0]?.categoryKey).toBe('finance');
+    expect(result.groups[0]?.title).toBe('Finance');
   });
 
   it('keeps tabs inside a manual group unless overridden by an explicit user matchDomains rule', () => {
@@ -127,31 +187,31 @@ describe('applyCurrentGroupGravity', () => {
       groupId: 25, currentGroupTitle: 'Cabin Solar Build', currentGroupColor: 'green', currentGroupKey: null, isManualGroup: true,
     });
     const plan: GroupingPlan = {
-      groups: [{ categoryKey: 'shopping-and-deals', title: 'Shopping and Deals', isStandingBase: true, purposeNote: 'Store', tabIndices: [0] }],
+      groups: [{ categoryKey: 'shopping', title: 'Shopping', isStandingBase: true, purposeNote: 'Store', tabIndices: [0] }],
     };
 
     const kept = applyCurrentGroupGravity([manualTab], plan, 'clean_window', categories);
     expect(kept.groups[0]?.title).toBe('Cabin Solar Build');
 
-    categories.find((c) => c.categoryKey === 'shopping-and-deals')?.matchDomains.push('amazon.com');
+    categories.find((c) => c.categoryKey === 'shopping')?.matchDomains.push('amazon.com');
     const overridden = applyCurrentGroupGravity([manualTab], plan, 'clean_window', categories);
-    expect(overridden.groups[0]?.categoryKey).toBe('shopping-and-deals');
-    expect(overridden.groups[0]?.title).toBe('Shopping and Deals');
+    expect(overridden.groups[0]?.categoryKey).toBe('shopping');
+    expect(overridden.groups[0]?.title).toBe('Shopping');
   });
 
   it('allows moving a tab out of a standing category when excludeHints match', () => {
     const categories = makeEnabledCategories();
-    categories.find((c) => c.categoryKey === 'work-and-projects')?.excludeHints.push('personal-budget');
+    categories.find((c) => c.categoryKey === 'productivity')?.excludeHints.push('personal-budget');
     const tab = makeTab(0, {
       title: 'Personal-Budget Spreadsheet', subdomainHost: 'sheets.google.com', registrableDomain: 'google.com',
-      groupId: 10, currentGroupTitle: 'Work and Projects', currentGroupColor: 'blue', currentGroupKey: 'work-and-projects',
+      groupId: 10, currentGroupTitle: 'Productivity', currentGroupColor: 'blue', currentGroupKey: 'productivity',
     });
     const plan: GroupingPlan = {
-      groups: [{ categoryKey: 'finance-and-bills', title: 'Finance and Bills', isStandingBase: true, purposeNote: 'Budget', tabIndices: [0] }],
+      groups: [{ categoryKey: 'finance', title: 'Finance', isStandingBase: true, purposeNote: 'Budget', tabIndices: [0] }],
     };
 
     const result = applyCurrentGroupGravity([tab], plan, 'clean_window', categories);
-    expect(result.groups[0]?.categoryKey).toBe('finance-and-bills');
+    expect(result.groups[0]?.categoryKey).toBe('finance');
   });
 });
 

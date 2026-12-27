@@ -1,6 +1,6 @@
 # Too Many Tabs Open (TMTO)
 
-> **Wave 0B Status:** Documentation baseline only — zero Chrome extension runtime code yet. See [`AGENTS.md`](AGENTS.md) and the four-pillar docs below before starting Wave 1 implementation.
+> **Wave 1 MVP Status:** Wave 1 (`WF-05`) is implemented on `develop` with the `420×580px` three-tab popup, 8 all-enabled one-word default categories (`Productivity`, `Inbox`, `Social`, `Shopping`, `Finance`, `Research`, `Media`, `Travel`), and Gemini 4 **Helium** (`gemini-4-helium`) as the default model. See [`CONTRIBUTING.md`](CONTRIBUTING.md) to load unpacked in Chrome, and [`AGENTS.md`](AGENTS.md) plus the four-pillar docs below for architecture and wave boundaries.
 
 **Too Many Tabs Open (TMTO)** is a standalone, MIT-licensed Chrome Manifest V3 extension for people who keep dozens of research, shopping, and engineering tabs open across both a desktop workstation and a travel laptop—without giving up native Chrome tabs, paying for a workspace subscription, or burning AI quotas in the background.
 
@@ -17,7 +17,7 @@ Modern tab-management extensions usually force a bad trade-off:
 
 1. **Native Chrome Tabs First (95% Daily Use):** Horizontal or vertical native Chrome Tab Groups remain the primary workspace. The Chrome Side Panel (introduced in Wave 3) stays closed during normal browsing—consuming zero screen width and zero UI memory.
 2. **Zero-Token Dwell Staging:** Normal browsing, search query capture, opener-chain tracking, and 1500 ms visible-tab thumbnail previews run strictly locally at **zero cloud token cost**.
-3. **Intent Splits On Demand:** Only when you ask (**Group Tabs** in Wave 1 or **Split by intent** in Wave 4) does TMTO cluster tabs using category descriptions, optional exclude hints, and—starting in Wave 4—on-device Chrome Built-in AI ahead of one batched Gemini Flash JSON call.
+3. **Intent Splits On Demand:** Only when you ask (**Organize Ungrouped** / **Clean** in Wave 1 or **Split by intent** in Wave 4) does TMTO cluster tabs using category descriptions, optional exclude hints, and—starting in Wave 4—on-device Chrome Built-in AI ahead of one batched Gemini 4 JSON call (defaulting to Helium).
 4. **Bookmark Baseline & Collision-Free Parking:** Standing categories pair one-to-one with Chrome Bookmark folders for baseline resets. Ephemeral groups park out of RAM into non-sensitive per-file Google Drive storage (`drive.file`), ready to reopen on another machine without colliding active windows.
 
 ## Five-Wave Implementation Roadmap
@@ -78,7 +78,7 @@ flowchart LR
 | Area | Commitment |
 | --- | --- |
 | **Primary UI** | Native Chrome Tab Groups (horizontal or vertical); tiny popup in Wave 1, on-demand 380px Side Panel in Wave 3+ |
-| **Daily Cost** | Zero cloud AI tokens during browsing; category descriptions + deterministic rules first; batched Flash fallback |
+| **Daily Cost** | Zero cloud AI tokens during browsing; category descriptions + deterministic rules first; batched Gemini 4 fallback |
 | **Privacy & Sync** | Non-sensitive per-file Google Drive scope (`drive.file`); API keys stay local-only |
 | **Resilience** | 5-step Undo ring; protected tabs untouched; offline/quota exhaustion falls back safely with zero closed tabs |
 | **Engineering Budget** | WXT + plain TypeScript; zero Vue, zero WebLLM; every source file `<= 500 lines` |
@@ -95,13 +95,13 @@ Start with the pillar matching your question—each document strictly owns its b
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | **Pillar 3 — Architecture:** Physical-world bridge, 5-wave activation, Day-One dormant hooks, `drive.file` & CASA rationale |
 | [`docs/SPECIFICATIONS.md`](docs/SPECIFICATIONS.md) | **Pillar 4 — Specifications:** Wave-tagged MV3 permissions & module budget, Drive/session JSON schemas, matching & AI contracts |
 
-## Repository Structure (Target Wave 1+)
+## Repository Structure
 
-- `docs/` — Four-pillar product, UX, architecture, and specification documents (present in Wave 0B)
-- `entrypoints/` — WXT MV3 `popup/` *(Wave 1)*, `background.ts` *(Wave 1)*, `options/` *(Wave 2+)*, and `sidepanel/` *(Wave 3+)*
-- `src/` — Domain TypeScript modules (`config`, `models`, `storage`, `capture`, `grouping`, `ai`, `drive`, `bookmarks`, `ui`, `utils`) *(Wave 1+)*
-- `tests/` — Vitest unit and stubbed `chrome.*` integration tests *(Wave 1+)*
-- `scripts/` — Packaging and verification helpers *(Wave 1+)*
+- `docs/` — Four-pillar product, UX, architecture, and specification documents
+- `entrypoints/` — WXT MV3 `popup/` & `background.ts` *(Wave 1 MVP implemented)*, `options/` *(Wave 2+)*, and `sidepanel/` *(Wave 3+)*
+- `src/` — Domain TypeScript modules (`config`, `models`, `storage`, `grouping`, `ai`, `utils` in Wave 1; `capture`, `drive`, `bookmarks`, `ui` in Waves 2–5)
+- `tests/` — Vitest unit and stubbed `chrome.*` integration tests
+- `scripts/` — Packaging and verification helpers
 
 ## License
 

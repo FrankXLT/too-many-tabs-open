@@ -4,6 +4,7 @@ import {
   commitVerifiedModelsIfKeyMatches,
   getModelCache,
   getSecrets,
+  resetDefaultCategories,
   saveSecrets,
 } from '../src/storage/localStore';
 
@@ -68,7 +69,7 @@ describe('localStore Gemini 4 migration and model cache', () => {
     'gemini-2.0-pro',
     'gemini-1.5-pro',
     'gemini-4-argon',
-  ])('getSecrets() auto-migrates %s to gemini-4-hydrogen and preserves geminiApiKey', async (legacyModel) => {
+  ])('getSecrets() auto-migrates %s to gemini-4-helium and preserves geminiApiKey', async (legacyModel) => {
     store[STORAGE_KEYS.local.secrets] = {
       geminiApiKey: 'AIza-test-key',
       geminiModel: legacyModel,
@@ -76,19 +77,20 @@ describe('localStore Gemini 4 migration and model cache', () => {
 
     const secrets = await getSecrets();
 
-    expect(DEFAULT_GEMINI_MODEL).toBe('gemini-4-hydrogen');
+    expect(DEFAULT_GEMINI_MODEL).toBe('gemini-4-helium');
     expect(secrets).toEqual({
       geminiApiKey: 'AIza-test-key',
-      geminiModel: 'gemini-4-hydrogen',
+      geminiModel: 'gemini-4-helium',
     });
     expect(setSpy).toHaveBeenCalledTimes(1);
     expect(store[STORAGE_KEYS.local.secrets]).toEqual({
       geminiApiKey: 'AIza-test-key',
-      geminiModel: 'gemini-4-hydrogen',
+      geminiModel: 'gemini-4-helium',
     });
   });
 
   it.each([
+    'gemini-4-hydrogen',
     'gemini-4-carbon',
     'gemini-4-helium',
     'gemini-helium',
@@ -120,22 +122,22 @@ describe('localStore Gemini 4 migration and model cache', () => {
     expect(setSpy).not.toHaveBeenCalled();
   });
 
-  it('saveSecrets() normalizes a legacy model to gemini-4-hydrogen', async () => {
+  it('saveSecrets() normalizes a legacy model to gemini-4-helium', async () => {
     store[STORAGE_KEYS.local.secrets] = { geminiApiKey: 'AIza-existing' };
 
     const updated = await saveSecrets({ geminiModel: 'gemini-2.5-flash' });
 
     expect(updated).toEqual({
       geminiApiKey: 'AIza-existing',
-      geminiModel: 'gemini-4-hydrogen',
+      geminiModel: 'gemini-4-helium',
     });
     expect(store[STORAGE_KEYS.local.secrets]).toEqual({
       geminiApiKey: 'AIza-existing',
-      geminiModel: 'gemini-4-hydrogen',
+      geminiModel: 'gemini-4-helium',
     });
   });
 
-  it('getModelCache() strips Gemini 1/2/3 entries and sorts Gemini 4 entries Hydrogen -> Carbon -> Helium -> Neon', async () => {
+  it('getModelCache() strips Gemini 1/2/3 entries and sorts Gemini 4 entries Helium -> Hydrogen -> Carbon -> Neon', async () => {
     store[STORAGE_KEYS.local.modelCache] = {
       verifiedAt: '2026-12-27T00:00:00.000Z',
       models: [
@@ -153,9 +155,9 @@ describe('localStore Gemini 4 migration and model cache', () => {
 
     expect(cache).not.toBeNull();
     expect(cache?.models.map((model) => model.id)).toEqual([
+      'gemini-4-helium',
       'gemini-4-hydrogen',
       'gemini-4-carbon',
-      'gemini-4-helium',
       'gemini-4-neon',
     ]);
   });
@@ -181,11 +183,98 @@ describe('localStore Gemini 4 migration and model cache', () => {
 
     expect(result).toEqual({
       saved: true,
-      geminiModel: 'gemini-4-carbon',
+      geminiModel: 'gemini-4-helium',
     });
     expect(store[STORAGE_KEYS.local.secrets]).toEqual({
       geminiApiKey: 'AIza-match',
-      geminiModel: 'gemini-4-carbon',
+      geminiModel: 'gemini-4-helium',
     });
+  });
+
+  it('resetDefaultCategories() restores 8 default categories, drops custom/legacy ones, preserves protectedTabs and unknown fields, and increments revision', async () => {
+    store[STORAGE_KEYS.local.device] = {
+      deviceId: 'device-1',
+      deviceLabel: 'Chrome Desktop',
+      windowProfile: null,
+    };
+    const customProtectedTabs = {
+      ignorePinned: false,
+      ignoreAudible: true,
+      futureProtectedFlag: true,
+      protectedDomains: ['bank.example.com', 'mail.example.org'],
+    };
+    store[STORAGE_KEYS.local.taxonomy] = {
+      schemaVersion: 1,
+      revision: 7,
+      updatedAt: '2026-12-26T00:00:00.000Z',
+      originDeviceId: 'device-1',
+      protectedTabs: customProtectedTabs,
+      futureEnvelopeField: { keep: true, version: 9 },
+      categories: [
+        {
+          categoryKey: 'legacy_work',
+          label: 'Legacy Work',
+          enabled: true,
+          description: 'Old category',
+          excludeHints: ['old-exclude.example.com'],
+          color: 'grey',
+          bookmarkFolderPath: ['Legacy Work'],
+          matchDomains: ['old.example.com'],
+          keywords: ['legacy', 'work'],
+          lastActiveAt: null,
+        },
+        {
+          categoryKey: 'custom_temp',
+          label: 'Custom Temp',
+          enabled: false,
+          description: 'Temporary custom category',
+          excludeHints: ['temp-exclude.example.com'],
+          color: 'pink',
+          bookmarkFolderPath: ['Custom Temp'],
+          matchDomains: ['temp.example.com'],
+          keywords: ['temp'],
+          lastActiveAt: null,
+        },
+        {
+          categoryKey: 'productivity',
+          label: 'Modified Productivity',
+          enabled: false,
+          description: 'Should be reset',
+          excludeHints: ['modified-exclude.example.com'],
+          color: 'red',
+          bookmarkFolderPath: ['Modified Productivity'],
+          matchDomains: ['modified.example.com'],
+          keywords: ['modified-keyword'],
+          lastActiveAt: '2026-12-26T00:00:00.000Z',
+          futureItemTag: 'keep-me',
+        },
+      ],
+    };
+
+    const updated = await resetDefaultCategories();
+
+    expect(updated.categories.map((category) => category.categoryKey)).toEqual([
+      'productivity',
+      'inbox',
+      'social',
+      'shopping',
+      'finance',
+      'research',
+      'media',
+      'travel',
+    ]);
+    expect(updated.categories.every((category) => category.enabled)).toBe(true);
+    expect(updated.categories.find((category) => category.categoryKey === 'legacy_work')).toBeUndefined();
+    expect(updated.categories.find((category) => category.categoryKey === 'custom_temp')).toBeUndefined();
+    const productivity = updated.categories.find((category) => category.categoryKey === 'productivity');
+    expect(productivity).toBeDefined();
+    expect(productivity?.matchDomains).not.toEqual(['modified.example.com']);
+    expect(productivity?.keywords).not.toEqual(['modified-keyword']);
+    expect(productivity?.excludeHints).not.toEqual(['modified-exclude.example.com']);
+    expect((productivity as Record<string, unknown> | undefined)?.futureItemTag).toBe('keep-me');
+    expect(updated.protectedTabs).toEqual(customProtectedTabs);
+    expect((updated as Record<string, unknown>).futureEnvelopeField).toEqual({ keep: true, version: 9 });
+    expect(updated.revision).toBe(8);
+    expect(store[STORAGE_KEYS.local.taxonomy]).toEqual(updated);
   });
 });
