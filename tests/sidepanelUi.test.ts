@@ -125,6 +125,7 @@ const makeTreeCallbacks = (): TreeCallbacks => ({
   onSaveCloseCategory: vi.fn(), onCloseCategory: vi.fn(), onDissolveSubgroup: vi.fn(),
   onSaveCloseSubgroup: vi.fn(), onCloseSubgroup: vi.fn(), onRenameSubgroup: vi.fn(),
   onMoveTab: vi.fn(), onReorderCategories: vi.fn(), onReorderSubgroup: vi.fn(),
+  onTogglePinDomain: vi.fn(), onToggleMobileGroup: vi.fn(),
 });
 
 describe('treeDragDrop pure helpers', () => {

@@ -23,7 +23,7 @@ export interface VirtualTabAssignment {
   windowId: number;
   categoryKey: string;
   subgroupId: string | null;
-  assignedBy: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';
+  assignedBy: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark' | 'rehydrated';
   updatedAt: string;
 }
 
@@ -33,6 +33,8 @@ export interface VirtualTreeWindowState {
   subgroups: Record<string, VirtualSubgroup>;
   collapsedCategories: string[];
   assignments: Record<string, VirtualTabAssignment>;
+  /** Strictly local Chrome tabGroupId map keyed by scopeKey (never synced). */
+  mobileGroups?: Record<string, number>;
   updatedAt: string;
 }
 
@@ -52,7 +54,7 @@ export interface ClosedTabUndoRecord {
   pinned: boolean;
   categoryKey: string | null;
   subgroup: VirtualSubgroup | null;
-  assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';
+  assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark' | 'rehydrated';
 }
 
 /** Discriminator for snapshots inside the 5-step Undo ring buffer. */
@@ -159,5 +161,5 @@ export interface PanelTabItem {
   muted: boolean;
   pinned: boolean;
   protected: boolean;
-  assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';
+  assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark' | 'rehydrated';
 }

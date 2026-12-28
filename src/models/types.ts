@@ -1,7 +1,9 @@
 /**
  * Canonical TypeScript data contracts for Too Many Tabs Open (TMTO).
- * Leaf module: zero runtime code and zero imports.
+ * Leaf module: zero runtime code and pure type contracts.
  */
+
+import type { ActiveRunPhase, OrganizeTimingMetrics } from './wave3Types';
 
 /** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
 export type TabGroupColor =
@@ -162,6 +164,8 @@ export interface ModelCache {
 export interface Preferences {
   freedomMode: FreedomMode;
   scopeMode: ScopeMode;
+  organizeWithIntents?: boolean;
+  organizeScopeAll?: boolean;
 }
 
 /** Per-tab assignment provenance tracked in `chrome.storage.session` (`tmto:provenance`). */
@@ -199,6 +203,8 @@ export type {
   VirtualTreeState,
   VirtualTreeWindowState,
 } from './treeTypes';
+
+export * from './wave3Types';
 
 /** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
 export interface MutationLock {
@@ -288,6 +294,7 @@ export interface OrganizeRunResult {
   thinkingLevel?: GeminiThinkingLevel;
   elapsedMs?: number;
   emptyReason?: string;
+  metrics?: OrganizeTimingMetrics;
 }
 
 /** Summary returned after closing or saving-and-closing a virtual category or subgroup. */
@@ -348,23 +355,30 @@ export type ActivityEntry = {
 /** Kind of background operation currently running in the service worker. */
 export type ActiveRunKind =
   | 'organize'
+  | 'organize_intents'
   | 'split'
   | 'undo'
   | 'verify_models'
   | 'close'
   | 'save_close'
-  | 'sync';
+  | 'sync'
+  | 'mobile'
+  | 'rehydrate';
 
 /** Live background execution state stored in `chrome.storage.session` (`tmto:activeRun`). */
 export type ActiveRunState = {
   running: boolean;
   kind: ActiveRunKind | null;
   startedAt: string | null;
+  phase?: ActiveRunPhase;
+  startedAtMs?: number | null;
+  completedElapsedMs?: number | null;
+  phaseMessage?: string | null;
 };
 
 /** Discriminated request messages sent from UI surfaces to the background service worker. */
 export type BackgroundRequest =
-  | { type: 'tmto:organize'; scopeMode: ScopeMode; freedomMode: FreedomMode; activeWindowId?: number }
+  | { type: 'tmto:organize'; scopeMode: ScopeMode; freedomMode: FreedomMode; activeWindowId?: number; withIntents?: boolean }
   | { type: 'tmto:splitCategory'; windowId: number; categoryKey: string }
   | { type: 'tmto:dissolveSubgroup'; windowId: number; subgroupId: string }
   | { type: 'tmto:renameSubgroup'; windowId: number; subgroupId: string; title: string }
@@ -380,6 +394,17 @@ export type BackgroundRequest =
   | { type: 'tmto:restoreAndClearBundle'; folderId: string; windowId: number; categoryKey: string; selectedBookmarkIds?: string[] }
   | { type: 'tmto:ungroupNativeStrip'; windowId: number }
   | { type: 'tmto:openLooseTab'; windowId: number }
+  | { type: 'tmto:pinDomainRule'; domain: string; categoryKey: string }
+  | { type: 'tmto:removeDomainRule'; domain: string }
+  | { type: 'tmto:clearLearnedDomainRules' }
+  | { type: 'tmto:getDomainRules' }
+  | { type: 'tmto:focusWindowTab'; windowId: number; tabId: number }
+  | { type: 'tmto:pushToMobileGroup'; windowId: number; categoryKey: string; subgroupId: string | null }
+  | { type: 'tmto:dissolveMobileGroup'; windowId: number; categoryKey: string; subgroupId: string | null }
+  | { type: 'tmto:reopenClosedWindow'; snapshotId: string }
+  | { type: 'tmto:openClosedWindowTab'; snapshotId: string; tabIndex: number; targetWindowId: number }
+  | { type: 'tmto:dismissClosedWindow'; snapshotId: string }
+  | { type: 'tmto:rehydrateWindow'; windowId: number; snapshotId?: string }
   | { type: 'tmto:syncNow' }
   | { type: 'tmto:undo' }
   | { type: 'tmto:verifyModels' }

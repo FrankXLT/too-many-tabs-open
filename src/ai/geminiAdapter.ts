@@ -140,8 +140,8 @@ function isAbortError(error: unknown, signal: AbortSignal): boolean {
     && (error as { name: unknown }).name === 'AbortError';
 }
 
-function timeoutError(): GeminiError {
-  return new GeminiError('timeout', `Gemini API request timed out after ${GEMINI_TIMEOUT_MS}ms.`);
+function timeoutError(timeoutMs = GEMINI_TIMEOUT_MS): GeminiError {
+  return new GeminiError('timeout', `Gemini API request timed out after ${timeoutMs}ms.`);
 }
 
 function buildEncodedSecretRegex(encoded: string): RegExp {
@@ -225,18 +225,20 @@ async function fetchJsonWithTimeout(
   fetchImpl: typeof fetch,
   secretToScrub?: string,
   timeoutMs = GEMINI_TIMEOUT_MS,
+  onWaiting?: () => void,
 ): Promise<unknown> {
-  if (timeoutMs <= 0) throw timeoutError();
+  if (timeoutMs <= 0) throw timeoutError(timeoutMs);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
 
   try {
     let response: Response;
     try {
+      onWaiting?.();
       response = await fetchImpl(url, { ...init, signal: controller.signal });
     } catch (error) {
       throw isAbortError(error, controller.signal)
-        ? timeoutError()
+        ? timeoutError(timeoutMs)
         : new GeminiError('network', 'Network error while contacting Gemini API.');
     }
 
@@ -245,7 +247,7 @@ async function fetchJsonWithTimeout(
       try {
         rawText = await response.text();
       } catch (error) {
-        if (isAbortError(error, controller.signal)) throw timeoutError();
+        if (isAbortError(error, controller.signal)) throw timeoutError(timeoutMs);
       }
       throw mapHttpStatusToError(response.status, sanitizeErrorDetail(rawText, secretToScrub));
     }
@@ -253,7 +255,7 @@ async function fetchJsonWithTimeout(
     try {
       return await response.json();
     } catch (error) {
-      if (isAbortError(error, controller.signal)) throw timeoutError();
+      if (isAbortError(error, controller.signal)) throw timeoutError(timeoutMs);
       if (error instanceof SyntaxError) throw new GeminiError('invalid_response', 'Gemini API returned malformed JSON.');
       throw new GeminiError('network', 'Network error while contacting Gemini API.');
     }
@@ -341,87 +343,82 @@ function isSchemaRejectedError(message: string): boolean {
   return /(?:response[_ ]?json[_ ]?schema|additionalproperties|json[_ ]?schema|schema)/i.test(message);
 }
 
-/** Optional callbacks notified during `requestGroupingPlan` retries and completion. */
+/** Optional callbacks notified during `requestGroupingPlan` phases, retries, and completion. */
 export interface RequestGroupingOptions {
   tabWindowIds?: readonly number[];
+  onPhase?: (phase: 'sending' | 'waiting') => void;
   onSchemaRetry?: (reason: string) => void;
   onThinkingRetry?: (reason: string, fallbackLevel: GeminiThinkingLevel) => void;
   onComplete?: (meta: { modelId: string; thinkingLevel: GeminiThinkingLevel; elapsedMs: number }) => void;
 }
 
+/** Options for `requestGeminiRawJson` schema-constrained raw JSON calls. */
+export interface RequestGeminiRawJsonOptions {
+  apiKey: string;
+  modelId: string;
+  systemInstruction: string;
+  promptText: string;
+  responseJsonSchema: Record<string, unknown>;
+  timeoutMs?: number;
+  onPhase?: (phase: 'sending' | 'waiting') => void;
+  fetchImpl?: typeof fetch;
+}
+
 async function postGroupingAttempt(
-  url: string,
-  trimmedKey: string,
-  systemText: string,
-  promptText: string,
-  activeSchema: unknown,
-  thinkingLevel: GeminiThinkingLevel,
-  includeSchema: boolean,
-  fetchImpl: typeof fetch,
-  timeoutMs = GEMINI_TIMEOUT_MS,
+  url: string, trimmedKey: string, systemText: string, promptText: string, activeSchema: unknown,
+  thinkingLevel: GeminiThinkingLevel, includeSchema: boolean, fetchImpl: typeof fetch,
+  timeoutMs = GEMINI_TIMEOUT_MS, onWaiting?: () => void,
 ): Promise<unknown> {
-  const generationConfig: Record<string, unknown> = {
-    responseMimeType: 'application/json',
-    thinkingConfig: { thinkingLevel, includeThoughts: false },
-    ...(includeSchema ? { responseJsonSchema: activeSchema } : {}),
-  };
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts: [{ text: promptText }] }],
-    generationConfig,
+    generationConfig: {
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel, includeThoughts: false },
+      ...(includeSchema ? { responseJsonSchema: activeSchema } : {}),
+    },
   });
   return fetchJsonWithTimeout(
     url,
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': trimmedKey }, body },
-    fetchImpl,
-    trimmedKey,
-    timeoutMs,
+    fetchImpl, trimmedKey, timeoutMs, onWaiting,
   );
 }
 
-/** Requests a structured JSON GroupingPlan from Gemini `generateContent` and validates it. */
-export async function requestGroupingPlan(
-  apiKey: string,
-  modelId: string,
-  input: GroupPlanInput,
-  fetchImpl: typeof fetch = fetch,
-  options?: RequestGroupingOptions,
-): Promise<GroupingPlan> {
+async function executeGeminiJsonRequest(
+  options: Omit<RequestGeminiRawJsonOptions, 'responseJsonSchema'> & {
+    responseJsonSchema: unknown;
+    onSchemaRetry?: (reason: string) => void;
+    onThinkingRetry?: (reason: string, fallbackLevel: GeminiThinkingLevel) => void;
+  },
+): Promise<{ parsed: unknown; modelId: string; thinkingLevel: GeminiThinkingLevel; elapsedMs: number }> {
   const startedAt = Date.now();
-  const deadlineAt = startedAt + GEMINI_TIMEOUT_MS;
-  const trimmedKey = requireTrimmedKey(apiKey);
-  const cleanModelId = modelId.trim().replace(/^models\//, '') || DEFAULT_GEMINI_MODEL;
+  const effectiveTimeoutMs = options.timeoutMs ?? GEMINI_TIMEOUT_MS;
+  const deadlineAt = startedAt + effectiveTimeoutMs;
+  const trimmedKey = requireTrimmedKey(options.apiKey);
+  const cleanModelId = options.modelId.trim().replace(/^models\//, '') || DEFAULT_GEMINI_MODEL;
   const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(cleanModelId)}:generateContent`;
-  const baseSystem = buildSystemInstruction(input);
-  const promptText = buildPromptText(input, options?.tabWindowIds);
-  const activeSchema = getSchemaForMode(input.mode);
+  const fetchImpl = options.fetchImpl ?? fetch;
 
   let activeThinkingLevel = getPreferredThinkingLevel(cleanModelId);
   let includeSchema = true;
   let retriedThinking = false;
   let retriedSchema = false;
-  let systemText = baseSystem;
+  let systemText = options.systemInstruction;
   let payload: unknown = undefined;
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const remainingMs = deadlineAt - Date.now();
-    if (remainingMs <= 0) throw timeoutError();
+    if (remainingMs <= 0) throw timeoutError(effectiveTimeoutMs);
     try {
       payload = await postGroupingAttempt(
-        url,
-        trimmedKey,
-        systemText,
-        promptText,
-        activeSchema,
-        activeThinkingLevel,
-        includeSchema,
-        fetchImpl,
-        remainingMs,
+        url, trimmedKey, systemText, options.promptText, options.responseJsonSchema,
+        activeThinkingLevel, includeSchema, fetchImpl, remainingMs, () => options.onPhase?.('waiting'),
       );
       break;
     } catch (error) {
       if (!(error instanceof GeminiError) || error.status !== 400) throw error;
-      if (deadlineAt - Date.now() <= 0) throw timeoutError();
+      if (deadlineAt - Date.now() <= 0) throw timeoutError(effectiveTimeoutMs);
       const canDowngradeThinking = activeThinkingLevel === 'MINIMAL' && !retriedThinking;
       const canDropSchema = includeSchema && !retriedSchema;
 
@@ -431,14 +428,14 @@ export async function requestGroupingPlan(
       ) {
         activeThinkingLevel = 'LOW';
         retriedThinking = true;
-        options?.onThinkingRetry?.(error.message, 'LOW');
+        options.onThinkingRetry?.(error.message, 'LOW');
         continue;
       }
       if (canDropSchema) {
         includeSchema = false;
         retriedSchema = true;
-        systemText = `${baseSystem}\n\nReturn strict JSON matching this JSON Schema:\n${JSON.stringify(activeSchema)}`;
-        options?.onSchemaRetry?.(error.message);
+        systemText = `${options.systemInstruction}\n\nReturn strict JSON matching this JSON Schema:\n${JSON.stringify(options.responseJsonSchema)}`;
+        options.onSchemaRetry?.(error.message);
         continue;
       }
       throw error;
@@ -452,19 +449,44 @@ export async function requestGroupingPlan(
     if (error instanceof GeminiError) throw error;
     throw new GeminiError('invalid_response', 'Gemini returned invalid JSON for GroupingPlan.');
   }
+  return { parsed, modelId: cleanModelId, thinkingLevel: activeThinkingLevel, elapsedMs: Math.max(0, Date.now() - startedAt) };
+}
+
+/** Requests schema-constrained raw JSON from Gemini `generateContent` with retry and thought stripping. */
+export async function requestGeminiRawJson(
+  options: RequestGeminiRawJsonOptions,
+): Promise<{ parsed: unknown; modelId: string; thinkingLevel: GeminiThinkingLevel }> {
+  requireTrimmedKey(options.apiKey);
+  options.onPhase?.('sending');
+  const { parsed, modelId, thinkingLevel } = await executeGeminiJsonRequest(options);
+  return { parsed, modelId, thinkingLevel };
+}
+
+/** Requests a structured JSON GroupingPlan from Gemini `generateContent` and validates it. */
+export async function requestGroupingPlan(
+  apiKey: string,
+  modelId: string,
+  input: GroupPlanInput,
+  fetchImpl: typeof fetch = fetch,
+  options?: RequestGroupingOptions,
+): Promise<GroupingPlan> {
+  requireTrimmedKey(apiKey);
+  options?.onPhase?.('sending');
+  const { parsed, modelId: cleanModelId, thinkingLevel, elapsedMs } = await executeGeminiJsonRequest({
+    apiKey, modelId,
+    systemInstruction: buildSystemInstruction(input),
+    promptText: buildPromptText(input, options?.tabWindowIds),
+    responseJsonSchema: getSchemaForMode(input.mode),
+    fetchImpl,
+    onPhase: options?.onPhase, onSchemaRetry: options?.onSchemaRetry, onThinkingRetry: options?.onThinkingRetry,
+  });
 
   let plan: GroupingPlan;
   try {
     plan = validateGroupPlan(parsed, input);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : 'Invalid GroupingPlan structure.';
-    throw new GeminiError('invalid_response', reason);
+    throw new GeminiError('invalid_response', error instanceof Error ? error.message : 'Invalid GroupingPlan structure.');
   }
-
-  options?.onComplete?.({
-    modelId: cleanModelId,
-    thinkingLevel: activeThinkingLevel,
-    elapsedMs: Math.max(0, Date.now() - startedAt),
-  });
+  options?.onComplete?.({ modelId: cleanModelId, thinkingLevel, elapsedMs });
   return plan;
 }

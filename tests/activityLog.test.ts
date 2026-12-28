@@ -7,6 +7,7 @@ import {
   getActiveRun,
   getActivityLog,
   setActiveRun,
+  updateActiveRunPhase,
 } from '../src/storage/activityLog';
 
 function createSessionStorageStub() {
@@ -112,7 +113,15 @@ describe('activityLog', () => {
   });
 
   it('returns default activeRun and persists updates via setActiveRun()', async () => {
-    expect(await getActiveRun()).toEqual({ running: false, kind: null, startedAt: null });
+    expect(await getActiveRun()).toEqual({
+      running: false,
+      kind: null,
+      startedAt: null,
+      phase: 'idle',
+      startedAtMs: null,
+      completedElapsedMs: null,
+      phaseMessage: null,
+    });
 
     const active: ActiveRunState = {
       running: true,
@@ -120,18 +129,77 @@ describe('activityLog', () => {
       startedAt: '2026-12-27T16:00:00.000Z',
     };
     await setActiveRun(active);
-    expect(await getActiveRun()).toEqual(active);
+    expect(await getActiveRun()).toEqual({
+      ...active,
+      phase: 'idle',
+      startedAtMs: null,
+      completedElapsedMs: null,
+      phaseMessage: null,
+    });
 
     const verifying: ActiveRunState = {
       running: true,
       kind: 'verify_models',
       startedAt: '2026-12-27T16:01:00.000Z',
+      phase: 'waiting',
+      startedAtMs: 1234,
+      completedElapsedMs: null,
+      phaseMessage: 'Checking models',
     };
     await setActiveRun(verifying);
     expect(await getActiveRun()).toEqual(verifying);
 
     const idle: ActiveRunState = { running: false, kind: null, startedAt: null };
     await setActiveRun(idle);
-    expect(await getActiveRun()).toEqual(idle);
+    expect(await getActiveRun()).toEqual({
+      ...idle,
+      phase: 'idle',
+      startedAtMs: null,
+      completedElapsedMs: null,
+      phaseMessage: null,
+    });
+  });
+
+  it('transitions activeRun phases via updateActiveRunPhase() and validates Wave 3 bounds', async () => {
+    await setActiveRun({
+      running: true,
+      kind: 'organize_intents',
+      startedAt: '2026-12-28T11:40:00.000Z',
+      phase: 'local_rules',
+      startedAtMs: 1000,
+      completedElapsedMs: null,
+      phaseMessage: 'Applying domain rules',
+    });
+
+    const updated = await updateActiveRunPhase({
+      phase: 'sending',
+      phaseMessage: `  ${'m'.repeat(150)}  `,
+    });
+    expect(updated).toEqual({
+      running: true,
+      kind: 'organize_intents',
+      startedAt: '2026-12-28T11:40:00.000Z',
+      phase: 'sending',
+      startedAtMs: 1000,
+      completedElapsedMs: null,
+      phaseMessage: 'm'.repeat(120),
+    });
+
+    const completed = await updateActiveRunPhase({
+      running: false,
+      phase: 'complete',
+      completedElapsedMs: 420,
+      startedAtMs: -5,
+      phaseMessage: 'Done',
+    });
+    expect(completed).toEqual({
+      running: false,
+      kind: 'organize_intents',
+      startedAt: '2026-12-28T11:40:00.000Z',
+      phase: 'complete',
+      startedAtMs: null,
+      completedElapsedMs: 420,
+      phaseMessage: 'Done',
+    });
   });
 });

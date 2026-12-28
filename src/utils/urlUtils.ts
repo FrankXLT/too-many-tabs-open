@@ -332,3 +332,15 @@ export function slugifyCategoryKey(label: string): string {
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return slug.length > 0 ? slug : 'category';
 }
+
+const SECRET_EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const SECRET_JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
+const SECRET_GOOGLE_KEY_RE = /\bAIza[0-9A-Za-z_-]{20,}\b/g;
+
+/** Replaces email addresses, JWTs, and Google API keys in free text with `redacted`. */
+export function scrubSecretsFromText(text: string): string {
+  return text
+    .replace(SECRET_GOOGLE_KEY_RE, 'redacted')
+    .replace(SECRET_JWT_RE, 'redacted')
+    .replace(SECRET_EMAIL_RE, 'redacted');
+}

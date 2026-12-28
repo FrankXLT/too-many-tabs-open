@@ -4,7 +4,20 @@ import { isPlainObject } from './envelope';
 
 const DETACHED_TAB_IDS_MAX = 200;
 const VALID_ORIGINS = new Set<VirtualSubgroup['origin']>(['ai', 'local', 'bookmark', 'user']);
-const VALID_ASSIGNED_BY = new Set<VirtualTabAssignment['assignedBy']>(['rule', 'ai', 'user', 'opener', 'bookmark']);
+const VALID_ASSIGNED_BY = new Set<VirtualTabAssignment['assignedBy']>(['rule', 'ai', 'user', 'opener', 'bookmark', 'rehydrated']);
+
+function normalizeMobileGroups(raw: unknown): Record<string, number> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [scopeKey, groupId] of Object.entries(raw)) {
+    if (scopeKey.length > 0 && typeof groupId === 'number' && Number.isInteger(groupId) && groupId >= 0) {
+      out[scopeKey] = groupId;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
 
 function createSerialQueue() {
   let tail: Promise<void> = Promise.resolve();
@@ -37,12 +50,14 @@ export function createEmptyVirtualTree(): VirtualTreeState {
 export function cloneVirtualTree(tree: VirtualTreeState): VirtualTreeState {
   const windows: Record<string, VirtualTreeWindowState> = {};
   for (const [winKey, w] of Object.entries(tree.windows)) {
+    const mobileGroups = normalizeMobileGroups(w.mobileGroups);
     windows[winKey] = {
       windowId: w.windowId,
       subgroups: Object.fromEntries(Object.entries(w.subgroups).map(([id, s]) => [id, { ...s }])),
       collapsedCategories: [...w.collapsedCategories],
       assignments: Object.fromEntries(Object.entries(w.assignments).map(([id, a]) => [id, { ...a }])),
       updatedAt: w.updatedAt,
+      ...(mobileGroups ? { mobileGroups } : {}),
     };
   }
   return { schemaVersion: SCHEMA_VERSION, windows, detachedTabIds: [...tree.detachedTabIds] };
@@ -110,10 +125,12 @@ function normalizeWindowState(raw: unknown, fallbackWindowId: number): VirtualTr
   const collapsed = Array.isArray(raw.collapsedCategories)
     ? Array.from(new Set(raw.collapsedCategories.filter((c): c is string => typeof c === 'string' && c.length > 0)))
     : [];
+  const mobileGroups = normalizeMobileGroups(raw.mobileGroups);
   return {
     windowId, subgroups, collapsedCategories: collapsed,
     assignments: normalizeAssignments(raw.assignments, windowId, subgroups, nowIso),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso,
+    ...(mobileGroups ? { mobileGroups } : {}),
   };
 }
 

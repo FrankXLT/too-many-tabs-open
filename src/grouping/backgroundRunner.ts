@@ -3,15 +3,27 @@ import type {
 } from '../models/types';
 import { DEFAULT_PREFERENCES } from '../config/constants';
 import { GeminiError, redactSecret, verifyAndLoadModels } from '../ai/geminiAdapter';
-import { appendActivity, getActiveRun, getActivityLog, setActiveRun } from '../storage/activityLog';
+import {
+  appendActivity, getActiveRun, getActivityLog, setActiveRun, updateActiveRunPhase,
+} from '../storage/activityLog';
+import {
+  clearLearnedDomainRules, getDomainRulesSummary, pinDomainRule, pullDomainRulesFromCloud,
+  recordDomainLearn, removeDomainRule, syncDomainRulesToCloud,
+} from '../storage/domainRuleStore';
 import { isPlainObject } from '../storage/envelope';
-import { commitVerifiedModelsIfKeyMatches, getSecrets, peekUndoStack } from '../storage/localStore';
+import { commitVerifiedModelsIfKeyMatches, getSecrets, getTaxonomy, peekUndoStack } from '../storage/localStore';
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, syncTaxonomyToCloud } from '../storage/syncStore';
 import { getVirtualTree } from '../storage/virtualTreeStore';
+import {
+  dismissClosedWindow, openTabFromClosedWindow, reopenClosedWindow,
+  scheduleWindowFingerprintSave, tryRehydrateWindow,
+} from '../storage/windowPersistence';
+import { dissolveMobileGroup, focusWindowTab, pushToMobileGroup } from './mobileGroupBridge';
+import { organizeWithPipeline } from './organizePipeline';
 import { closeSingleTab, closeVirtualGroup, saveAndCloseVirtualGroup, undoLastAction } from './undoReopen';
 import { reorderCategories, reorderSubgroup } from './reorderOps';
 import {
-  dissolveSubgroupUp, moveTabToTarget, openLooseTab, openTabsFromOtherDevice, organizeVirtualWindows,
+  dissolveSubgroupUp, moveTabToTarget, openLooseTab, openTabsFromOtherDevice,
   pullTabsFromOtherWindow, renameSubgroup, restoreAndClearBookmarkBundle, restoreBookmarkItemToTree,
   splitCategoryIntoIntents, ungroupNativeStrip,
 } from './virtualTreeOps';
@@ -120,16 +132,29 @@ async function runWithActiveState<T>(
     if ((await readEffectiveActiveRun()).running) {
       return { ok: false, error: 'Another operation is already running.' };
     }
-    await setActiveRun({ running: true, kind, startedAt: new Date().toISOString() });
+    const isOrganize = kind === 'organize' || kind === 'organize_intents';
+    const runStartedAtMs = Date.now();
+    await setActiveRun({
+      running: true,
+      kind,
+      startedAt: new Date(runStartedAtMs).toISOString(),
+      ...(isOrganize ? { startedAtMs: runStartedAtMs, phase: 'local_rules' as const, completedElapsedMs: null, phaseMessage: null } : {}),
+    });
     try {
       return await fn();
     } catch (error) {
       const secret = secretToScrub?.trim() || await readGeminiSecret();
       const { message, kind: errorKind } = scrubError(error, secret);
       await safeLog(message, 'error');
+      if (isOrganize) {
+        try { await updateActiveRunPhase({ running: false, phase: 'error', phaseMessage: message, completedElapsedMs: Math.max(0, Date.now() - runStartedAtMs) }); } catch { /* ignore */ }
+      }
       return errorKind ? { ok: false, error: message, kind: errorKind } : { ok: false, error: message };
     } finally {
-      try { await setActiveRun(IDLE_RUN); } catch { /* ignore cleanup error */ }
+      try {
+        if (!isOrganize) await setActiveRun(IDLE_RUN);
+        else if ((await getActiveRun()).running) await updateActiveRunPhase({ running: false });
+      } catch { /* ignore cleanup error */ }
     }
   } finally {
     inMemoryRunning = false;
@@ -183,11 +208,13 @@ async function executeOrganize(raw: Record<string, unknown>): Promise<Background
   if (!scopeMode || !freedomMode || (raw.activeWindowId !== undefined && activeWindowId === undefined)) {
     return invalidReq('Invalid organize parameters.');
   }
-  return runWithActiveState('organize', async () => {
-    const result = await organizeVirtualWindows({
-      scope: scopeMode === 'clean_all_windows' ? 'all' : 'window',
+  const withIntents = Boolean(raw.withIntents);
+  return runWithActiveState(withIntents ? 'organize_intents' : 'organize', async () => {
+    const result = await organizeWithPipeline({
+      scopeMode,
       freedomMode,
       ...(activeWindowId !== undefined ? { activeWindowId } : {}),
+      withIntents,
     });
     await flushSnapshotBestEffort();
     const summary = result.emptyReason
@@ -201,10 +228,16 @@ async function executeSyncNow(): Promise<BackgroundResponse<unknown>> {
   return runWithActiveState('sync', async () => {
     const taxSync = await syncTaxonomyToCloud();
     const pulled = await pullTaxonomyFromCloud();
+    let rulesSynced: number | null = null;
+    try {
+      await pullDomainRulesFromCloud();
+      const rulePush = await syncDomainRulesToCloud();
+      rulesSynced = rulePush.ruleCount;
+    } catch { /* best-effort domain rules sync */ }
     const [allTabs, tree] = await Promise.all([chrome.tabs.query({}), getVirtualTree()]);
     const snap = await flushDeviceSnapshot(allTabs, tree);
     await safeLog(`Cloud sync complete: ${snap.tabCount} open tab(s) synced.`, 'success');
-    return { ok: true, data: { taxonomyBytes: taxSync.bytesWritten, pulledRevision: pulled?.revision ?? null, deviceTabs: snap.tabCount } };
+    return { ok: true, data: { taxonomyBytes: taxSync.bytesWritten, pulledRevision: pulled?.revision ?? null, deviceTabs: snap.tabCount, rulesSynced } };
   });
 }
 
@@ -274,7 +307,18 @@ async function handleInstantTreeMessage(raw: Record<string, unknown>, type: stri
     if (windowId === undefined || tabId === undefined || categoryKey === undefined || subgroupId === undefined || (raw.targetIndex !== undefined && targetIndex === undefined)) {
       return invalidReq('Invalid moveTab parameters.');
     }
-    return runInstantOp(async () => { await moveTabToTarget(windowId, tabId, categoryKey, subgroupId, targetIndex); return { ok: true, data: { moved: true } }; });
+    return runInstantOp(async () => {
+      await moveTabToTarget(windowId, tabId, categoryKey, subgroupId, targetIndex);
+      if (categoryKey !== null) {
+        try {
+          const [tab, taxonomy] = await Promise.all([chrome.tabs.get(tabId), getTaxonomy()]);
+          const tabUrl = tab?.url || tab?.pendingUrl;
+          if (tabUrl) await recordDomainLearn([{ urlOrDomain: tabUrl, categoryKey, source: 'drag' }], taxonomy);
+        } catch { /* best-effort domain learning on drag */ }
+      }
+      scheduleWindowFingerprintSave(windowId);
+      return { ok: true, data: { moved: true } };
+    });
   }
   if (type === 'tmto:reorderCategories') {
     const windowId = parseWindowId(raw.windowId);
@@ -348,6 +392,67 @@ async function handleCrossSourceMessage(raw: Record<string, unknown>, type: stri
   return null;
 }
 
+async function handleWave3Message(raw: Record<string, unknown>, type: string): Promise<BackgroundResponse<unknown> | null> {
+  if (type === 'tmto:pinDomainRule') {
+    const urlOrDomain = parseReqStr(raw.urlOrDomain) ?? parseReqStr(raw.domain), categoryKey = parseReqStr(raw.categoryKey);
+    if (!urlOrDomain || !categoryKey) return invalidReq('Invalid pinDomainRule parameters.');
+    return runInstantOp(async () => {
+      const res = await pinDomainRule(urlOrDomain, categoryKey, await getTaxonomy());
+      if (!res.ok) return { ok: false, error: res.error };
+      await safeLog(`Pinned ${res.rule.domain} → ${res.rule.categoryKey}.`, 'success');
+      return { ok: true, data: res };
+    });
+  }
+  if (type === 'tmto:removeDomainRule') {
+    const domain = parseReqStr(raw.domain) ?? parseReqStr(raw.urlOrDomain);
+    if (!domain) return invalidReq('Invalid removeDomainRule parameters.');
+    return runInstantOp(async () => ({ ok: true, data: await removeDomainRule(domain) }));
+  }
+  if (type === 'tmto:clearLearnedDomainRules') return runInstantOp(async () => ({ ok: true, data: await clearLearnedDomainRules() }));
+  if (type === 'tmto:getDomainRules') return runInstantOp(async () => ({ ok: true, data: await getDomainRulesSummary(await getTaxonomy()) }));
+  if (type === 'tmto:focusWindowTab') {
+    const windowId = parseWindowId(raw.windowId), tabId = parseTabId(raw.tabId);
+    if (!windowId || !tabId) return invalidReq('Invalid focusWindowTab parameters.');
+    return runInstantOp(async () => ({ ok: true, data: await focusWindowTab(windowId, tabId) }));
+  }
+  if (type === 'tmto:pushToMobileGroup' || type === 'tmto:dissolveMobileGroup') {
+    const windowId = parseWindowId(raw.windowId), categoryKey = parseReqStr(raw.categoryKey);
+    const subgroupId = raw.subgroupId === undefined ? null : parseNullStr(raw.subgroupId);
+    if (!windowId || !categoryKey || subgroupId === undefined) return invalidReq('Invalid mobile group parameters.');
+    const scope = { windowId, categoryKey, subgroupId };
+    return runInstantOp(async () => ({ ok: true, data: type === 'tmto:pushToMobileGroup' ? await pushToMobileGroup(scope) : await dissolveMobileGroup(scope) }));
+  }
+  if (type === 'tmto:reopenClosedWindow') {
+    const snapshotId = parseReqStr(raw.snapshotId);
+    if (!snapshotId) return invalidReq('Invalid reopenClosedWindow parameters.');
+    return runInstantOp(async () => {
+      const res = await reopenClosedWindow(snapshotId);
+      await safeLog(`Reopened closed window (${res.tabCount} tab(s)).`, 'success');
+      return { ok: true, data: res };
+    });
+  }
+  if (type === 'tmto:openClosedWindowTab') {
+    const snapshotId = parseReqStr(raw.snapshotId), tabIndex = parseIntVal(raw.tabIndex), targetWindowId = parseWindowId(raw.targetWindowId);
+    if (!snapshotId || tabIndex === undefined || tabIndex < 0 || !targetWindowId) return invalidReq('Invalid openClosedWindowTab parameters.');
+    return runInstantOp(async () => ({ ok: true, data: await openTabFromClosedWindow(snapshotId, tabIndex, targetWindowId) }));
+  }
+  if (type === 'tmto:dismissClosedWindow') {
+    const snapshotId = parseReqStr(raw.snapshotId);
+    if (!snapshotId) return invalidReq('Invalid dismissClosedWindow parameters.');
+    return runInstantOp(async () => ({ ok: true, data: await dismissClosedWindow(snapshotId) }));
+  }
+  if (type === 'tmto:rehydrateWindow') {
+    const windowId = parseWindowId(raw.windowId);
+    if (!windowId) return invalidReq('Invalid rehydrateWindow parameters.');
+    return runInstantOp(async () => {
+      const res = await tryRehydrateWindow(windowId);
+      if (res.rehydrated) await safeLog(`Rehydrated ${res.matchedCount} tab(s) from ${res.source} snapshot.`, 'info');
+      return { ok: true, data: res };
+    });
+  }
+  return null;
+}
+
 /** Handles validated background control messages and returns a structured response envelope. */
 export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundResponse<unknown>> {
   if (!isPlainObject(raw) || typeof raw.type !== 'string') return invalidReq('Unknown background request.');
@@ -358,6 +463,7 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
   return (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))
+    ?? (await handleWave3Message(raw, raw.type))
     ?? invalidReq('Unknown background request.');
 }
 

@@ -6,6 +6,7 @@ import { clearGeminiApiKey, clearModelCache, mutateTaxonomy as storeMutateTaxono
 import { syncTaxonomyToCloud, updateDeviceLabel } from '../../src/storage/syncStore';
 import { createCloseXIcon, createDragGripIcon, createPencilIcon } from '../../src/ui/icons';
 import { slugifyCategoryKey } from '../../src/utils/urlUtils';
+import { renderDomainRulesSection } from './domainRulesView';
 import { createEl, formatActivityTime, formatRelativeTime, splitActivityMessage, type PanelData } from './panelState';
 import { wireSettingsCategoryListDrag } from './treeDragDrop';
 
@@ -15,6 +16,9 @@ export interface SettingsCallbacks {
   onSyncNow: () => Promise<void>;
   onVerifyModels: () => Promise<void>;
   onReorderCategories: (orderedCategoryKeys: string[]) => void;
+  onPinRule: (domain: string, categoryKey: string) => void;
+  onRemoveRule: (domain: string) => void;
+  onClearLearned: () => void;
   onStatus: (msg: string, tone?: 'neutral' | 'success' | 'error') => void;
 }
 
@@ -50,7 +54,8 @@ function querySettingsElements() {
     btnResetCancel: reqEl<HTMLButtonElement>('btn-reset-cancel'), btnResetConfirm: reqEl<HTMLButtonElement>('btn-reset-confirm'),
     chkIgnorePinned: reqEl<HTMLInputElement>('chk-ignore-pinned'), chkIgnoreAudible: reqEl<HTMLInputElement>('chk-ignore-audible'),
     inputProtectedDomain: reqEl<HTMLInputElement>('input-protected-domain'), btnAddDomain: reqEl<HTMLButtonElement>('btn-add-domain'),
-    protectedDomainsList: reqEl('protected-domains-list'), btnClearActivity: reqEl<HTMLButtonElement>('btn-clear-activity'),
+    protectedDomainsList: reqEl('protected-domains-list'), domainRulesContainer: reqEl<HTMLElement>('domain-rules-container'),
+    btnClearActivity: reqEl<HTMLButtonElement>('btn-clear-activity'),
     activityDot: reqEl('activity-dot'), activityState: reqEl('activity-state'), activityList: reqEl('activity-list'),
   };
 }
@@ -439,6 +444,11 @@ export function createSettingsController(): SettingsController {
       ctx.el.chkIgnorePinned.checked = data.taxonomy.protectedTabs.ignorePinned;
       ctx.el.chkIgnoreAudible.checked = data.taxonomy.protectedTabs.ignoreAudible;
       renderProtectedDomains(ctx, data.taxonomy.protectedTabs.protectedDomains);
+      renderDomainRulesSection(ctx.el.domainRulesContainer, data.domainRules, data.taxonomy, {
+        onPinRule: (domain, categoryKey) => ctx.callbacks?.onPinRule(domain, categoryKey),
+        onRemoveRule: (domain) => ctx.callbacks?.onRemoveRule(domain),
+        onClearLearned: () => ctx.callbacks?.onClearLearned(),
+      });
       renderActivity(ctx.el, data);
     },
     bind(callbacks: SettingsCallbacks): void {

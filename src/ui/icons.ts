@@ -228,3 +228,42 @@ export function createDragGripIcon(className?: string): SVGSVGElement {
   );
   return createIconSvg(dots, className);
 }
+
+/** Tilted pushpin outline for pinning a domain rule to a category. */
+export function createPinIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M9.75 2.25l4 4' },
+      { tag: 'path', d: 'M10.25 2.75l-2.5 3-2.5.5 4.5 4.5.5-2.5 3-2.5' },
+      { tag: 'path', d: 'M7.5 8.5L2.5 13.5' },
+    ],
+    className,
+  );
+}
+
+/** Vertical smartphone outline with bottom home bar for Mobile Group actions. */
+export function createMobilePhoneIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      {
+        tag: 'path',
+        d: 'M6 2h4a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 10 14H6a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 6 2z',
+      },
+      { tag: 'path', d: 'M6.75 11.75h2.5' },
+    ],
+    className,
+  );
+}
+
+/** Subtle external window focus icon for cross-window tab jumping. */
+export function createWindowSwitchIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M7.5 3H4a1.5 1.5 0 0 0-1.5 1.5v7.5A1.5 1.5 0 0 0 4 13.5h7.5a1.5 1.5 0 0 0 1.5-1.5V8.5' },
+      { tag: 'path', d: 'M9.5 2.5h4v4' },
+      { tag: 'path', d: 'M13.5 2.5L7.75 8.25' },
+    ],
+    className,
+  );
+}
+

@@ -294,7 +294,12 @@ function normalizePreferences(raw: unknown): Preferences {
     raw.scopeMode === 'clean_all_windows'
       ? raw.scopeMode
       : DEFAULT_PREFERENCES.scopeMode;
-  return { freedomMode, scopeMode };
+  return {
+    freedomMode,
+    scopeMode,
+    ...(typeof raw.organizeScopeAll === 'boolean' ? { organizeScopeAll: raw.organizeScopeAll } : {}),
+    ...(typeof raw.organizeWithIntents === 'boolean' ? { organizeWithIntents: raw.organizeWithIntents } : {}),
+  };
 }
 
 /** Reads user organize preferences (`tmto:preferences`), merged over `DEFAULT_PREFERENCES`. */

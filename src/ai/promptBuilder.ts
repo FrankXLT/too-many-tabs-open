@@ -2,7 +2,7 @@ import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN, PURPOSE_NOTE_MAX_LEN } from '
 import type {
   GroupPlanInput, GroupProposal, GroupingPlan, PromptCategoryInput, TabGroupColor, TabSignalContext,
 } from '../models/types';
-import { extractUrlSignals, redactUrl, slugifyCategoryKey, type UrlSignals } from '../utils/urlUtils';
+import { extractUrlSignals, redactUrl, scrubSecretsFromText, slugifyCategoryKey, type UrlSignals } from '../utils/urlUtils';
 
 const TAB_TITLE_MAX_LEN = 160;
 const MAX_GROUPS_TOTAL = 20;
@@ -133,13 +133,13 @@ function sanitizeTabTitle(rawTitle: string, tabUrl: string, urlSignals: UrlSigna
   const trimmed = rawTitle.trim();
   const isUrlLike = URL_LIKE_TITLE_RE.test(trimmed);
   if (trimmed && trimmed !== tabUrl.trim() && !isUrlLike) {
-    return truncateAtWordBoundary(redactEmailAddresses(trimmed), TAB_TITLE_MAX_LEN);
+    return truncateAtWordBoundary(scrubSecretsFromText(trimmed), TAB_TITLE_MAX_LEN);
   }
   const sig = isUrlLike ? extractUrlSignals(trimmed) : urlSignals;
   const safeTitle = sig.subdomainHost
     ? `${sig.subdomainHost}${sig.pathStem === '/' ? '' : sig.pathStem}`
     : (!sig.isRestricted && sig.pathStem ? sig.pathStem : redactUrl(trimmed).sanitizedUrl);
-  return truncateAtWordBoundary(redactEmailAddresses(safeTitle), TAB_TITLE_MAX_LEN);
+  return truncateAtWordBoundary(scrubSecretsFromText(safeTitle), TAB_TITLE_MAX_LEN);
 }
 
 function findStripNeighbors(

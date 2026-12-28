@@ -1,18 +1,18 @@
 import { defineConfig } from 'wxt';
 
 /**
- * Wave 2 Manifest V3 configuration — Left Side Panel Tab & Intent Manager.
- * Adds `sidePanel`, `bookmarks`, and `alarms` (zero `<all_urls>` host warning,
- * zero Google Cloud OAuth). Retains `tabGroups` strictly for the one-click
- * `Ungroup Native Strip` migration helper.
+ * Wave 3 Manifest V3 configuration — Left Side Panel Tab & Intent Manager.
+ * Adds learned/pinned domain rules, combined one-pass intent grouping, window
+ * fingerprint rehydration, and on-demand Mobile Group strip export while keeping
+ * zero `<all_urls>` host warnings and zero Google Cloud OAuth.
  */
 export default defineConfig({
   manifest: {
     name: 'TMTO - Tab Manager',
     short_name: 'TMTO',
     description:
-      'Calm Left Side Panel tab & intent manager with a virtual two-level tree, Bookmark bundles, per-device sync, and optional Gemini 4 grouping.',
-    version: '0.2.0',
+      'Calm Left Side Panel tab & intent manager with a virtual two-level tree, learned domain rules, window rehydration, and optional Gemini 4 grouping.',
+    version: '0.3.0',
     permissions: ['tabs', 'tabGroups', 'storage', 'sidePanel', 'bookmarks', 'alarms', 'favicon'],
     host_permissions: ['https://generativelanguage.googleapis.com/*'],
     icons: {

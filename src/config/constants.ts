@@ -52,6 +52,8 @@ export const STORAGE_KEYS = {
     taxonomy: 'tmto:taxonomy',
     correctionLedger: 'tmto:correctionLedger',
     syncQueue: 'tmto:syncQueue',
+    domainRules: 'tmto:domainRules',
+    windowFingerprints: 'tmto:windowFingerprints',
   },
   session: {
     provenance: 'tmto:provenance',
@@ -67,12 +69,15 @@ export const STORAGE_KEYS = {
     taxonomyMeta: 'tmto:sync:taxonomy:meta',
     taxonomyChunkPrefix: 'tmto:sync:taxonomy:c',
     devicePrefix: 'tmto:sync:dev:',
+    rulesMeta: 'tmto:sync:rules:meta',
+    rulesChunkPrefix: 'tmto:sync:rules:c',
   },
 } as const;
 
 /** Named Chrome alarms (MV3 service-worker-safe debouncing). */
 export const ALARM_NAMES = {
   syncFlush: 'tmto:syncFlush',
+  rulesSyncFlush: 'tmto:rulesSyncFlush',
 } as const;
 
 /** Chrome Bookmarks hierarchy root under "Other Bookmarks". */
@@ -87,6 +92,14 @@ export const SYNC_TITLE_MAX_LEN = 80;
 export const SYNC_URL_MAX_LEN = 300;
 export const SYNC_DEBOUNCE_MINUTES = 0.5;
 export const LOOSE_TAB_GUARD_TTL_MS = 4_000;
+
+/** Wave 3 learned/pinned domain rules, window rehydration, and status indicator bounds. */
+export const DOMAIN_RULES_MAX = 350;
+export const DOMAIN_RULES_MAX_SHARDS = 3;
+export const WINDOW_FINGERPRINTS_ACTIVE_MAX = 12;
+export const CLOSED_WINDOWS_MAX = 3;
+export const WINDOW_REHYDRATE_OVERLAP_MIN = 0.6;
+export const STATUS_COMPLETE_HOLD_MS = 5_000;
 
 /** All 9 valid Chrome tab group colors (`chrome.tabGroups.ColorEnum`). */
 export const TAB_GROUP_COLORS: readonly TabGroupColor[] = [

@@ -1,17 +1,20 @@
 import type {
   ActiveRunState, ActivityEntry, BackgroundRequest, BackgroundResponse, CategoryEntry,
-  CrossSourceCategoryMatches, DeviceInfo, ModelCache, PanelTabItem, Preferences,
-  SecretsStore, TaxonomyEnvelope, VirtualTreeState,
+  ClosedWindowSnapshot, CrossSourceCategoryMatches, DeviceInfo, DomainRulesSummary,
+  ModelCache, PanelTabItem, Preferences, SecretsStore, TaxonomyEnvelope, VirtualTreeState,
 } from '../../src/models/types';
 import { listSavedBundles } from '../../src/bookmarks/bookmarkStore';
 import { buildCrossSourceMatches, getUnopenedRollupCategories } from '../../src/grouping/crossSourceMatcher';
 import { isTabProtected } from '../../src/grouping/groupExecutor';
+import { hasNonMobileNativeGroups } from '../../src/grouping/mobileGroupBridge';
 import { getActiveRun, getActivityLog } from '../../src/storage/activityLog';
+import { getDomainRulesSummary } from '../../src/storage/domainRuleStore';
 import {
   ensureDeviceInfo, getModelCache, getPreferences, getSecrets, getTaxonomy, peekUndoStack,
 } from '../../src/storage/localStore';
 import { readAllDeviceSnapshots } from '../../src/storage/syncStore';
 import { getVirtualTree } from '../../src/storage/virtualTreeStore';
+import { listRecentlyClosedWindows } from '../../src/storage/windowPersistence';
 
 /** Full snapshot of extension state rendered by the Side Panel UI. */
 export interface PanelData {
@@ -25,6 +28,7 @@ export interface PanelData {
   currentTabs: PanelTabItem[];
   allTabsCount: number;
   nativeGroupCount: number;
+  hasNativeGroups: boolean;
   crossSourceByCategory: Record<string, CrossSourceCategoryMatches>;
   unopenedRollup: CategoryEntry[];
   undoCount: number;
@@ -32,6 +36,10 @@ export interface PanelData {
   activeRun: ActiveRunState;
   activityLog: ActivityEntry[];
   remoteDeviceCount: number;
+  domainRules: DomainRulesSummary | null;
+  closedWindows: ClosedWindowSnapshot[];
+  pinnedDomains: Map<string, string>;
+  activeWindowMobileGroups: Record<string, number>;
 }
 
 /** UI interaction callbacks for the two-level virtual tab tree. */
@@ -53,11 +61,14 @@ export interface TreeCallbacks {
   ) => void;
   onReorderCategories: (orderedCategoryKeys: string[]) => void;
   onReorderSubgroup: (subgroupId: string, targetCategoryKey: string, targetIndex: number) => void;
+  onTogglePinDomain: (url: string, categoryKey: string, currentlyPinnedToCat: boolean) => void;
+  onToggleMobileGroup: (categoryKey: string, subgroupId: string | null, isActive: boolean) => void;
 }
 
 /** UI interaction callbacks for cross-window, cross-device, and bookmark sources. */
 export interface CrossSourceCallbacks {
   onPullTabs: (tabIds: number[], categoryKey: string) => void;
+  onFocusWindowTab: (windowId: number, tabId: number) => void;
   onOpenDeviceTabs: (
     items: Array<{ title: string; url: string; subgroupTitle: string | null }>, categoryKey: string,
   ) => void;
@@ -156,9 +167,17 @@ async function resolveCurrentWindowId(): Promise<number> {
   return -1;
 }
 
-async function queryNativeGroupCount(windowId: number): Promise<number> {
-  if (windowId < 0 || !chrome.tabGroups?.query) return 0;
-  try { return (await chrome.tabGroups.query({ windowId })).length; } catch { return 0; }
+async function queryLiveTabGroups(windowId: number): Promise<chrome.tabGroups.TabGroup[]> {
+  if (windowId < 0 || !chrome.tabGroups?.query) return [];
+  try { return await chrome.tabGroups.query({ windowId }); } catch { return []; }
+}
+
+function buildPinnedDomainsMap(domainRules: DomainRulesSummary | null): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const rule of domainRules?.rules ?? []) {
+    if (rule.pinned) map.set(rule.domain, rule.categoryKey);
+  }
+  return map;
 }
 
 function buildCurrentTabItems(
@@ -188,15 +207,17 @@ function buildCurrentTabItems(
 export async function loadPanelData(): Promise<PanelData> {
   const currentWindowId = await resolveCurrentWindowId();
   const [
-    allTabs, nativeGroupCount, device, taxonomy, secrets, modelCache,
-    preferences, tree, undoStack, activeRun, activityLog,
+    allTabs, liveTabGroups, device, taxonomy, secrets, modelCache,
+    preferences, tree, undoStack, activeRun, activityLog, closedWindows,
   ] = await Promise.all([
-    chrome.tabs.query({}), queryNativeGroupCount(currentWindowId), ensureDeviceInfo(),
+    chrome.tabs.query({}), queryLiveTabGroups(currentWindowId), ensureDeviceInfo(),
     getTaxonomy(), getSecrets(), getModelCache(), getPreferences(),
     getVirtualTree(), peekUndoStack(), getActiveRun(), getActivityLog(),
+    listRecentlyClosedWindows().catch(() => []),
   ]);
-  const [remoteSnapshots, savedBundlesByCategory] = await Promise.all([
+  const [remoteSnapshots, savedBundlesByCategory, domainRules] = await Promise.all([
     readAllDeviceSnapshots(device.deviceId), listSavedBundles(taxonomy.categories),
+    getDomainRulesSummary(taxonomy).catch(() => null),
   ]);
   const { currentTabs, openCounts } = buildCurrentTabItems(allTabs, currentWindowId, taxonomy, tree);
   const crossSourceByCategory = buildCrossSourceMatches({
@@ -204,12 +225,17 @@ export async function loadPanelData(): Promise<PanelData> {
     remoteSnapshots, savedBundlesByCategory, localDeviceId: device.deviceId,
     protectedTabs: taxonomy.protectedTabs,
   });
+  const activeWinState = tree.windows[String(currentWindowId)];
   const topUndo = undoStack.length > 0 ? undoStack[undoStack.length - 1] : undefined;
   return {
     currentWindowId, device, taxonomy, secrets, modelCache, preferences, tree,
-    currentTabs, allTabsCount: allTabs.length, nativeGroupCount, crossSourceByCategory,
+    currentTabs, allTabsCount: allTabs.length, nativeGroupCount: liveTabGroups.length,
+    hasNativeGroups: hasNonMobileNativeGroups(activeWinState, liveTabGroups),
+    crossSourceByCategory,
     unopenedRollup: getUnopenedRollupCategories(taxonomy.categories, openCounts, crossSourceByCategory),
     undoCount: undoStack.length, undoTopLabel: topUndo?.label ?? null,
     activeRun, activityLog, remoteDeviceCount: remoteSnapshots.length,
+    domainRules, closedWindows, pinnedDomains: buildPinnedDomainsMap(domainRules),
+    activeWindowMobileGroups: { ...(activeWinState?.mobileGroups ?? {}) },
   };
 }

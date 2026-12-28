@@ -4,16 +4,18 @@
  */
 import { GROUP_TITLE_MIN_LEN, TAB_GROUP_COLOR_HEX } from '../../src/config/constants';
 import { filterCrossSourceMatches, matchesSearchQuery } from '../../src/grouping/crossSourceMatcher';
+import { mobileScopeKey } from '../../src/grouping/mobileGroupBridge';
 import type {
   CategoryEntry, CrossSourceCategoryMatches,
   PanelTabItem, SavedBookmarkBundle, VirtualSubgroup,
 } from '../../src/models/types';
+import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
 import { compareSubgroups } from '../../src/storage/virtualTreeStore';
 import { resolveFaviconCandidates } from '../../src/ui/favicon';
 import {
   createAudioIcon, createCaretDownIcon, createCloseXIcon,
-  createDissolveUpIcon, createDragGripIcon, createGlobeIcon, createMutedAudioIcon,
-  createSaveCloseBookmarkIcon, createSplitForkIcon,
+  createDissolveUpIcon, createDragGripIcon, createGlobeIcon, createMobilePhoneIcon,
+  createMutedAudioIcon, createPinIcon, createSaveCloseBookmarkIcon, createSplitForkIcon,
 } from '../../src/ui/icons';
 import {
   createEl,
@@ -28,6 +30,8 @@ export interface RenderTreeOptions {
   expandedCrossSource: Set<string>;
   selectedCheckboxes: Map<string, Set<string>>;
   busyCategoryKey: string | null;
+  pinnedDomains?: ReadonlyMap<string, string>;
+  mobileGroups?: Readonly<Record<string, number>>;
 }
 
 interface CategoryRenderBucket {
@@ -38,6 +42,7 @@ interface CategoryRenderBucket {
 interface CsRowItem {
   key: string; title: string; url: string; favIconUrl?: string;
   subtitle: string | null; tooltip: string; actionLabel: string; onAction: () => void;
+  titleClass?: string; onTitleClick?: () => void;
 }
 
 const getSafeHost = (url: string): string => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
@@ -112,7 +117,10 @@ function createFaviconElement(
   return img;
 }
 
-function renderTabRow(tab: PanelTabItem, categoryKey: string | null, subgroupId: string | null, treeCb: TreeCallbacks): HTMLDivElement {
+function renderTabRow(
+  tab: PanelTabItem, categoryKey: string | null, subgroupId: string | null,
+  options: RenderTreeOptions, treeCb: TreeCallbacks,
+): HTMLDivElement {
   const row = createEl('div', tab.active ? 'tab-row is-active' : 'tab-row');
   row.dataset.tabId = String(tab.tabId);
   const label = tab.title || tab.url;
@@ -129,6 +137,19 @@ function renderTabRow(tab: PanelTabItem, categoryKey: string | null, subgroupId:
       () => treeCb.onToggleMute(tab.tabId, !tab.muted),
     ));
   }
+  if (categoryKey !== null) {
+    const domain = normalizeRuleDomain(tab.url);
+    if (domain !== null) {
+      const isPinnedHere = options.pinnedDomains?.get(domain) === categoryKey;
+      const pinLabel = isPinnedHere ? `Remove Always Open Here for ${domain}` : `Always open ${domain} in this category`;
+      const pinBtn = createIconBtn(
+        createPinIcon(), isPinnedHere ? 'tab-pin-btn is-pinned' : 'tab-pin-btn',
+        pinLabel, pinLabel, () => treeCb.onTogglePinDomain?.(tab.url, categoryKey, isPinnedHere),
+      );
+      pinBtn.setAttribute('aria-pressed', String(isPinnedHere));
+      row.appendChild(pinBtn);
+    }
+  }
   row.appendChild(createIconBtn(createCloseXIcon(), 'tab-close-btn', 'Close tab', `Close ${label}`, () => treeCb.onCloseTab(tab.tabId)));
   row.addEventListener('click', () => treeCb.onFocusTab(tab.tabId, tab.windowId));
   row.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
@@ -137,6 +158,33 @@ function renderTabRow(tab: PanelTabItem, categoryKey: string | null, subgroupId:
   });
   wireTabDragEvents(row, tab, categoryKey, subgroupId, treeCb);
   return row;
+}
+
+function appendMobileControl(
+  header: HTMLElement, actions: HTMLElement, catKey: string, subgroupId: string | null,
+  options: RenderTreeOptions, treeCb: TreeCallbacks,
+): void {
+  const scopeKey = mobileScopeKey(catKey, subgroupId);
+  const isMobileActive = options.mobileGroups?.[scopeKey] !== undefined;
+  if (isMobileActive) {
+    const pill = createEl('button', 'mobile-pill-btn');
+    pill.type = 'button';
+    pill.title = 'On Mobile — click to dissolve synced group';
+    pill.setAttribute('aria-pressed', 'true');
+    pill.append(createMobilePhoneIcon(), 'On Mobile');
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      treeCb.onToggleMobileGroup?.(catKey, subgroupId, true);
+    });
+    header.insertBefore(pill, actions);
+  } else {
+    const btn = createIconBtn(
+      createMobilePhoneIcon(), 'header-action-btn', 'Send to Mobile', 'Send to Mobile',
+      () => treeCb.onToggleMobileGroup?.(catKey, subgroupId, false),
+    );
+    btn.setAttribute('aria-pressed', 'false');
+    actions.insertBefore(btn, actions.lastElementChild);
+  }
 }
 
 function startSubgroupRename(header: HTMLElement, toggleBtn: HTMLButtonElement, sub: VirtualSubgroup, treeCb: TreeCallbacks): void {
@@ -174,7 +222,8 @@ function startSubgroupRename(header: HTMLElement, toggleBtn: HTMLButtonElement, 
 }
 
 function renderSubgroupSection(
-  cat: CategoryEntry, sub: VirtualSubgroup, tabs: PanelTabItem[], isCollapsed: boolean, treeCb: TreeCallbacks,
+  cat: CategoryEntry, sub: VirtualSubgroup, tabs: PanelTabItem[], isCollapsed: boolean,
+  options: RenderTreeOptions, treeCb: TreeCallbacks,
 ): HTMLDivElement {
   const wrap = createEl('div', isCollapsed ? 'subgroup is-collapsed' : 'subgroup');
   wrap.dataset.groupColor = cat.color;
@@ -192,12 +241,13 @@ function renderSubgroupSection(
     createIconBtn(createCloseXIcon(), 'header-action-btn', 'Close subgroup', `Close ${sub.title} and its tabs`, () => treeCb.onCloseSubgroup(cat.categoryKey, sub.subgroupId)),
   );
   header.append(toggle, actions);
+  appendMobileControl(header, actions, cat.categoryKey, sub.subgroupId, options, treeCb);
   wireHeaderDropTarget(header, cat.categoryKey, sub.subgroupId, treeCb);
   wireSubgroupDrag(wrap, header, sub.subgroupId, cat.categoryKey, treeCb);
 
   const body = createEl('div', 'subgroup-body');
   body.hidden = isCollapsed;
-  for (const tab of tabs) body.appendChild(renderTabRow(tab, cat.categoryKey, sub.subgroupId, treeCb));
+  for (const tab of tabs) body.appendChild(renderTabRow(tab, cat.categoryKey, sub.subgroupId, options, treeCb));
   wrap.append(header, body);
   return wrap;
 }
@@ -222,7 +272,7 @@ function renderCsGroup(
     chk.setAttribute('aria-label', `Select ${item.title}`);
     chk.addEventListener('change', () => { if (chk.checked) sel.add(item.key); else sel.delete(item.key); sync(); });
 
-    const titleBtn = createEl('button', 'cs-item-title');
+    const titleBtn = createEl('button', item.titleClass ? `cs-item-title ${item.titleClass}` : 'cs-item-title');
     titleBtn.type = 'button';
     titleBtn.title = item.tooltip;
     titleBtn.appendChild(document.createTextNode(item.title));
@@ -231,7 +281,7 @@ function renderCsGroup(
       Object.assign(subSpan.style, { color: 'var(--text-muted)', fontSize: '11px' });
       titleBtn.appendChild(subSpan);
     }
-    titleBtn.addEventListener('click', item.onAction);
+    titleBtn.addEventListener('click', item.onTitleClick ?? item.onAction);
     row.append(
       chk,
       createFaviconElement(item.url, item.favIconUrl, 14),
@@ -273,7 +323,12 @@ function renderCrossSourceSections(
       const ids = tabs.filter((t) => sel.has(String(t.tabId))).map((t) => t.tabId);
       csCb.onPullTabs(ids.length > 0 ? ids : tabs.map((t) => t.tabId), catKey);
     });
-    const rows = tabs.map((t) => csRow(String(t.tabId), t.title, t.url, t.favIconUrl, getSafeHost(t.url) || null, 'Pull here', () => csCb.onPullTabs([t.tabId], catKey)));
+    const rows = tabs.map((t) => ({
+      ...csRow(String(t.tabId), t.title, t.url, t.favIconUrl, getSafeHost(t.url) || null, 'Pull here', () => csCb.onPullTabs([t.tabId], catKey)),
+      tooltip: `Switch to ${t.windowLabel}`,
+      titleClass: 'is-local-window',
+      onTitleClick: () => csCb.onFocusWindowTab?.(t.windowId, t.tabId),
+    }));
     renderCsGroup(container, winLabel, sel, rows, [bulkBtn], (n) => { bulkBtn.textContent = n > 0 ? `Pull selected (${n})` : 'Pull all'; });
   }
   for (const [, tabs] of groupByKey(matches.otherDeviceTabs, (t) => `${t.deviceId}\0${t.deviceLabel}`)) {
@@ -324,14 +379,15 @@ function renderCategorySection(
     createIconBtn(createCloseXIcon(), 'header-action-btn', 'Close category', `Close ${cat.label} and its tabs`, () => treeCb.onCloseCategory(cat.categoryKey)),
   );
   header.append(toggle, actions);
+  appendMobileControl(header, actions, cat.categoryKey, null, options, treeCb);
   wireHeaderDropTarget(header, cat.categoryKey, null, treeCb);
   wireCategoryDrag(section, header, cat.categoryKey, treeCb);
 
   const body = createEl('div', 'group-body');
   body.hidden = isCollapsed;
-  for (const tab of directTabs) body.appendChild(renderTabRow(tab, cat.categoryKey, null, treeCb));
+  for (const tab of directTabs) body.appendChild(renderTabRow(tab, cat.categoryKey, null, options, treeCb));
   for (const subBucket of subgroups) {
-    body.appendChild(renderSubgroupSection(cat, subBucket.subgroup, subBucket.tabs, options.searchQuery.trim().length === 0 && subBucket.subgroup.collapsed, treeCb));
+    body.appendChild(renderSubgroupSection(cat, subBucket.subgroup, subBucket.tabs, options.searchQuery.trim().length === 0 && subBucket.subgroup.collapsed, options, treeCb));
   }
   if (matches.totalCount > 0) {
     const details = createEl('details', 'cross-source-details');
@@ -349,11 +405,11 @@ function renderCategorySection(
   return section;
 }
 
-function renderLooseTabsZone(tabs: PanelTabItem[], treeCb: TreeCallbacks): HTMLDivElement {
+function renderLooseTabsZone(tabs: PanelTabItem[], options: RenderTreeOptions, treeCb: TreeCallbacks): HTMLDivElement {
   const zone = createEl('div', 'loose-tabs-zone');
   zone.dataset.dropZone = 'loose';
   wireHeaderDropTarget(zone, null, null, treeCb);
-  for (const tab of tabs) zone.appendChild(renderTabRow(tab, null, null, treeCb));
+  for (const tab of tabs) zone.appendChild(renderTabRow(tab, null, null, options, treeCb));
   return zone;
 }
 
@@ -393,7 +449,7 @@ export function renderMainTree(
   }
 
   let visibleOpenTabs = ungroupedTabs.length;
-  const looseZone = renderLooseTabsZone(ungroupedTabs, treeCb);
+  const looseZone = renderLooseTabsZone(ungroupedTabs, options, treeCb);
   if (ungroupedTabs.length > 0) container.appendChild(looseZone);
 
   const collapsedSet = new Set(winState?.collapsedCategories ?? []);
