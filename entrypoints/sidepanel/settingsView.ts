@@ -1,0 +1,396 @@
+import { BOOKMARK_SAVED_ROOT_NAME, TAB_GROUP_COLORS, TAB_GROUP_COLOR_HEX } from '../../src/config/constants';
+import { filterCachedModels, getModelSpeedHint } from '../../src/ai/geminiAdapter';
+import type { CategoryEntry, TabGroupColor, TaxonomyEnvelope } from '../../src/models/types';
+import { clearActivityLog } from '../../src/storage/activityLog';
+import { clearGeminiApiKey, clearModelCache, getTaxonomy, resetDefaultCategories, saveSecrets, saveTaxonomy } from '../../src/storage/localStore';
+import { syncTaxonomyToCloud, updateDeviceLabel } from '../../src/storage/syncStore';
+import { createCloseXIcon, createPencilIcon } from '../../src/ui/icons';
+import { slugifyCategoryKey } from '../../src/utils/urlUtils';
+import { createEl, formatActivityTime, type PanelData } from './panelState';
+
+/** Callbacks invoked by the Settings & Activity view to notify the Side Panel shell. */
+export interface SettingsCallbacks {
+  onReload: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
+  onVerifyModels: () => Promise<void>;
+  onStatus: (msg: string, tone?: 'neutral' | 'success' | 'error') => void;
+}
+
+/** Public controller API for binding and refreshing the Settings & Activity view. */
+export interface SettingsController {
+  syncFromData(data: PanelData): void;
+  bind(callbacks: SettingsCallbacks): void;
+}
+
+interface CategoryFormValues {
+  label: string;
+  color: TabGroupColor;
+  description: string;
+  excludeHints: string[];
+  matchDomains: string[];
+}
+
+function reqEl<T extends HTMLElement = HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing settings element #${id}`);
+  return el as T;
+}
+
+function querySettingsElements() {
+  return {
+    inputDeviceLabel: reqEl<HTMLInputElement>('input-device-label'), btnSaveDeviceLabel: reqEl<HTMLButtonElement>('btn-save-device-label'),
+    syncStatusLine: reqEl('sync-status-line'), btnSyncNow: reqEl<HTMLButtonElement>('btn-sync-now'),
+    inputApiKey: reqEl<HTMLInputElement>('input-api-key'), btnVerifyModels: reqEl<HTMLButtonElement>('btn-verify-models'),
+    btnClearKey: reqEl<HTMLButtonElement>('btn-clear-key'), selectModel: reqEl<HTMLSelectElement>('select-model'),
+    modelStatusLine: reqEl('model-status-line'), categoriesList: reqEl('categories-list'),
+    btnAddCategory: reqEl<HTMLButtonElement>('btn-add-category'), btnResetDefaults: reqEl<HTMLButtonElement>('btn-reset-defaults'),
+    addCategorySlot: reqEl('add-category-slot'), resetConfirmBar: reqEl('reset-confirm-bar'),
+    btnResetCancel: reqEl<HTMLButtonElement>('btn-reset-cancel'), btnResetConfirm: reqEl<HTMLButtonElement>('btn-reset-confirm'),
+    chkIgnorePinned: reqEl<HTMLInputElement>('chk-ignore-pinned'), chkIgnoreAudible: reqEl<HTMLInputElement>('chk-ignore-audible'),
+    inputProtectedDomain: reqEl<HTMLInputElement>('input-protected-domain'), btnAddDomain: reqEl<HTMLButtonElement>('btn-add-domain'),
+    protectedDomainsList: reqEl('protected-domains-list'), btnClearActivity: reqEl<HTMLButtonElement>('btn-clear-activity'),
+    activityDot: reqEl('activity-dot'), activityState: reqEl('activity-state'), activityList: reqEl('activity-list'),
+  };
+}
+
+type SettingsElements = ReturnType<typeof querySettingsElements>;
+interface SettingsCtx {
+  el: SettingsElements; latestData: PanelData | null; callbacks: SettingsCallbacks | null;
+  editingCategoryKey: string | null; addingCategory: boolean;
+}
+
+const splitCsv = (raw: string): string[] =>
+  raw.split(',').map((s) => s.trim()).filter((s, i, a) => s.length > 0 && a.indexOf(s) === i);
+
+const MAX_CATEGORY_KEY_LEN = 40;
+
+function uniqueCategoryKey(label: string, existing: readonly CategoryEntry[]): string {
+  const base = slugifyCategoryKey(label).slice(0, MAX_CATEGORY_KEY_LEN) || 'category';
+  const taken = new Set(existing.map((c) => c.categoryKey));
+  if (!taken.has(base)) return base;
+  let n = 2;
+  while (true) {
+    const suffix = `-${n}`;
+    const candidate = `${base.slice(0, MAX_CATEGORY_KEY_LEN - suffix.length)}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+    n += 1;
+  }
+}
+
+function runAction(
+  ctx: SettingsCtx, task: () => Promise<string | void>, fallbackErr: string, tone: 'neutral' | 'success' = 'success',
+): void {
+  void task()
+    .then(async (msg) => { if (msg) ctx.callbacks?.onStatus(msg, tone); await ctx.callbacks?.onReload(); })
+    .catch((err) => ctx.callbacks?.onStatus(err instanceof Error ? err.message : fallbackErr, 'error'));
+}
+
+async function persistTaxonomy(next: TaxonomyEnvelope): Promise<void> {
+  const saved = await saveTaxonomy(next);
+  try { await syncTaxonomyToCloud(saved); } catch { /* local save succeeded */ }
+}
+
+let taxonomyQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueTaxonomy<T>(op: () => Promise<T>): Promise<T> {
+  const run = taxonomyQueue.then(op);
+  taxonomyQueue = run.catch(() => undefined);
+  return run;
+}
+
+function mutateTaxonomy(mutator: (current: TaxonomyEnvelope) => TaxonomyEnvelope): Promise<void> {
+  return enqueueTaxonomy(async () => {
+    const current = await getTaxonomy();
+    await persistTaxonomy(mutator(current));
+  });
+}
+
+function mkBtn(cls: string, text: string, onClick: () => void): HTMLButtonElement {
+  const btn = createEl('button', cls, text);
+  btn.type = 'button';
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function mkInput(value: string, placeholder: string, ariaLabel: string): HTMLInputElement {
+  const input = createEl('input', 'text-input');
+  input.type = 'text';
+  input.value = value;
+  input.placeholder = placeholder;
+  input.setAttribute('aria-label', ariaLabel);
+  return input;
+}
+
+function buildCategoryForm(opts: {
+  initial: CategoryFormValues; onSave: (v: CategoryFormValues) => void;
+  onCancel: () => void; onDelete?: () => void; onError: (msg: string) => void;
+}): HTMLElement {
+  const form = createEl('div');
+  form.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding-top:4px;';
+  const labelInput = mkInput(opts.initial.label, 'Category name', 'Category name');
+  const colorSelect = createEl('select', 'select-input');
+  colorSelect.setAttribute('aria-label', 'Category color');
+  for (const c of TAB_GROUP_COLORS) {
+    const opt = createEl('option', undefined, c);
+    opt.value = c;
+    if (c === opts.initial.color) opt.selected = true;
+    colorSelect.appendChild(opt);
+  }
+  const descInput = createEl('textarea', 'text-input');
+  descInput.rows = 2;
+  descInput.value = opts.initial.description;
+  descInput.placeholder = 'Description for AI & local grouping';
+  descInput.setAttribute('aria-label', 'Category description');
+  descInput.style.cssText = 'height:auto;min-height:52px;padding:6px 8px;font:inherit;color:inherit;resize:vertical;';
+  const excludeInput = mkInput(opts.initial.excludeHints.join(', '), 'Exclude hints (comma-separated)', 'Exclude hints');
+  const domainsInput = mkInput(opts.initial.matchDomains.join(', '), 'Match domains (comma-separated)', 'Match domains');
+
+  const btnRow = createEl('div', 'btn-row');
+  btnRow.append(
+    mkBtn('btn-secondary', 'Save', () => {
+      const label = labelInput.value.trim();
+      if (!label) { opts.onError('Category name cannot be empty.'); labelInput.focus(); return; }
+      opts.onSave({
+        label, color: (colorSelect.value as TabGroupColor) || opts.initial.color,
+        description: descInput.value.trim(), excludeHints: splitCsv(excludeInput.value),
+        matchDomains: splitCsv(domainsInput.value),
+      });
+    }),
+    mkBtn('btn-secondary', 'Cancel', opts.onCancel),
+  );
+  if (opts.onDelete) btnRow.appendChild(mkBtn('btn-secondary btn-danger-outline', 'Delete', opts.onDelete));
+  form.append(labelInput, colorSelect, descInput, excludeInput, domainsInput, btnRow);
+  return form;
+}
+
+function saveCategoryChanges(ctx: SettingsCtx, editKey: string | null, values: CategoryFormValues): void {
+  const folder = `Other Bookmarks/${BOOKMARK_SAVED_ROOT_NAME}/${values.label}`;
+  runAction(ctx, async () => {
+    await mutateTaxonomy((taxonomy) => {
+      const categories = editKey
+        ? taxonomy.categories.map((c) => (c.categoryKey === editKey ? { ...c, ...values, bookmarkFolderPath: folder } : c))
+        : [...taxonomy.categories, { categoryKey: uniqueCategoryKey(values.label, taxonomy.categories), ...values, enabled: true, bookmarkFolderPath: folder, keywords: [], lastActiveAt: null }];
+      return { ...taxonomy, categories };
+    });
+    return `${editKey ? 'Saved' : 'Added'} "${values.label}".`;
+  }, 'Failed to save category.');
+}
+
+function renderCategoriesList(ctx: SettingsCtx, data: PanelData): void {
+  ctx.el.categoriesList.replaceChildren();
+  for (const cat of data.taxonomy.categories) {
+    const row = createEl('div');
+    row.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);';
+    const head = createEl('div');
+    head.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
+    const chk = createEl('input', 'check-input');
+    chk.type = 'checkbox';
+    chk.checked = cat.enabled;
+    chk.setAttribute('aria-label', `Enable ${cat.label}`);
+    chk.addEventListener('change', () => {
+      const enabled = chk.checked;
+      runAction(ctx, () => mutateTaxonomy((t) => ({ ...t, categories: t.categories.map((c) => (c.categoryKey === cat.categoryKey ? { ...c, enabled } : c)) })), 'Failed to update category.');
+    });
+    const dot = createEl('span', 'swatch-dot');
+    dot.style.backgroundColor = TAB_GROUP_COLOR_HEX[cat.color] ?? TAB_GROUP_COLOR_HEX.grey;
+    const labelSpan = createEl('span', undefined, cat.label);
+    labelSpan.style.cssText = 'flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;';
+    const editBtn = mkBtn('icon-btn', '', () => {
+      ctx.editingCategoryKey = ctx.editingCategoryKey === cat.categoryKey ? null : cat.categoryKey;
+      if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData);
+    });
+    editBtn.setAttribute('aria-label', `Edit ${cat.label}`);
+    editBtn.appendChild(createPencilIcon());
+    head.append(chk, dot, labelSpan, editBtn);
+    row.appendChild(head);
+    if (ctx.editingCategoryKey === cat.categoryKey) {
+      row.appendChild(buildCategoryForm({
+        initial: { label: cat.label, color: cat.color, description: cat.description, excludeHints: cat.excludeHints, matchDomains: cat.matchDomains },
+        onError: (msg) => ctx.callbacks?.onStatus(msg, 'error'),
+        onCancel: () => { ctx.editingCategoryKey = null; if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData); },
+        onSave: (values) => { ctx.editingCategoryKey = null; saveCategoryChanges(ctx, cat.categoryKey, values); },
+        onDelete: () => {
+          if (ctx.latestData && ctx.latestData.taxonomy.categories.length <= 1) { ctx.callbacks?.onStatus('At least one category must remain.', 'error'); return; }
+          ctx.editingCategoryKey = null;
+          runAction(ctx, async () => {
+            await mutateTaxonomy((t) => {
+              if (t.categories.length <= 1) throw new Error('At least one category must remain.');
+              return { ...t, categories: t.categories.filter((c) => c.categoryKey !== cat.categoryKey) };
+            });
+            return `Deleted "${cat.label}".`;
+          }, 'Failed to delete category.', 'neutral');
+        },
+      }));
+    }
+    ctx.el.categoriesList.appendChild(row);
+  }
+}
+
+function openAddCategoryForm(ctx: SettingsCtx): void {
+  if (ctx.addingCategory) return;
+  ctx.addingCategory = true;
+  ctx.el.addCategorySlot.hidden = false;
+  const closeSlot = () => { ctx.addingCategory = false; ctx.el.addCategorySlot.hidden = true; ctx.el.addCategorySlot.replaceChildren(); };
+  ctx.el.addCategorySlot.replaceChildren(buildCategoryForm({
+    initial: { label: '', color: 'blue', description: '', excludeHints: [], matchDomains: [] },
+    onError: (msg) => ctx.callbacks?.onStatus(msg, 'error'),
+    onCancel: closeSlot,
+    onSave: (values) => { closeSlot(); saveCategoryChanges(ctx, null, values); },
+  }));
+}
+
+function renderModelSelect(el: SettingsElements, data: PanelData): void {
+  const cached = data.modelCache ? filterCachedModels(data.modelCache.models) : [];
+  const selected = data.secrets.geminiModel?.trim() ?? '';
+  el.selectModel.replaceChildren();
+  const appendOpt = (id: string, text: string) => {
+    const opt = createEl('option', undefined, text);
+    opt.value = id;
+    el.selectModel.appendChild(opt);
+  };
+  if (cached.length > 0) {
+    for (const m of cached) appendOpt(m.id, `${m.displayName} — ${getModelSpeedHint(m.id)}`);
+    if (selected && !cached.some((m) => m.id === selected)) appendOpt(selected, `${selected} — ${getModelSpeedHint(selected)}`);
+    el.selectModel.value = selected || (cached[0]?.id ?? '');
+    el.selectModel.disabled = false;
+  } else if (selected) {
+    appendOpt(selected, `${selected} — ${getModelSpeedHint(selected)}`);
+    el.selectModel.value = selected;
+    el.selectModel.disabled = false;
+  } else {
+    appendOpt('', 'Verify API key to load Gemini 4 models');
+    el.selectModel.disabled = true;
+  }
+  el.modelStatusLine.textContent = !data.secrets.geminiApiKey
+    ? 'No API key saved · using local rules only'
+    : cached.length > 0 ? `${cached.length} Gemini 4 model${cached.length === 1 ? '' : 's'} verified` : 'API key saved · click Verify models';
+}
+
+function renderProtectedDomains(ctx: SettingsCtx, domains: readonly string[]): void {
+  ctx.el.protectedDomainsList.replaceChildren();
+  for (const domain of domains) {
+    const li = createEl('li');
+    const btn = mkBtn('icon-btn', '', () => {
+      runAction(ctx, () => mutateTaxonomy((t) => ({
+        ...t, protectedTabs: { ...t.protectedTabs, protectedDomains: t.protectedTabs.protectedDomains.filter((d) => d !== domain) },
+      })), 'Failed to remove protected domain.');
+    });
+    btn.style.cssText = 'width:18px;height:18px;flex:0 0 18px;';
+    btn.setAttribute('aria-label', `Remove ${domain}`);
+    btn.appendChild(createCloseXIcon());
+    li.append(createEl('span', undefined, domain), btn);
+    ctx.el.protectedDomainsList.appendChild(li);
+  }
+}
+
+function renderActivity(el: SettingsElements, data: PanelData): void {
+  el.activityDot.classList.toggle('is-active', data.activeRun.running);
+  el.activityState.textContent = data.activeRun.running ? `Running: ${data.activeRun.kind ?? 'task'}` : 'Idle';
+  el.activityList.replaceChildren();
+  if (data.activityLog.length === 0) {
+    el.activityList.appendChild(createEl('li', undefined, 'No recent activity.'));
+    return;
+  }
+  for (const entry of [...data.activityLog].reverse()) {
+    const stamp = formatActivityTime(entry.at);
+    const li = createEl('li', undefined, stamp ? `[${stamp}] ${entry.message}` : entry.message);
+    if (entry.tone === 'error') li.style.color = 'var(--danger)';
+    el.activityList.appendChild(li);
+  }
+}
+
+function bindDeviceAndGemini(ctx: SettingsCtx): void {
+  const { el } = ctx;
+  const saveDevice = () => runAction(ctx, async () => `Saved device label "${(await updateDeviceLabel(el.inputDeviceLabel.value)).deviceLabel}".`, 'Failed to save device label.');
+  el.btnSaveDeviceLabel.addEventListener('click', saveDevice);
+  el.inputDeviceLabel.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') saveDevice(); });
+  el.btnSyncNow.addEventListener('click', () => {
+    el.btnSyncNow.disabled = true;
+    void ctx.callbacks?.onSyncNow().finally(() => { el.btnSyncNow.disabled = false; });
+  });
+  el.inputApiKey.addEventListener('change', () => runAction(ctx, () => saveSecrets({ geminiApiKey: el.inputApiKey.value.trim() }).then(() => undefined), 'Failed to save API key.'));
+  el.btnVerifyModels.addEventListener('click', () => {
+    const trimmed = el.inputApiKey.value.trim();
+    if (!trimmed) { ctx.callbacks?.onStatus('Enter a Gemini API key first.', 'error'); el.inputApiKey.focus(); return; }
+    el.btnVerifyModels.disabled = true;
+    void saveSecrets({ geminiApiKey: trimmed })
+      .then(() => ctx.callbacks?.onVerifyModels())
+      .catch((e) => ctx.callbacks?.onStatus(e instanceof Error ? e.message : 'Model verification failed.', 'error'))
+      .finally(() => { el.btnVerifyModels.disabled = false; });
+  });
+  el.btnClearKey.addEventListener('click', () => runAction(ctx, async () => {
+    await Promise.all([clearGeminiApiKey(), clearModelCache()]);
+    el.inputApiKey.value = '';
+    return 'Gemini API key cleared.';
+  }, 'Failed to clear API key.', 'neutral'));
+  el.selectModel.addEventListener('change', () => {
+    const geminiModel = el.selectModel.value;
+    if (geminiModel) runAction(ctx, async () => { await saveSecrets({ geminiModel }); return `Selected model ${geminiModel}.`; }, 'Failed to save selected model.');
+  });
+}
+
+function bindCategoriesAndProtection(ctx: SettingsCtx): void {
+  const { el } = ctx;
+  el.btnAddCategory.addEventListener('click', () => openAddCategoryForm(ctx));
+  el.btnResetDefaults.addEventListener('click', () => { el.resetConfirmBar.hidden = false; });
+  el.btnResetCancel.addEventListener('click', () => { el.resetConfirmBar.hidden = true; });
+  el.btnResetConfirm.addEventListener('click', () => {
+    el.resetConfirmBar.hidden = true;
+    ctx.editingCategoryKey = null;
+    runAction(ctx, () => enqueueTaxonomy(async () => {
+      const saved = await resetDefaultCategories();
+      try { await syncTaxonomyToCloud(saved); } catch { /* offline sync ignored */ }
+      return 'Categories reset to defaults.';
+    }), 'Failed to reset categories.');
+  });
+  const patchProtected = (patch: Partial<TaxonomyEnvelope['protectedTabs']>) => {
+    runAction(ctx, () => mutateTaxonomy((t) => ({ ...t, protectedTabs: { ...t.protectedTabs, ...patch } })), 'Failed to update protection settings.');
+  };
+  el.chkIgnorePinned.addEventListener('change', () => patchProtected({ ignorePinned: el.chkIgnorePinned.checked }));
+  el.chkIgnoreAudible.addEventListener('change', () => patchProtected({ ignoreAudible: el.chkIgnoreAudible.checked }));
+  const addDomain = () => {
+    const domain = el.inputProtectedDomain.value.trim().toLowerCase();
+    el.inputProtectedDomain.value = '';
+    if (!domain) return;
+    runAction(ctx, () => mutateTaxonomy((t) => (
+      t.protectedTabs.protectedDomains.includes(domain)
+        ? t
+        : { ...t, protectedTabs: { ...t.protectedTabs, protectedDomains: [...t.protectedTabs.protectedDomains, domain] } }
+    )), 'Failed to update protection settings.');
+  };
+  el.btnAddDomain.addEventListener('click', addDomain);
+  el.inputProtectedDomain.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') addDomain(); });
+  el.btnClearActivity.addEventListener('click', () => runAction(ctx, async () => { await clearActivityLog(); return 'Activity log cleared.'; }, 'Failed to clear activity log.', 'neutral'));
+}
+
+/** Creates the Settings & Activity controller bound to the Side Panel DOM. */
+export function createSettingsController(): SettingsController {
+  const ctx: SettingsCtx = {
+    el: querySettingsElements(), latestData: null, callbacks: null,
+    editingCategoryKey: null, addingCategory: false,
+  };
+  let bound = false;
+  return {
+    syncFromData(data: PanelData): void {
+      ctx.latestData = data;
+      if (document.activeElement !== ctx.el.inputDeviceLabel) ctx.el.inputDeviceLabel.value = data.device.deviceLabel;
+      ctx.el.syncStatusLine.textContent = data.remoteDeviceCount > 0
+        ? `${data.remoteDeviceCount} other synced device${data.remoteDeviceCount === 1 ? '' : 's'}`
+        : 'No other synced devices yet';
+      if (document.activeElement !== ctx.el.inputApiKey) ctx.el.inputApiKey.value = data.secrets.geminiApiKey ?? '';
+      renderModelSelect(ctx.el, data);
+      if (ctx.editingCategoryKey === null) renderCategoriesList(ctx, data);
+      ctx.el.chkIgnorePinned.checked = data.taxonomy.protectedTabs.ignorePinned;
+      ctx.el.chkIgnoreAudible.checked = data.taxonomy.protectedTabs.ignoreAudible;
+      renderProtectedDomains(ctx, data.taxonomy.protectedTabs.protectedDomains);
+      renderActivity(ctx.el, data);
+    },
+    bind(callbacks: SettingsCallbacks): void {
+      ctx.callbacks = callbacks;
+      if (bound) return;
+      bound = true;
+      bindDeviceAndGemini(ctx);
+      bindCategoriesAndProtection(ctx);
+    },
+  };
+}

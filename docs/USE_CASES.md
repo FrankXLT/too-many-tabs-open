@@ -1,97 +1,100 @@
 # Pillar 1 — Use Cases
 
-This document defines **who** uses Too Many Tabs Open (TMTO), **what** problems they solve, and **why** existing tools fail them. It intentionally excludes technical schemas, storage formats, and browser programming interfaces—those live in Pillars 3 and 4.
+This document defines **who** uses Too Many Tabs Open (TMTO), **what** problems they solve, and **why** existing tools fail them. Technical schemas, storage formats, and browser APIs live strictly in Pillars 3 and 4.
 
 ---
 
 ## 1. User Personas
 
 ### 1.1 Multi-Machine Builder
-- **Environment:** Switches daily between a high-memory desktop workstation (multiple monitors, dozens of tabs) and a travel laptop (constrained screen width, battery, intermittent Wi-Fi).
-- **Daily Rhythm:** Keeps long-lived reference tabs open for recurring domains (cloud dashboards, home lab, documentation) alongside temporary troubleshooting rabbitholes that spike mid-task.
-- **Core Frustration:** Leaving a problem half-solved on the workstation forces manual link-copying, messy email-to-self notes, or brittle cloud sync tabs that overwrite the other computer's open windows.
+- **Environment:** Switches daily between a high-memory desktop workstation (wide monitors, dozens of open tabs) and a travel laptop (constrained screen width, battery limits, intermittent Wi-Fi).
+- **Daily Rhythm:** Maintains permanent reference tabs (cloud dashboards, home lab tools, documentation) alongside temporary troubleshooting branches that spike mid-task.
+- **Core Frustration:** Leaving an investigation open on the workstation forces manual link-copying, email-to-self notes, mandatory cloud logins, or brittle tab mirroring that overwrites the other machine's open windows.
 
 ### 1.2 Comparison Shopper
-- **Environment:** Researches multiple unrelated purchases concurrently across shared big-box marketplaces, review sites, forums, and spec sheets.
-- **Daily Rhythm:** Starts everything inside a single catch-all `Shopping` group—opening twelve-volt trailcam solar panel kits alongside twenty-seven-inch OLED monitors—until thirty-five tabs blur together into tiny illegible favicons.
-- **Core Frustration:** Grouping purely by website fails completely because one marketplace contains solar panels, monitors, cables, and household supplies all at once.
+- **Environment:** Researches multiple unrelated purchases concurrently across shared marketplaces, review sites, forums, and spec sheets.
+- **Daily Rhythm:** Opens twelve-volt trailcam solar kits alongside twenty-seven-inch OLED monitors inside a single `Shopping` category until thirty-five horizontal browser tabs shrink into illegible favicons.
+- **Core Frustration:** Flat domain grouping fails when one marketplace hosts solar panels, monitors, cables, and household supplies at the same time, and native horizontal tab strips hide full page titles.
 
 ### 1.3 Deep-Dive Researcher
 - **Environment:** Works through multi-day technical, product, or policy investigations spawned from branching web searches.
-- **Daily Rhythm:** Opens six result tabs from one search query, drills three levels deeper on two promising leads, reads half immediately, and leaves the rest open "so I don't forget why I opened this."
-- **Core Frustration:** Flat URL lists erase *which search started the branch* and *what the page actually looked like*, turning yesterday's open tabs into unrecognizable titles tomorrow.
+- **Daily Rhythm:** Opens six search results from one query, drills three levels deeper on promising leads, and keeps trailing tabs open to preserve why each branch started.
+- **Core Frustration:** Flat URL lists erase search lineage and visual page context, while closing native browser tab groups leaves unremovable stale chips cluttering the toolbar.
 
 ---
 
 ## 2. Concrete Real-World Objectives
 
-1. **Stay in Native Browser Tabs All Day:** Organize tabs directly inside the browser's native horizontal or vertical tab strip without dedicating permanent screen space to a second sidebar.
-2. **Untangle Mixed Groups Only When They Get Crowded:** Browse freely without interruption, then split a noisy group into distinct intent-based clusters on demand with instant reversal if a split feels wrong.
-3. **Preserve Thought Context Without Consuming Memory:** Temporarily close an entire line of inquiry while keeping its short purpose note, links, and visual page snapshots ready to resume days later—even on a different laptop.
-4. **Separate Permanent Foundations from Temporary Drift:** Keep clean, curated starting tabs for recurring areas of life and work, promote genuinely valuable discoveries into that permanent set, and sweep away accumulated rabbit holes in one click.
-5. **Own Everything with Zero Subscription Lock-In:** Avoid mandatory vendor accounts, recurring monthly fees, proprietary cloud silos, or unpredictable background AI usage charges.
-6. **Leave Critical Tabs Undisturbed:** Pinned tabs, tabs playing audio or running live calls, and user-protected local admin dashboards stay untouched whenever grouping or splitting runs.
+1. **Organize in a Left Side Panel Without Native Group Clutter:** Read full page titles inside a collapsible left-side tab and intent manager while keeping live browser tabs contiguously ordered and free of native browser tab-group chips.
+2. **Nest Ephemeral Intents Under Standing Categories:** Keep eight durable top-level categories clean while splitting crowded categories into nested intent subgroups on demand with instant reversal.
+3. **Eliminate Zombie Saved-Group Chips:** Park or close a completed pursuit cleanly into synced bookmarks without leaving behind unremovable stale saved-group chips on the bookmarks bar or tab strip.
+4. **Multi-Rig Cherry-Picking Without Cloud Sign-In:** Inspect live tab trees published by another machine and cherry-pick individual tabs or saved sessions onto the active machine with zero cloud OAuth onboarding and zero clobbering of remote windows.
+5. **Separate Permanent Foundations from Temporary Drift:** Maintain curated baseline tabs per standing category, promote valuable discoveries into those baselines, and sweep away temporary rabbit holes in one action.
+6. **Own Everything with Zero Subscription Lock-In:** Avoid mandatory vendor accounts, recurring monthly fees, proprietary cloud silos, and surprise background AI usage charges.
+7. **Leave Protected Tabs Undisturbed:** Pinned tabs, tabs playing audio or running live calls, and user-protected admin dashboards stay clearly marked and are never moved, grouped, or closed automatically.
 
 ---
 
-## 3. Universal Default Categories, Grouping Freedom & Self-Correction
+## 3. Standing Categories, Grouping Freedom & Self-Correction
 
-Bare category names force guesswork on ambiguous tabs. TMTO ships with eight all-enabled one-word starter categories across Chrome's eight chromatic tab-group colors, pairs each with human-readable guidance, and learns organically from manual fixes—without asking users to write regular expressions or scrape page content.
+Bare folder names force guesswork on ambiguous tabs. TMTO ships with eight active one-word standing categories, pairs each with human-readable boundary guidance, and evolves via opt-in manual corrections without requiring regular expressions or page-body scraping.
 
-- **Eight Universal Default Categories (Pass-One Descriptions):** `Productivity`, `Inbox`, `Social`, `Shopping`, `Finance`, `Research`, `Media`, and `Travel` all start enabled across the eight chromatic Chrome tab-group colors (`blue`, `cyan`, `pink`, `orange`, `green`, `purple`, `red`, `yellow`). Each carries a short description stating what belongs (plus optional exclude hints stating what does *not*, such as keeping email/chat out of `Productivity` and keeping cloud billing portals inside `Finance` instead of `Productivity`).
-- **Existing Manual Groups First & Three Freedom Levels:** User-created native Chrome Tab Groups always stay valid destinations alongside enabled categories. Users dial how freely new groups may appear: **Strict** (enabled categories and existing groups only), **Balanced** (default; at most one or two new topic groups when three or more leftover tabs share a distinct pursuit), or **Flexible** (new topic groups of two or more tabs).
-- **Current-Group Gravity During Window Cleanup:** Cleaning a window keeps an already-grouped tab in its current group unless it directly contradicts that group—so a tutorial video opened inside `Productivity` stays put while a stray bank tab moves to `Finance`.
-- **Zero-Scraping Structural Context:** Grouping relies strictly on lightweight browser cues (page title, subdomain and site path without secrets, current and parent-opener group names, and neighboring tab positions)—never reading full page text or tracking browsing history in the background.
-- **Learning by Dragging (Self-Correction):** When the user drags a misplaced tab from one native Chrome Tab Group into another, TMTO treats that manual fix as feedback. Future grouping requests see recent human corrections as personal boundary examples, reducing repeat mistakes.
-- **Graduating Repeated Fixes into Permanent Rules:** Once the user corrects the same site-to-category move three times, TMTO offers to turn that pattern into a permanent instant local rule—eliminating future ambiguity and cloud token usage for that site altogether.
+- **Eight Universal Default Categories:** `Productivity`, `Inbox`, `Social`, `Shopping`, `Finance`, `Research`, `Media`, and `Travel` start enabled with distinct color accents (`blue`, `cyan`, `pink`, `orange`, `green`, `purple`, `red`, `yellow`), clear inclusion descriptions, and negative exclude hints (for example, routing cloud billing portals to `Finance` rather than `Productivity`).
+- **Contiguous Browser Strip Ordering:** Organizing tabs in the two-level side panel tree sorts the corresponding live browser tabs into contiguous blocks matching the tree order—without creating native browser tab-group chips.
+- **Existing Subgroups First & Three Freedom Levels:** User-created intent subgroups always stay valid destinations alongside standing categories. Three freedom levels control subgroup creation: **Strict** (enabled categories and existing subgroups only), **Balanced** (default; creates new intent subgroups only when three or more tabs share a distinct pursuit), or **Flexible** (new subgroups from two or more tabs).
+- **Current-Scope Gravity:** Window cleanup preserves a tab's existing category or subgroup unless the tab directly contradicts that assignment.
+- **Zero-Scraping Structural Context:** Classification inspects lightweight browser cues (page title, domain and non-secret path, opener lineage, and neighboring positions)—never scraping full page text or tracking browsing history in the background.
+- **Opt-In Drag-Correction Graduation (Future Wave):** Dragging a misplaced tab between categories or subgroups in the side panel feeds personal boundary examples; after three identical corrections for a site, TMTO offers to graduate that fix into an instant local rule.
 
 ---
 
-## 4. Standing Categories vs. Ephemeral Pursuits
+## 4. Standing Categories vs. Nested Intent Subgroups
 
-TMTO distinguishes two fundamentally different kinds of tab groups so permanent structure and temporary curiosity stop fighting each other.
+TMTO separates permanent workspace anchors from temporary pursuits using a two-level virtual tree rather than a flat single-level tab strip.
 
-| Dimension | Standing Category | Ephemeral Pursuit |
+| Dimension | Standing Category (Level 1) | Nested Intent Subgroup (Level 2) |
 | --- | --- | --- |
-| **Lifespan** | Months to years (recurring workspace) | Hours to weeks (active project, purchase, or debug session) |
-| **Naming Pattern** | Short canonical label (e.g., `Shopping`, `Home Lab`, `Research`) | Parent category plus intent (e.g., `Shopping - 12V Solar Panel`, `Shopping - 27in OLED Monitor`) |
-| **Visual Identity** | Anchor color chosen once | Inherits the parent category's color for instant peripheral scanning |
-| **Relationship to Bookmarks** | Paired one-to-one with a curated Bookmark folder | Temporary; promoted selectively or parked out of memory when paused |
-| **End-of-Life Action** | **Reload baseline** restores canonical tabs | **Park** for cross-machine resume, or close once finished |
+| **Lifespan** | Months to years (recurring workspace anchor) | Hours to weeks (active purchase, debug session, or research branch) |
+| **Naming & Color Accent** | Canonical category label (`Shopping`, `Productivity`, `Research`) with fixed color accent | Concise pursuit label (`12V Solar Panel`, `27in OLED Monitor`) inheriting parent color accent |
+| **Browser Strip Effect** | Contiguous block of live tabs in window order (zero native group chips) | Contiguous sub-block nested inside the parent category's window range |
+| **Bookmark Relationship** | Paired one-to-one with a curated baseline bookmark folder | Temporary workspace; valuable links promote to baseline or park to saved bookmarks |
+| **End-of-Life Action** | **Reload Baseline** restores foundation tabs | **Park** exports links to synced saved bookmarks and closes live tabs cleanly (zero zombie chips) |
 
 ### Concrete Examples
 
-- **Shopping (Standing Category)**
-  - Baseline bookmark tabs: Order history, active wish list, price tracker.
-  - Ephemeral splits that emerge mid-week:
-    - `Shopping - 12V Solar Panel` (charge controllers, trailcam battery specs, weatherproof mount reviews)
-    - `Shopping - 27in OLED Monitor` (panel burn-in tests, calibration reviews, competing product pages)
-- **Home Lab (Standing Category)**
-  - Baseline bookmark tabs: Local router dashboard, backup console, automation home page.
-  - Ephemeral split during an outage:
-    - `Home Lab - UPS Battery Alert` (vendor manual, forum post, replacement battery sizing calculator)
-- **Research (Standing Category)**
-  - Baseline bookmark tabs: Reference library, saved reading queue.
-  - Ephemeral split for a weekend project:
-    - `Research - Solar Enclosure Ventilation` (weatherproofing articles, thermal specs, passive vent diagrams)
+- **`Shopping` (Standing Category)**
+  - Baseline bookmarks: Order history, active wish list, price tracker.
+  - Nested intent subgroups inside the side panel:
+    - `12V Solar Panel` (charge controllers, trailcam battery specs, weatherproof mounts)
+    - `27in OLED Monitor` (panel burn-in tests, calibration reviews, competing product pages)
+- **`Productivity` (Standing Category)**
+  - Baseline bookmarks: Local router dashboard, backup console, task tracker.
+  - Nested intent subgroup during an outage:
+    - `UPS Battery Alert` (vendor manual, forum diagnostics, replacement battery sizing)
+- **`Research` (Standing Category)**
+  - Baseline bookmarks: Reference library, saved reading queue.
+  - Nested intent subgroup for a weekend build:
+    - `Solar Enclosure Ventilation` (weatherproofing guides, thermal specs, passive vent diagrams)
 
 ---
 
-## 5. Why Existing Approaches Fall Short
+## 5. Competitive Gaps (Why Existing Approaches Fall Short)
 
-| Alternative Approach | What It Gets Right | Where It Breaks Down for TMTO Users |
+| Alternative Approach | What It Gets Right | Competitive Gap for TMTO Users |
 | --- | --- | --- |
-| **Subscription Workspace Apps** | Polished cross-device spaces and rich card views | Lock-in behind monthly fees and vendor clouds; hijacks the entire browsing model with always-open sidebars and duplicate identities |
-| **Pure Domain-Rule Groupers** | Instant, offline, predictable, zero cost | Blind to human *intent* and requires hand-maintaining fragile URL rules: one retail, forum, or video site hosts unrelated pursuits simultaneously |
-| **Dumb Session Snapshots** | Quick way to close tabs and dump URLs to a list | Produces flat walls of stale page titles with no parent search context, no visual previews, no distinction between standing baselines and drift, and no safe split/undo loop |
-| **Always-On Background AI Organizers** | Automated labeling without manual drag-and-drop | Burns free-tier usage limits on every tab open, interrupts focus by reshuffling tabs unexpectedly, risks moving active calls or pinned tabs, and drains laptop battery |
-| **Scolding Tab-Limit Extensions** | Forces low open-tab counts | Treats legitimate multi-thread research as bad behavior through guilt copy, red warning counters, and aggressive auto-closing |
+| **Native Browser Tab Groups & Saved Groups** | Built-in color labels and strip collapse | Flat single-level grouping only; narrow horizontal chips hide titles; closing a named group auto-persists an unremovable Saved Tab Group "zombie chip" that pollutes the bookmarks bar |
+| **Subscription Workspace Apps** | Cross-device spaces and visual cards | Monthly fees, mandatory vendor logins, proprietary cloud silos, and heavy always-open dual-identity browsing models |
+| **Pure Domain-Rule Groupers** | Instant, offline, predictable, zero cost | Blind to human intent; one retail, forum, or video domain hosts unrelated pursuits simultaneously |
+| **Dumb Session Snapshots** | Quick URL list dump on tab close | Flat walls of stale page titles with no two-level hierarchy, no baseline separation, and no multi-rig live cherry-picking |
+| **Always-On Background AI Organizers** | Automatic labeling without clicks | Burns AI quotas on every new tab, shuffles tabs mid-focus, risks moving active calls or pinned tabs, and drains laptop battery |
+| **Scolding Tab-Limit Extensions** | Enforces low open-tab counts | Treats legitimate multi-thread research as failure via guilt prompts and aggressive auto-closing |
 
 ---
 
 ## 6. Non-Goals (Explicitly Out of Scope)
 
-- **Not a replacement browser or custom window manager:** Native horizontal/vertical Chrome tab strips stay authoritative.
-- **Not a full-text web clipper or read-it-later archive:** Only compact context (link, title, search origin, purpose note, small preview image) is kept to jog memory—not entire saved web pages or PDFs.
-- **Not a team collaboration suite or SaaS workspace:** Designed strictly for one individual across their own machines.
-- **Not an autonomous tab-closing nanny:** TMTO never closes, moves, touches pinned/active-call tabs, or sends tabs to a cloud AI service without explicit user action.
+- **Not a replacement browser or custom window-tiling OS:** Standard browser tabs remain authoritative; the collapsible left side panel manages tab hierarchy without forcing proprietary webviews.
+- **Not a full-text web clipper or read-it-later archive:** Only compact context (link, title, search origin, purpose note, and optional lightweight visual preview) is retained—never full web pages or PDFs.
+- **Not a team collaboration suite or SaaS workspace:** Built strictly for one individual across their own personal devices.
+- **Not an autonomous tab-closing nanny:** TMTO never closes, moves, or mutates pinned tabs, active calls or audible tabs, or protected domains, and never sends tab metadata to cloud AI without explicit user invocation.
+

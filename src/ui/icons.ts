@@ -1,0 +1,170 @@
+/**
+ * Crisp 16x16 single-stroke SVG icon bank constructed purely via createElementNS.
+ * All path coordinates stay within [1.25, 14.75] so 1.5px strokes never clip.
+ */
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+type SvgPrimitive =
+  | { readonly tag: 'path'; readonly d: string }
+  | { readonly tag: 'circle'; readonly cx: number; readonly cy: number; readonly r: number };
+
+const GEAR_OUTER_PATH =
+  'M6.89 3.38L7.06 1.72A6.35 6.35 0 0 1 8.94 1.72L9.11 3.38' +
+  'A4.75 4.75 0 0 1 11.45 4.73L12.97 4.05A6.35 6.35 0 0 1 13.91 5.67L12.55 6.65' +
+  'A4.75 4.75 0 0 1 12.55 9.35L13.91 10.33A6.35 6.35 0 0 1 12.97 11.95L11.45 11.27' +
+  'A4.75 4.75 0 0 1 9.11 12.62L8.94 14.28A6.35 6.35 0 0 1 7.06 14.28L6.89 12.62' +
+  'A4.75 4.75 0 0 1 4.55 11.27L3.03 11.95A6.35 6.35 0 0 1 2.09 10.33L3.45 9.35' +
+  'A4.75 4.75 0 0 1 3.45 6.65L2.09 5.67A6.35 6.35 0 0 1 3.03 4.05L4.55 4.73' +
+  'A4.75 4.75 0 0 1 6.89 3.38Z';
+
+function createIconSvg(primitives: readonly SvgPrimitive[], className?: string): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  if (className) {
+    svg.setAttribute('class', className);
+  }
+
+  for (const primitive of primitives) {
+    const node = document.createElementNS(SVG_NS, primitive.tag);
+    if (primitive.tag === 'path') {
+      node.setAttribute('d', primitive.d);
+    } else {
+      node.setAttribute('cx', String(primitive.cx));
+      node.setAttribute('cy', String(primitive.cy));
+      node.setAttribute('r', String(primitive.r));
+    }
+    svg.appendChild(node);
+  }
+
+  return svg;
+}
+
+/** Sideways left-to-right two-headed fork arrow representing Split into Intents. */
+export function createSplitForkIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M1.5 8H6' },
+      { tag: 'path', d: 'M6 8C8.25 8 8.25 4 10.5 4H13.5' },
+      { tag: 'path', d: 'M6 8C8.25 8 8.25 12 10.5 12H13.5' },
+      { tag: 'path', d: 'M11 2l2.5 2L11 6' },
+      { tag: 'path', d: 'M11 10l2.5 2L11 14' },
+    ],
+    className,
+  );
+}
+
+/** Bookmark ribbon paired with a top-right X representing Save and Close. */
+export function createSaveCloseBookmarkIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M3 2.5h4a1 1 0 0 1 1 1v10l-3-2.5-3 2.5v-10a1 1 0 0 1 1-1z' },
+      { tag: 'path', d: 'M10.5 2.5l3.5 3.5M14 2.5l-3.5 3.5' },
+    ],
+    className,
+  );
+}
+
+/** Upward arrow paired with an X representing Dissolve Subgroup Up. */
+export function createDissolveUpIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M5.25 13.25V3.25' },
+      { tag: 'path', d: 'M2.5 6l2.75-2.75L8 6' },
+      { tag: 'path', d: 'M10 6.75l3.5 3.5M13.5 6.75l-3.5 3.5' },
+    ],
+    className,
+  );
+}
+
+/** Clean plain X icon for close/dismiss actions. */
+export function createCloseXIcon(className?: string): SVGSVGElement {
+  return createIconSvg([{ tag: 'path', d: 'M4 4l8 8M12 4l-8 8' }], className);
+}
+
+/** Right-pointing chevron (rotate via CSS when expanded). */
+export function createChevronIcon(className?: string): SVGSVGElement {
+  return createIconSvg([{ tag: 'path', d: 'M6 4l4 4-4 4' }], className);
+}
+
+/** Small downward caret for dropdown or sort affordances. */
+export function createCaretDownIcon(className?: string): SVGSVGElement {
+  return createIconSvg([{ tag: 'path', d: 'M4.5 6.25L8 9.75l3.5-3.5' }], className);
+}
+
+/** Curved back undo arrow. */
+export function createUndoIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M4 6.5H10a3.5 3.5 0 1 1 0 7H8.5' },
+      { tag: 'path', d: 'M6.5 4L3.75 6.5 6.5 9' },
+    ],
+    className,
+  );
+}
+
+/** Crisp plus icon for add/create actions. */
+export function createPlusIcon(className?: string): SVGSVGElement {
+  return createIconSvg([{ tag: 'path', d: 'M8 3.25v9.5M3.25 8h9.5' }], className);
+}
+
+/** Minimal single-stroke 6-tooth settings gear with centered inner ring. */
+export function createGearIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: GEAR_OUTER_PATH },
+      { tag: 'circle', cx: 8, cy: 8, r: 2.1 },
+    ],
+    className,
+  );
+}
+
+/** Left-pointing back navigation arrow. */
+export function createBackArrowIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M12.5 8H3.5' },
+      { tag: 'path', d: 'M7 4.5L3.5 8 7 11.5' },
+    ],
+    className,
+  );
+}
+
+/** Magnifying glass search icon. */
+export function createSearchIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'circle', cx: 7, cy: 7, r: 4.25 },
+      { tag: 'path', d: 'M10.25 10.25L13.5 13.5' },
+    ],
+    className,
+  );
+}
+
+/** Speaker icon with a single subtle sound wave arc. */
+export function createAudioIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M3 6.5h2.25L8.25 4v8L5.25 9.5H3z' },
+      { tag: 'path', d: 'M10.5 5.75a3.2 3.2 0 0 1 0 4.5' },
+    ],
+    className,
+  );
+}
+
+/** Edit pencil icon. */
+export function createPencilIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [{ tag: 'path', d: 'M10.75 2.75l2.5 2.5-7.75 7.75H3v-2.5z' }],
+    className,
+  );
+}

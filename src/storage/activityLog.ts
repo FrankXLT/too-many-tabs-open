@@ -61,8 +61,18 @@ function isActivityEntry(value: unknown): value is ActivityEntry {
   );
 }
 
+const ACTIVE_RUN_KINDS: ReadonlySet<string> = new Set<ActiveRunKind>([
+  'organize',
+  'split',
+  'undo',
+  'verify_models',
+  'close',
+  'save_close',
+  'sync',
+]);
+
 function isActiveRunKind(value: unknown): value is ActiveRunKind {
-  return value === 'organize' || value === 'undo' || value === 'verify_models';
+  return typeof value === 'string' && ACTIVE_RUN_KINDS.has(value);
 }
 
 /** Reads and validates the session activity log (`tmto:activityLog`). */

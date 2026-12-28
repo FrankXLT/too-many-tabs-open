@@ -1,8 +1,8 @@
 {
   "name": "too-many-tabs-open",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Calm, on-demand native Chrome tab group organizer with local rules and optional Gemini API grouping.",
+  "description": "Calm Left Side Panel tab & intent manager with virtual two-level tree, Bookmark bundles, per-device sync, and optional Gemini 4 grouping.",
   "license": "MIT",
   "type": "module",
   "scripts": {

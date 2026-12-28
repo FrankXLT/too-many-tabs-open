@@ -1,170 +1,145 @@
 # Pillar 2 — Workflows & Human Experience
 
-This document describes the step-by-step human experience of Too Many Tabs Open (TMTO) across daily headless browsing, the **Wave 1 toolbar dropdown popup**, keyboard shortcuts, right-click actions, and the **Wave 3+ on-demand 380px Chrome Side Panel**. Internal module boundaries, storage schemas, and API contracts live in Pillars 3 and 4.
+This document defines the human experience of Too Many Tabs Open (TMTO) for **Wave 2 (`v0.2.0`)**: the **Left Side Panel Tab & Intent Manager**, calm at-rest rows, four custom 16px hover icons, full tab-reopen Undo, `TMTO Saved` Bookmark bundles, contextual cross-window and cross-device cherry-picking, and scoped Wave 4–5 capabilities. Technical permissions, module budgets, storage keys, and AI contracts live in `docs/SPECIFICATIONS.md`.
 
 ---
 
-## 1. Common Terms Glossary
+## 1. Terminology Glossary
 
-| Term | Meaning |
+| Term | Definition |
 | --- | --- |
-| **Native Tab Group** | Chrome's built-in collapsible colored tab group in either horizontal or vertical tab layout |
-| **Standing Category** | Long-lived anchor group (e.g., `Shopping`, `Home Lab`) paired 1:1 with a Chrome Bookmark folder |
-| **Category Description** | One-sentence semantic hint telling the organizer what belongs inside a category |
-| **Exclude Hints** | Optional note stating what does *not* belong inside a category (e.g., keeping cloud billing out of `Home Lab`) |
-| **Protected Tabs** | Pinned tabs, tabs playing audio or live calls, and user-listed local admin domains left untouched by grouping |
-| **Window Profile** | Optional label distinguishing a browser window's role (e.g., workstation, travel laptop, finance) |
-| **Assignment Provenance** | Record of whether a tab was placed into its current group by a local rule, AI grouping, or the user |
-| **Correction Ledger** | Opt-in log of manual user tab-group moves used as examples for future grouping and rule graduation |
-| **Ephemeral Pursuit** | Short-lived subgroup split off from a standing category (e.g., `Shopping - 12V Solar Panel`) carrying its parent color |
-| **Dwell Staging** | Silent local capture triggered after viewing a tab for **1500 ms**—recording search origin, opener chain, and preview image with zero cloud AI calls |
-| **Unviewed Placeholder** | Calm neutral preview box shown for a background tab not yet viewed for 1500 ms |
-| **Parked Group** | A group whose live tabs have been closed to free memory while keeping its purpose note, links, and preview snapshots ready to reopen across machines |
-| **Bookmark Baseline** | Canonical tabs stored in a standing category's paired Chrome Bookmark folder |
-| **Inspect Drawer** | Collapsed, opt-in footer disclosure inside the Side Panel showing optional diagnostics (opener links, staging status, AI mode used, sync time) |
+| **Virtual Two-Level Tab Tree** | TMTO's in-panel hierarchy (Ungrouped, 8 one-word Categories, and nested Intent Subgroups) that keeps real Chrome tabs sorted contiguously without creating native Chrome Saved Tab Groups or closed-group zombie chips |
+| **Category** | Level-1 anchor bucket (default 8 one-word categories: `Productivity`, `Inbox`, `Social`, `Shopping`, `Finance`, `Research`, `Media`, `Travel`), each identified by an accent dot and paired with a `TMTO Saved` Bookmark folder |
+| **Intent Subgroup** | Level-2 task cluster nested inside a Category (for example, `12V Solar Panel` inside `Shopping`), created via **Split into Intents** or restored from a multi-tab Bookmark bundle |
+| **Loose Tab** | A new blank tab opened via the top-bar **`+`** button that stays in **Ungrouped** by bypassing automatic opener inheritance |
+| **Protected Tabs** | Pinned tabs, tabs actively playing audio, and user-listed domains left untouched by organize, split, save-and-close, and close actions |
+| **Saved Bundle** | A timestamped subfolder under Chrome's `Other Bookmarks / TMTO Saved / <Category>` created when running **Save and Close** on a Category or Subgroup |
+| **Other Windows and Devices** | Contextual collapsible row at the bottom of an active Category surfacing matching tabs from other local windows, other synced computers, and saved Bookmark bundles |
+| **Saved and Other Devices Rollup** | Pinned collapsible footer listing only categories with zero open tabs in the current window that have saved bundles or remote device tabs |
+| **Device Label** | Editable human name for the current browser profile (e.g., `Workstation`, `Travel Laptop`) shown on cross-device tab matches |
+| **Undo Toast & 5-Step Ring** | Dark inline notification bar below the search box paired with a 5-step session history capable of restoring tab positions, reopening closed tabs into exact Categories/Subgroups, and removing newly created Bookmark folders |
+| **Dwell Staging *(Wave 4)*** | Optional background context capture after viewing a tab for `1500 ms` (search origin, opener chain, and compact preview thumbnail) |
+| **Correction Ledger *(Wave 5)*** | Dormant opt-in log of manual tab drags across Categories used for prompt grounding and 3-repeat rule graduation |
 
 ---
 
-## 2. Visual & Interaction Principles (Calm Daylight Native Chrome)
+## 2. Visual & Interaction Principles (Calm Daylight Chrome)
 
-- **Native Chrome Tabs Primary (95% Daily Use):** Wave 1 opens only a tiny toolbar dropdown popup on click. Starting in Wave 3, the **380px Chrome Side Panel** stays closed during ordinary browsing, occupying zero screen width and zero background UI memory until opened.
-- **Calm Daylight Material Aesthetic:** Clean white and soft-neutral surfaces matching native Chrome menus, crisp hairline dividers, dark neutral text, and Chrome's own 9 tab-group swatch dots for identity.
-- **Form & Label Hygiene:** Every input, dropdown, and toggle carries a visible label; disabled buttons remain readable (`>= 3:1` contrast) with a brief inline reason explaining why the action is gated (e.g., *"Add a Gemini API key to enable AI grouping"*).
-- **Hard Visual Exclusions:**
-  - Zero dark-slate SaaS gradients or promotional banners.
-  - Zero colored pill-badge clutter, streak counters, chrome emojis, or guilt messages ("You have too many tabs!").
+- **Side Panel First (`Alt+Shift+G` or Toolbar Click):** Clicking the TMTO toolbar icon or pressing **`Alt+Shift+G`** toggles the native Chrome Side Panel. Users can dock it on the left via Chrome **Settings -> Appearance -> Side panel position**.
+- **Zero Native Group Zombie Chips:** Organizing tabs sorts real Chrome tabs contiguously in the browser strip inside TMTO's virtual tree without invoking native Chrome Tab Groups. A one-click **Ungroup Native Strip** helper in Settings flattens any legacy native tab groups.
+- **Calm At-Rest Rows (`28px` Tab Rows):** Each open tab renders as a compact `28px` row showing a favicon (with a crisp letter fallback), title, active blue left indicator bar, and audio indicator. Single-click focuses the tab; middle-click or the hover `X` closes it; drag-and-drop reorders or moves tabs across Categories and Subgroups; newly middle-clicked tabs automatically inherit their opener's Category and Subgroup unless opened via **`+`**.
+- **Zero-Clutter Headers & Four Custom 16px Hover SVG Icons:** Category and Subgroup headers display **zero action buttons at rest** and reveal three `16px` inline SVG controls on hover or keyboard focus:
+  - **Sideways Left-to-Right Two-Headed Fork (`Split into Intents`):** Category header action splitting mixed tabs into Intent Subgroups.
+  - **Single-Stroke Bookmark Ribbon with Corner `X` (`Save and Close`):** Category or Subgroup header action archiving non-protected tabs to `Other Bookmarks / TMTO Saved / <Category>` and closing them.
+  - **Upward Arrow with `X` (`Dissolve Subgroup Up`):** Subgroup header action promoting all tabs back up into the parent Category.
+  - **Plain `X` (`Close`):** Category or Subgroup header action closing its non-protected open tabs.
+- **Surface Exclusions:**
+  - Zero dark-slate SaaS gradients, promotional banners, streak counters, or guilt messages.
   - Zero floating overlays injected onto web pages.
-- **Progressive Disclosure:** Primary views show only group names, tab previews, and calm inline actions (**Group Tabs**, **Split by intent**, **Park**, **Reload baseline**, **+** bookmark promote, **Undo**). Diagnostics live solely inside the collapsed **Inspect** footer disclosure; overflow actions live in lightweight dismissible menus.
+  - Zero `window.confirm` dialogs; destructive resets use inline two-step confirmations.
 
 ---
 
-## 3. Daily Headless Controls (Wave 3+, Side Panel Closed)
+## 3. Side Panel Surface & Action Flow
 
-Users stay inside native Chrome horizontal or vertical tabs using three low-friction surfaces:
-
-1. **Keyboard Shortcuts (4 Bound Shortcuts Max):**
-   - **Split active group by intent** *(Wave 4)* — splits the current tab's group in place.
-   - **Park active group** *(Wave 3)* — saves snapshot and closes live tabs in the current group.
-   - **Reload active group baseline** *(Wave 2/3)* — resets standing category to its Bookmark folder tabs (prompts confirmation when unsaved tabs exist).
-   - **Toggle Side Panel** *(Wave 3)* — opens or closes the on-demand 380px panel.
-2. **Right-Click Page / Tab Context Menu *(Wave 3+)*:**
-   - **Split this group by intent**
-   - **Park this group**
-   - **Promote tab to category bookmarks (+)**
-   - **Reload category baseline**
-3. **Toolbar Icon Quiet Counter:**
-   - Displays a quiet neutral numeric count of **unsaved tabs** in the current window once Bookmark baselines activate (empty when matching baseline).
+```mermaid
+flowchart TD
+    Top["Top Bar: Split-Caret Organize | Undo (Badge) | + Loose Tab | Gear Settings"] --> Search["Live Search: Open Tabs + Other Windows + Other Devices + Saved Bundles"]
+    Search --> Toast["Dark Inline Undo Toast (Reopen Closed Tabs + Rollback Bookmarks)"]
+    Toast --> Tree["Virtual Two-Level Tab Tree"]
+    Tree --> Ungrouped["Ungrouped Section (28px Tab Rows)"]
+    Tree --> Cat["Category Header (Hover: Fork Split | Ribbon Save+Close | X Close)"]
+    Cat --> Sub["Subgroup Header (Double-Click Rename | Hover: Up-Arrow Dissolve | Ribbon Save+Close | X Close)"]
+    Cat --> Context["Contextual Dropdown: Other Windows and Devices (14px Checkboxes + Pull / Open / Restore)"]
+    Tree --> Rollup["Pinned Footer: Saved and Other Devices (Zero-Open-Tab Categories Only)"]
+    Top -->|Gear Toggle| Settings["Settings & Activity View: Categories | Gemini 4 Key & Models | Device Label | Protected Domains | Ungroup Native Strip | Activity Log"]
+```
 
 ---
 
-## 4. Workflows Tagged by Target Wave (`WF-01` – `WF-06`)
+## 4. Workflows by Target Wave (`WF-01` – `WF-06`)
 
 | Workflow | Target Wave | Surface | Summary |
 | --- | --- | --- | --- |
-| **`WF-05`** | **Wave 1 (MVP)** | Three-tab toolbar dropdown popup | `420×580px` popup — Tab 1 (**Organize**): Freedom mode, split-action **Organize Ungrouped** caret, **Undo**, compact 8-category checklist, **+ Add Category** / **Reset defaults**; Tab 2 (**Gemini & Rules**): API key, **Verify and Load Models** (Helium-first Gemini 4 text-generation models), protection toggles, **Protected Domains**; Tab 3 (**Activity**): live dot indicator, chronological session feed, **Clear** |
-| **`WF-04`** | **Wave 2** | Popup / Options + Drive | Synced categories & rules + 1:1 Bookmark folder pairing, promote (`+`), Reload baseline |
-| **`WF-03`** | **Wave 3** | On-demand 380px Side Panel | Park Group to Drive & 1-click cross-machine reopen |
-| **`WF-01`** | **Wave 4** | Background + Side Panel | Silent zero-token 1500 ms dwell staging, opener chains, unviewed placeholders |
-| **`WF-02`** | **Wave 4** | Hotkey / Menu / Side Panel | Color-matched **Split by intent** (on-device Nano first, batched Flash fallback) |
-| **`WF-06`** | **Wave 5** | Background + Side Panel | Opt-in manual-drag self-correction ledger & 3-move rule graduation |
+| **`WF-05`** | **Wave 1 *(Shipped `v0.1.0`)*** | Toolbar dropdown popup | Three-tab `420×580px` popup (**Organize**, **Gemini & Rules**, **Activity**) — superseded in **Wave 2** by the Left Side Panel |
+| **`WF-03`** | **Wave 2 (`v0.2.0`)** | Left Side Panel | Virtual two-level tab tree, top-bar organize/undo/loose-tab/settings controls, calm at-rest rows, hover icons, full tab-reopen Undo toast |
+| **`WF-02`** | **Wave 2 (`v0.2.0`)** | Category hover fork icon | **Split into Intents** using Gemini 4 Helium (`MINIMAL` thinking) with local domain/title fallback *(Wave 4 adds on-device AI priority)* |
+| **`WF-04`** | **Wave 2 (`v0.2.0`)** | Bookmarks & Chrome Sync | `Save and Close` to `TMTO Saved`, contextual **Other windows and devices** cherry-picker, `Restore` / `Restore and clear`, `Saved and Other Devices` footer rollup, debounced per-device sync |
+| **`WF-01`** | **Wave 4 *(Planned)*** | Background + Side Panel | Optional zero-token `1500 ms` dwell staging, search origin capture, and compact tab preview thumbnails |
+| **`WF-06`** | **Wave 5 *(Planned, Dormant)*** | Background + Settings | Opt-in manual drag correction tracking, prompt grounding, and 3-repeat deterministic rule graduation |
 
-### `WF-05` — Three-Tab Toolbar Dropdown Popup MVP *(Wave 1)*
+### `WF-03` — Left Side Panel Tab & Intent Manager *(Wave 2)*
 
-**Goal:** Deliver immediate, debuggable tab grouping on Day One without any Side Panel, background dwell capture, or Google Drive sign-in.
+1. **Open & Dock:** Clicking the toolbar button or pressing **`Alt+Shift+G`** toggles the Side Panel. Chrome's **Appearance -> Side panel position** docks TMTO along the left edge beside the vertical or horizontal tab strip.
+2. **Top Bar & Live Search:**
+   - **Split-Caret Organize Button:** Primary click runs **Organize Window** (or **Organize All Windows** when switched via the caret menu), assigning eligible tabs into the 8 Categories and sorting the real Chrome tab strip contiguously.
+   - **Undo Button & Step Badge:** Shows remaining steps (`0–5`); clicking reverses the latest action.
+   - **`+` Loose Tab Button:** Opens a new blank tab inside **Ungrouped** and disables automatic opener inheritance for that window briefly so quick lookups do not hijack the active Category.
+   - **Gear Button:** Toggles the in-panel **Settings & Activity** view containing the Categories editor (`+ Add Category`, inline description/exclude hints edit, **Reset defaults** with inline **Confirm reset** / **Cancel**), Gemini 4 API key + **Verify and Load Models** (defaulting to **Helium**), freedom-mode selector, editable **Device Label** + **Sync Now**, **Ungroup Native Strip** migration button, protection toggles & **Protected Domains**, and the live **Activity** feed (up to `60` entries with **Clear**).
+   - **Live Search Input:** Filters open tabs in the current window alongside matches in other local windows, other synced devices, and `TMTO Saved` Bookmark bundles in real time.
+3. **Calm At-Rest Rows & Header Controls:**
+   - Tab rows (`28px`) show favicon/letter fallback, title, active blue left bar, and audio badge. Clicking focuses; middle-clicking or clicking hover `X` closes; dragging reorders tabs or moves them across Categories/Subgroups.
+   - Category headers reveal **Split into Intents** (fork), **Save and Close** (ribbon-X), and **Close** (`X`) only on hover/focus.
+   - Subgroup headers support **double-click inline rename** (`2–36` characters) and reveal **Dissolve Subgroup Up** (upward arrow-X), **Save and Close** (ribbon-X), and **Close** (`X`) on hover/focus.
+4. **Full Tab-Reopen Undo Toast & 5-Step Ring:**
+   - Destructive or multi-tab operations (**Organize**, **Split into Intents**, **Dissolve Subgroup Up**, **Close**, **Save and Close**) display a dark inline **Undo** toast bar directly beneath the search input.
+   - Triggering **Undo** restores virtual tree membership and tab positions, **reopens closed tabs** back into their exact Category and Subgroup, and **deletes newly created Bookmark bundle folders** when reversing **Save and Close**.
+5. **Empty / Missing Key / Protected States:**
+   - Missing or unverified Gemini key keeps local fast-rule matching and manual drag-and-drop fully usable with a readable inline notice in Settings.
+   - Protected tabs (pinned, active audio, or matching **Protected Domains**) are never moved or closed by organize, split, save-and-close, or close actions.
 
-1. **Open Popup:** Clicking the TMTO toolbar icon opens a fixed **`420×580px`** native Chrome dropdown organized into three balanced single-line tabs: **Organize**, **Gemini & Rules**, and **Activity** (carrying a live dot indicator while a background run is active).
-2. **Tab 1 — Organize:**
-   - **Top Action Bar:** Holds one compact freedom-mode dropdown (**Balanced** default, **Strict**, or **Flexible**), one split-action primary button reading **Organize Ungrouped** with a right-hand down-caret menu switching the button mode across **Organize Ungrouped**, **Clean This Window**, and **Clean All Windows** (clicking the main button runs immediately), and one **Undo** button beside it.
-   - **Category Checklist & Footer:** Uses compact `15–16px` desktop checkboxes so all eight all-enabled one-word default categories across all eight chromatic Chrome tab-group colors fit with zero vertical scrollbar at `420×580px`: **Productivity** [blue], **Inbox** [cyan], **Social** [pink], **Shopping** [orange], **Finance** [green], **Research** [purple], **Media** [red], and **Travel** [yellow]. Each row carries a checkbox toggle, color swatch dot, and inline edit pencil (for label, description, and exclude hints). Below the list sits one footer row with **`+ Add Category`** on the left and a subtle inline **`Reset defaults`** button across from it; clicking **`Reset defaults`** opens an inline two-step confirmation (**`Confirm reset`** / **`Cancel`**, never `window.confirm`) that restores the eight default categories and logs an entry to **Activity**.
-3. **Tab 2 — Gemini & Rules:**
-   - **Key & Live Model Discovery:** Masked, labeled Gemini API key field (stored locally only) paired with a **Verify and Load Models** button that checks the key live, strictly filters to **Gemini 4 text-generation models** (Helium, Hydrogen, Carbon, Neon; excluding Gemini 1.x/2.x/3.x, deprecated `gemini-4-argon`, non-Gemini families, media/live/vision/robotics/computer-use/research/tuning variants, and duplicate `-latest`/dated aliases; re-filtered on cache read), sorts fastest-first (**Helium** [`Fastest default · Minimal thinking`], **Hydrogen** [`Fast · Low thinking`], **Carbon** [`Balanced · Low thinking`], **Neon** [`Deep reasoning · Low thinking`]) while caching locally, defaults to `gemini-4-helium` (**Fastest default · Minimal thinking**), automatically migrates legacy non-Gemini-4 saved selections to `gemini-4-helium`, and populates the live **Model Selector** dropdown. No Google sign-in prompt appears.
-   - **Protection Toggles & Protected Domains:** Matching `15–16px` protection-toggle checkboxes and an editable **Protected Domains** list confirming pinned tabs, active audio/call tabs, and user-protected local admin domains stay untouched.
-4. **Tab 3 — Activity:**
-   - **Chronological Progress Feed:** Displays up to `60` session entries in chronological timestamped order with a **Clear** button, showing window scan counts, chosen model, active thinking tier (`MINIMAL` or `LOW`), freedom mode, `MINIMAL` -> `LOW` HTTP 400 fallback retry or plain-JSON schema retry if triggered, plan elapsed ms and group counts, applied groups, exact sanitized API error details on fallback, model verification, category default resets, and Undo restores.
-5. **Background Worker Execution, Wire Payload Hygiene & Current-Group Gravity:** Organize, Undo, and model verification execute in the background service worker (`25s` timeout, lowest Gemini 4 thinking tier—`MINIMAL` on Helium and `LOW` on Hydrogen/Carbon/Neon/other Gemini 4—with automatic HTTP 400 `MINIMAL` -> `LOW` fallback plus a single plain-JSON schema retry within the `25s` timeout, thought-part skipping, and markdown fence stripping) so closing the popup mid-run never aborts an active request. Before transmitting tab cues to Gemini, TMTO scrubs URL secrets and email addresses in tab titles to `redacted`, omits titles that merely duplicate the page's subdomain host, and omits redundant neighboring-tab domains when adjacent tabs are already listed consecutively in the same window. Grouping shows *"Grouping..."* inline, uses existing manual Chrome Tab Groups as valid destination targets alongside checked categories, and obeys the chosen freedom mode (**Strict**: checked categories + existing manual groups only; **Balanced**: at most 1–2 new topic groups when 3+ leftover tabs share a topic; **Flexible**: new topic groups of 2+ tabs). **Clean This Window** and **Clean All Windows** apply **Current-Group Gravity**, keeping already-grouped tabs put unless directly contradicted (e.g., a tutorial video inside `Productivity` stays put while a stray bank tab moves to `Finance`).
-6. **5-Step Undo:** Clicking **Undo** reverses the most recent grouping pass (up to 5 steps per browser session), restoring original tab groups, titles, colors, order, and collapsed state.
-7. **Empty / Missing Key / Error States:**
-   - Missing or invalid API key shows a calm inline verification error on Tab 2 and keeps local rules usable (*"Verify your Gemini API key or run local rules"*).
-   - Empty window with zero eligible tabs displays *"No ungrouped tabs to organize."* with a readable disabled button.
-   - Offline or quota errors show a calm inline fallback notice without closing or losing any tab.
+### `WF-02` — Split into Intents *(Wave 2, Wave 4 Local AI Enhancement)*
 
-### `WF-04` — Reload Baseline & Bookmark Synergy *(Wave 2)*
+1. **Trigger:** Hover a crowded Category header (such as `Shopping` or `Research`) and click the sideways two-headed fork icon (**Split into Intents**).
+2. **Grouping Execution:** TMTO runs in the background worker using Gemini 4 Helium (`MINIMAL` thinking) over the Category's non-protected tabs, or falls back seamlessly to local domain and title clustering when offline or unconfigured.
+3. **In-Panel Result:** Tabs inside the Category cluster into named Intent Subgroups (e.g., `12V Solar Panel`, `27in OLED Monitor`) and reorder contiguously inside that Category's slice of the Chrome tab strip.
+4. **Adjustment & Reversal:** Users can double-click a Subgroup title to rename it, drag tabs between Subgroups, click **Dissolve Subgroup Up** (upward arrow-X) to merge tabs back into the parent Category, or click **Undo** on the dark inline toast.
+5. **Wave 4 Enhancement:** When Chrome Built-in AI (`LanguageModel`) is available on desktop, Wave 4 evaluates local dwell context before falling back to batched Gemini 4 requests.
 
-**Goal:** Sync category descriptions and domain rules across machines, promote worthwhile discoveries into permanent Bookmarks, and reset noisy standing categories back to a canonical baseline.
+### `WF-04` — Bookmark Bundles, Cross-Source Cherry-Pick & Per-Device Sync *(Wave 2)*
 
-1. **1:1 Pairing:** Every standing category (e.g., `Shopping`, `Home Lab`) maps directly to a Chrome Bookmark folder of the same name.
-2. **Promote a New Tab (`+`):** Hovering or viewing a worthwhile tab reveals a compact **bookmark-plus (`+`)** control. Clicking it saves the tab permanently into the paired Chrome Bookmark folder, updates the unsaved counter, and confirms inline (*"Saved to Shopping bookmarks"*).
-3. **Reload Baseline:** When a standing category fills with drifted rabbit-hole tabs, the user triggers **Reload baseline**.
-4. **Safety Check:** If unsaved or protected tabs are present, TMTO presents an inline confirmation showing the count of unsaved tabs (*"Close 6 unsaved tabs and restore 4 baseline tabs?"*) with two options: **Park unsaved first** *(Wave 3+)* or **Reload anyway**. Pinned tabs, active audio/call tabs, and protected local admin domains remain open and untouched (add muted video-call domains to **Protected tabs** if desired).
-5. **Baseline Respawn:** Confirming closes only eligible drifted tabs inside that standing category and respawns canonical tabs straight from the paired Bookmark folder.
-6. **Empty Bookmark Folder Edge Case:** If the paired Bookmark folder has zero URLs, TMTO refuses to close live tabs blindly and displays an inline prompt to promote a tab or choose a populated folder.
+1. **Save and Close (`TMTO Saved`):** Clicking the bookmark-ribbon-`X` icon on a Category or Subgroup writes non-protected tabs into `Other Bookmarks / TMTO Saved / <Category> / <Bundle>` and closes those live tabs, displaying the dark inline **Undo** toast.
+2. **Contextual "Other windows and devices" Dropdown:** Every active Category with matching external items displays a muted expandable footer row with a total count badge, `14px` selection checkboxes, and three source groups:
+   - **Other Local Windows:** Lists tabs grouped under the same Category in other open Chrome windows with **Pull here** (single tab) and **Pull all** / selected actions that move live tabs into the current window and Category.
+   - **Other Computers:** Lists redacted open tabs synced from other devices (tagged with their **Device Label**) with **Open here** and **Open selected** actions.
+   - **Saved Bookmark Bundles:** Lists subfolders under `Other Bookmarks / TMTO Saved / <Category>` with **Restore** (reopens a single tab while keeping the bookmark) and **Restore and clear** (recreates an Intent Subgroup automatically when restoring `2+` tabs and removes the consumed bookmarks/folder).
+3. **Bottom "Saved and Other Devices" Rollup:** A pinned collapsible footer lists **only** categories that currently have `0` open tabs in this window while holding saved Bookmark bundles or remote device tabs, keeping active workspace rows focused.
+4. **Anti-Fracturing Chrome Sync:** Shared Category definitions and per-device open tab snapshots sync automatically through Chrome's built-in profile sync on a `30s` debounce (scrubbing URL secrets and emails; Gemini API keys never leave local device storage).
 
-### `WF-03` — Park Group & Cross-Machine Reopen *(Wave 3)*
+### `WF-05` — Three-Tab Toolbar Dropdown Popup *(Wave 1 Baseline, `v0.1.0`)*
 
-**Goal:** Introduce the on-demand **380px Side Panel**, free workstation RAM when pausing a pursuit, and resume it on a travel laptop without cross-machine window collisions.
+Shipped at commit `5ee7c1b` as the `420×580px` three-tab popup (**Organize**, **Gemini & Rules**, **Activity**) using native Chrome Tab Groups. Superseded in **Wave 2 (`v0.2.0`)** by the Left Side Panel virtual two-level tree (`WF-03`), while retaining the **Ungroup Native Strip** helper in Settings to migrate existing native Chrome groups.
 
-1. **Trigger:** User clicks **Park** (Side Panel row action, right-click menu, or keyboard shortcut) on `Shopping - 12V Solar Panel`.
-2. **Optional Purpose Note:** User can add or accept a one-line purpose note (e.g., *"Comparing 10W vs 20W kits with LiFePO4 controller"*).
-3. **Memory Reclaim & Save:** TMTO persists the purpose note, tab links, parent category, color, and available snapshots locally and to per-file Google Drive storage, **then** closes only non-protected live tabs after local persistence succeeds (pinned, active audio/call, and protected-domain tabs stay open with an inline note).
-4. **Travel Laptop Discovery:** Opening the Side Panel on the travel laptop lists `Shopping - 12V Solar Panel` under **Parked Groups** with its swatch dot, tab count, thumbnail strip (populated once Wave 4 previews exist), last-active time, and purpose note. Active workstation windows never collide here.
-5. **One-Click Reopen:** Clicking **Reopen** recreates the native Chrome Tab Group with the exact parent color and restores saved tabs without overwriting the other machine.
-6. **Offline / Save Failure Guard:** If Google Drive is unreachable when parking, the snapshot stays safely queued locally, and a calm inline notice reads *"Parked locally — syncs when online."*
+### `WF-01` — Silent Zero-Token Dwell Staging *(Wave 4, Planned)*
 
-### `WF-01` — Silent Zero-Token Dwell Staging *(Wave 4)*
+1. **Dwell Capture (`1500 ms`):** Staying on an active tab for `1500 ms` records parent search query, opener ancestry, and—when the optional host permission toggle is enabled—a compact local preview thumbnail.
+2. **Placeholder State:** Background tabs not yet viewed for `1500 ms` display a neutral unviewed placeholder card with favicon and title.
+3. **Restricted Pages:** Browser-internal or restricted URLs render favicon, title, and origin without errors.
 
-**Goal:** Capture browsing context locally so future splits and parked groups retain meaning—at zero cloud AI cost and zero UI clutter.
+### `WF-06` — Opt-In Drag Correction & Rule Graduation *(Wave 5, Dormant)*
 
-1. **Normal Browsing:** User works inside a native group such as `Shopping`, runs a search (e.g., `"12v trailcam solar panel kit"`), and middle-clicks five result tabs into the background.
-2. **Zero Cloud Activity:** No cloud AI request fires, no sidebar opens, and no tab moves.
-3. **Unviewed State:** Background tabs not yet focused for 1500 ms display a **calm unviewed placeholder** thumbnail (neutral outline with favicon and page title) if the user opens the Side Panel early.
-4. **Dwell Capture at 1500 ms:** Staying on a tab for **1500 ms** records its parent search query, opener relationship, and—if automatic visual previews are opted in—a compact visible-page thumbnail locally.
-5. **Restricted Page Handling:** On browser-internal or restricted pages where previews are unavailable, TMTO shows a neutral card with favicon, title, and origin without flashing errors.
-6. **Empty Window State:** Opening the Side Panel in an empty window displays one calm prompt offering two direct actions: **Open a Bookmark folder** or **Restore a parked group**.
-
-### `WF-02` — On-Demand Split by Intent *(Wave 4)*
-
-**Goal:** Untangle mixed pursuits inside one crowded group into color-matched subgroups with instant Undo and safe offline degradation.
-
-1. **Trigger:** Inside a crowded `Shopping` group containing 12V solar kit tabs and 27-inch OLED monitor tabs, the user invokes **Split by intent** via keyboard shortcut, right-click menu, or Side Panel button.
-2. **In-Progress Feedback:** Button text updates gently to *"Grouping..."* without blocking scrolling or hiding tabs.
-3. **On-Device First (Zero Token Cost):** On eligible desktop Chrome installations, Chrome Built-in AI evaluates staged titles, domains, and parent search queries locally.
-4. **Batched Cloud Fallback:** If on-device AI is unavailable and a Gemini API key is configured, TMTO executes **one batched request** covering the group's staged metadata.
-5. **Color-Matched Result:** Chrome splits tabs into sibling native Tab Groups sharing `Shopping`'s color: `Shopping`, `Shopping - 12V Solar Panel`, and `Shopping - 27in OLED Monitor`.
-6. **One-Click Undo:** An inline **Undo last split** link appears inside the Side Panel header (backed by the same 5-step session Undo ring).
-7. **Offline or Quota Fallback:** If offline, out of quota, or unconfigured, **zero tabs are closed or lost**. A calm inline notice reads *"Using local domain & search grouping (AI unavailable)."* and clusters tabs using local rules and opener chains—still supporting **Undo**.
-8. **Optional Inspect Drawer:** Expanding the collapsed **Inspect** footer shows which engine grouped the tabs (On-Device / Flash / Local Rules), tabs moved, and opener-chain edges.
-
-### `WF-06` — Opt-In Self-Correction & Rule Graduation *(Wave 5, Dormant Until Enabled)*
-
-**Goal:** Let users teach TMTO their personal category boundaries by dragging misplaced tabs inside native Chrome—without writing URL rules or regexes.
-
-1. **Dormant by Default:** Before Wave 5 is enabled in Settings, manual tab drags record nothing.
-2. **Human Drag Detection:** Once enabled, dragging a tab that TMTO previously grouped from one standing category group (e.g., `Home Lab`) into another (e.g., `Finance`) logs one compact correction entry (domain, path prefix, title keywords, parent search query, source category, destination category). Extension-initiated moves and Undo operations are never miscounted as user corrections.
-3. **Subtle Feedback Only:** Zero popup interruptions appear on drag. Expanding the optional **Inspect** footer or opening Settings shows recent corrections with a **Remove** link if a drag was temporary.
-4. **Prompt Grounding:** Subsequent Gemini grouping requests automatically include recent human corrections as compact few-shot boundary examples.
-5. **Rule Graduation at 3 Repeats:** After **three repeated identical corrections** (same site/pattern moved from `A` to `B`), a calm one-line prompt appears next time the popup or Side Panel opens: *"Always group `billing.example.com` under Finance? [Save Rule] [Not now]"*.
-6. **Zero-Token Fast Rule & Reversal:** Clicking **Save Rule** promotes the pattern into an instant zero-token deterministic rule synced across machines *(Wave 2+ Drive)*; users can delete graduated rules anytime in Settings.
+1. **Dormant by Default:** Manual tab drags inside the Side Panel move tabs without recording training entries until Wave 5 is enabled in Settings.
+2. **3-Repeat Graduation:** Once opted in, three repeated manual corrections moving the same site pattern from Category `A` to Category `B` present a one-line inline graduation prompt (`Save Rule` / `Not now`) to promote the pattern into a deterministic local rule.
 
 ---
 
-## 5. Responsive Verification Matrix (`WF-01` – `WF-06`)
+## 5. Responsive Verification Matrix (`390px` / `900px` / `1440px`)
 
-Every Wave 1+ UI change is verified across three viewports and all critical interaction states using headless DOM geometry checks (`0px` horizontal overflow, visible unclipped controls, zero console errors) plus 1:1 screenshots saved outside the repo.
+Every Wave 2+ UI release is verified across three viewport widths using headless DOM geometry checks (`0px` horizontal overflow, visible unclipped controls, zero console errors).
 
-| Workflow | `390px` Popup / Side Panel | `900px` Split View | `1440px` Desktop / Options |
+| Workflow | `390px` Side Panel | `900px` Split View | `1440px` Wide View |
 | --- | --- | --- | --- |
-| **`WF-05` Popup MVP *(W1)*** | Fixed `420×580px` three-tab popup (**Organize**, **Gemini & Rules**, **Activity** with live dot): Tab 1 fits freedom dropdown, split-action **Organize Ungrouped** caret, **Undo**, all 8 one-word categories via compact `15–16px` desktop checkboxes (swatch, pencil), and the **`+ Add Category`** / **`Reset defaults`** footer row (`Confirm reset` / `Cancel` inline confirm) with zero vertical scrollbar; Tab 2 fits matching `15–16px` protection toggles, API key, **Verify and Load Models**, live model select, and **Protected Domains**; Tab 3 fits chronological feed (up to `60` entries) and **Clear** with zero overflow | Options/settings editor wraps category descriptions + exclude hints into 1–2 readable columns with labeled controls and readable disabled states | Centered calm settings sheet listing all 8 all-enabled one-word default categories, freedom/scope defaults, cached models, and protected domains |
-| **`WF-04` Reload Baseline *(W2)*** | Compact row showing paired Bookmark folder, unsaved count, **+** button, and **Reload baseline**; inline confirm fits inside 390px | Inline bookmark promotion confirmation and empty-folder warning align with zero clipped labels or inputs | Side-by-side Standing Categories vs. Paired Bookmark Folders matrix with baseline tab list |
-| **`WF-03` Park & Reopen *(W3)*** | Stacked Parked Group cards showing swatch dot, title, 1-line purpose note, last-active timestamp, thumbnail strip, and **Reopen** button; offline-queued notice inline | 2-column Parked Group grid; `Reopen` and overflow menu stay unclipped inside card bounds; single-row sticky header | Multi-column Parked Group library with purpose notes, origin machine label (plain text, zero SaaS badges), and **Reopen** / archive menu |
-| **`WF-01` Dwell Staging *(W4)*** | Single-column active group list; 2-col preview grid; unviewed placeholders align evenly; empty-window prompt fits above fold; collapsed **Inspect** footer | Fluid 2–3-col preview grid; header stays `< 12%` height; fixed aspect ratio placeholders | Centered calm column with multi-col thumbnail strip; onboarding empty state; **Inspect** footer collapsed by default |
-| **`WF-02` Split by Intent *(W4)*** | Single-row **Split by intent** action; post-split **Undo** link and offline/quota notice wrap cleanly at 390px with zero pill clutter | Side-by-side parent + split child group sections with matching Chrome swatch dots; **Undo** visible above fold | Full grouped comparison view showing `Shopping` and color-matched subgroups + expandable **Inspect** opener details |
-| **`WF-06` Self-Correction *(W5)*** | Compact inline graduation banner (`Save Rule` / `Not now`) fits cleanly inside 390px; recent corrections list stays inside collapsed disclosure | Correction ledger table wraps path/domain cleanly with visible **Remove** / **Graduate** actions and zero horizontal scroll | Full Settings ledger view showing source -> target corrections, repeat counts, graduated status, and one-click rule removal |
+| **`WF-03` Side Panel Tree *(W2)*** | Single-column top bar (`Organize` split-caret, `Undo` badge, `+`, `Gear`), live search, dark Undo toast, `28px` tab rows, calm zero-button headers revealing 3 `16px` hover icons, Settings & Activity drawer (`<= 60` entries) with `0px` horizontal overflow | Two-column Settings grid for Category descriptions and Protected Domains; tree rows keep readable title truncation and full hover icon hit targets | Wide desktop inspection layout with aligned tree hierarchy, inline subgroup rename field, and unclipped Activity timestamp rows |
+| **`WF-02` Split into Intents *(W2/W4)*** | Fork hover icon triggers background split; Subgroup headers indent cleanly under parent Category with inline double-click rename and `Dissolve Subgroup Up` icon | Parent Category and nested Subgroup headers display contiguous tab ordering and inline Undo toast below search | Full multi-subgroup tree comparison with Settings Activity log showing model tier (`MINIMAL`) and elapsed ms |
+| **`WF-04` Cherry-Pick & Sync *(W2)*** | Expandable **Other windows and devices** row wraps checkboxes, device labels, **Pull here**, **Open here**, **Restore**, and **Restore and clear** cleanly inside `390px`; **Saved and Other Devices** rollup pinned at bottom | Cross-window, cross-device, and Bookmark bundle sections align with `14px` checkboxes and unclipped bulk action buttons | Full cross-device matrix showing zero-open-tab rollup categories alongside active Category cherry-pick lists |
+| **`WF-01` Dwell Staging *(W4)*** | Neutral unviewed placeholder cards and restricted-URL fallback fit inside single-column Side Panel | 2-column thumbnail preview strip with fixed aspect ratio and `< 12%` sticky header | Multi-column preview grid with collapsed diagnostics disclosure |
+| **`WF-06` Self-Correction *(W5)*** | Compact one-line graduation banner (`Save Rule` / `Not now`) wraps cleanly inside `390px` | Correction ledger rows wrap domain/path stems with visible **Remove** / **Graduate** actions | Full Settings ledger table with repeat counts and rule status |
 
 ### State Coverage Checklist
-- [ ] **Missing / invalid Gemini key** *(W1+)* — readable disabled state or local-rule fallback notice
-- [ ] **Protected tabs untouched** *(W1+)* — pinned, audio/call, and protected admin domain count shown
-- [ ] **5-step Undo ring** *(W1+)* — covers both Wave 1 category grouping and Wave 4 intent splits
-- [ ] **Empty window & empty Bookmark folder** *(W2–W4)* — calm guidance, zero blind tab closing
+- [x] **Missing / invalid Gemini key** *(W1+)* — readable inline verification notice in Settings; local rules and manual tree remain usable
+- [x] **Protected tabs untouched** *(W1+)* — pinned, audio, and protected domain tabs excluded from organize, split, save-and-close, and close
+- [x] **5-step Undo ring & reopen toast** *(W2)* — restores virtual tree, reopens closed tabs into exact Category/Subgroup, removes Undo-targeted Bookmark folders
+- [x] **Empty / zero-open-tab Categories** *(W2)* — hidden from active tree and surfaced only inside **Saved and Other Devices** rollup when bundles or remote tabs exist
+- [x] **Offline / quota fallback** *(W1–W2)* — zero lost or closed tabs; local rule fallback and debounced background sync retry notice
 - [ ] **Unviewed tab & restricted URL** *(W4)* — neutral placeholder card, zero console errors
-- [ ] **Offline / quota fallback** *(W1–W4)* — zero lost or closed tabs, calm inline notice
-- [ ] **Inspect drawer & Wave 5 dormant default** *(W3–W5)* — collapsed by default; zero drag logging until enabled
+- [ ] **Wave 5 dormant default** *(W5)* — zero drag correction logging until explicitly enabled

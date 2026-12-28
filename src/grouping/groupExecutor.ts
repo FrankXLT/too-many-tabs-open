@@ -468,8 +468,8 @@ async function restoreGroupsAndIndices(
 }
 
 /** Reverses the most recent organize/clean batch using the session Undo ring buffer. */
-export async function undoLastGrouping(): Promise<{ restoredTabs: number; remainingSteps: number; skippedClosedTabs: number }> {
-  const lockToken = await acquireMutationLock();
+export async function undoLastGrouping(heldLockToken?: string): Promise<{ restoredTabs: number; remainingSteps: number; skippedClosedTabs: number }> {
+  const lockToken = heldLockToken ?? await acquireMutationLock();
   if (!lockToken) {
     await logStep('Undo skipped — another tab operation is in progress.', 'warning');
     return { restoredTabs: 0, remainingSteps: (await peekUndoStack()).length, skippedClosedTabs: 0 };
@@ -481,6 +481,7 @@ export async function undoLastGrouping(): Promise<{ restoredTabs: number; remain
       await logStep('Nothing to undo.');
       return { restoredTabs: 0, remainingSteps: 0, skippedClosedTabs: 0 };
     }
+    if (snapshot.kind !== 'wave1-group') return { restoredTabs: 0, remainingSteps: stack.length, skippedClosedTabs: 0 };
     await logStep('Undoing last grouping...');
     const { closedIds } = await filterLiveTabIds(snapshot.tabs.map((r) => r.tabId));
     const closedSet = new Set(closedIds);
@@ -493,6 +494,6 @@ export async function undoLastGrouping(): Promise<{ restoredTabs: number; remain
     await logStep(`Undo restored ${restoredTabs} tabs (${skippedClosedTabs} closed skipped, ${remainingSteps} left).`, restoredTabs > 0 ? 'success' : 'info');
     return { restoredTabs, remainingSteps, skippedClosedTabs };
   } finally {
-    await releaseMutationLock(lockToken);
+    if (!heldLockToken) await releaseMutationLock(lockToken);
   }
 }

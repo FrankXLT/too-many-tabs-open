@@ -182,13 +182,23 @@ export interface UndoTabRecord {
   collapsed: boolean;
 }
 
-/** Snapshot stored in the 5-step Undo ring buffer (`tmto:undoStack`). */
-export interface UndoSnapshot {
-  kind: 'wave1-group' | 'wave4-split';
-  createdAt: string;
-  tabs: UndoTabRecord[];
-  previousProvenance: Record<string, ProvenanceEntry>;
-}
+export type {
+  ClosedTabUndoRecord,
+  CrossSourceCategoryMatches,
+  DeviceSyncSnapshot,
+  OtherDeviceTabMatch,
+  OtherWindowTabMatch,
+  PanelTabItem,
+  SavedBookmarkBundle,
+  SavedBookmarkItem,
+  SyncDeviceTab,
+  UndoSnapshot,
+  UndoSnapshotKind,
+  VirtualSubgroup,
+  VirtualTabAssignment,
+  VirtualTreeState,
+  VirtualTreeWindowState,
+} from './treeTypes';
 
 /** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
 export interface MutationLock {
@@ -280,6 +290,31 @@ export interface OrganizeRunResult {
   emptyReason?: string;
 }
 
+/** Summary returned after closing or saving-and-closing a virtual category or subgroup. */
+export interface CloseGroupResult {
+  closedCount: number;
+  skippedProtected: number;
+  bookmarkFolderIds?: string[];
+  undoLabel: string;
+}
+
+/** Summary returned after splitting a category into nested intent subgroups. */
+export interface SplitCategoryResult {
+  engine: 'ai' | 'local';
+  subgroupsCreated: number;
+  movedTabs: number;
+  fallbackReason?: string;
+  modelUsed?: string;
+  thinkingLevel?: GeminiThinkingLevel;
+}
+
+/** Summary returned after restoring a saved Bookmark bundle or single item. */
+export interface RestoreBookmarkResult {
+  openedCount: number;
+  createdSubgroupTitle: string | null;
+  clearedFolder: boolean;
+}
+
 /** Enriched tab descriptor produced after protected-tab filtering and URL normalization. */
 export interface EligibleTabInfo {
   tabId: number;
@@ -311,7 +346,14 @@ export type ActivityEntry = {
 };
 
 /** Kind of background operation currently running in the service worker. */
-export type ActiveRunKind = 'organize' | 'undo' | 'verify_models';
+export type ActiveRunKind =
+  | 'organize'
+  | 'split'
+  | 'undo'
+  | 'verify_models'
+  | 'close'
+  | 'save_close'
+  | 'sync';
 
 /** Live background execution state stored in `chrome.storage.session` (`tmto:activeRun`). */
 export type ActiveRunState = {
@@ -322,7 +364,20 @@ export type ActiveRunState = {
 
 /** Discriminated request messages sent from UI surfaces to the background service worker. */
 export type BackgroundRequest =
-  | { type: 'tmto:organize'; scopeMode: ScopeMode; freedomMode: FreedomMode }
+  | { type: 'tmto:organize'; scopeMode: ScopeMode; freedomMode: FreedomMode; activeWindowId?: number }
+  | { type: 'tmto:splitCategory'; windowId: number; categoryKey: string }
+  | { type: 'tmto:dissolveSubgroup'; windowId: number; subgroupId: string }
+  | { type: 'tmto:renameSubgroup'; windowId: number; subgroupId: string; title: string }
+  | { type: 'tmto:moveTab'; windowId: number; tabId: number; categoryKey: string | null; subgroupId: string | null; targetIndex?: number }
+  | { type: 'tmto:closeGroup'; windowId: number; categoryKey: string; subgroupId: string | null }
+  | { type: 'tmto:saveAndCloseGroup'; windowId: number; categoryKey: string; subgroupId: string | null }
+  | { type: 'tmto:pullTabs'; sourceTabIds: number[]; targetWindowId: number; categoryKey: string; subgroupId: string | null }
+  | { type: 'tmto:openDeviceTabs'; items: Array<{ title: string; url: string; subgroupTitle: string | null }>; targetWindowId: number; categoryKey: string }
+  | { type: 'tmto:restoreBookmarkItem'; bookmarkId: string; windowId: number; categoryKey: string; subgroupTitle?: string | null }
+  | { type: 'tmto:restoreAndClearBundle'; folderId: string; windowId: number; categoryKey: string; selectedBookmarkIds?: string[] }
+  | { type: 'tmto:ungroupNativeStrip'; windowId: number }
+  | { type: 'tmto:openLooseTab'; windowId: number }
+  | { type: 'tmto:syncNow' }
   | { type: 'tmto:undo' }
   | { type: 'tmto:verifyModels' }
   | { type: 'tmto:getStatus' };
@@ -331,4 +386,3 @@ export type BackgroundRequest =
 export type BackgroundResponse<T = unknown> =
   | { ok: true; data: T }
   | { ok: false; error: string; kind?: string };
-

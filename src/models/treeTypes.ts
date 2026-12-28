@@ -1,0 +1,159 @@
+/**
+ * Wave 2 virtual two-level tab tree, Bookmark bundle, per-device sync,
+ * and cross-source Side Panel data contracts.
+ */
+
+import type { ProvenanceEntry, UndoTabRecord } from './types';
+
+/** Virtual Intent Subgroup nested inside a Level-1 Category (per-window). */
+export interface VirtualSubgroup {
+  subgroupId: string;
+  parentCategoryKey: string;
+  title: string;
+  collapsed: boolean;
+  purposeNote?: string;
+  createdAt: string;
+  origin: 'ai' | 'local' | 'bookmark' | 'user';
+}
+
+/** Per-tab assignment inside the virtual two-level tab tree. */
+export interface VirtualTabAssignment {
+  tabId: number;
+  windowId: number;
+  categoryKey: string;
+  subgroupId: string | null;
+  assignedBy: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';
+  updatedAt: string;
+}
+
+/** Per-window virtual two-level tree container (`tmto:virtualTree`). */
+export interface VirtualTreeWindowState {
+  windowId: number;
+  subgroups: Record<string, VirtualSubgroup>;
+  collapsedCategories: string[];
+  assignments: Record<string, VirtualTabAssignment>;
+  updatedAt: string;
+}
+
+/** Session-persisted virtual two-level tab tree across all open Chrome windows. */
+export interface VirtualTreeState {
+  schemaVersion: 1;
+  windows: Record<string, VirtualTreeWindowState>;
+  detachedTabIds: number[];
+}
+
+/** Captured closed-tab descriptor enabling full tab reopening on Undo. */
+export interface ClosedTabUndoRecord {
+  url: string;
+  title: string;
+  windowId: number;
+  index: number;
+  pinned: boolean;
+  categoryKey: string | null;
+  subgroup: VirtualSubgroup | null;
+  assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';
+}
+
+/** Discriminator for snapshots inside the 5-step Undo ring buffer. */
+export type UndoSnapshotKind =
+  | 'wave1-group'
+  | 'wave2-organize'
+  | 'wave2-split'
+  | 'wave2-dissolve'
+  | 'wave2-close-group'
+  | 'wave2-save-close'
+  | 'wave2-move'
+  | 'wave4-split';
+
+/** Snapshot stored in the 5-step Undo ring buffer (`tmto:undoStack`). */
+export interface UndoSnapshot {
+  kind: UndoSnapshotKind;
+  label?: string;
+  createdAt: string;
+  tabs: UndoTabRecord[];
+  previousProvenance: Record<string, ProvenanceEntry>;
+  previousVirtualTree?: VirtualTreeState;
+  closedTabs?: ClosedTabUndoRecord[];
+  createdBookmarkFolderIds?: string[];
+  createdBookmarkTitle?: string;
+}
+
+/** Single bookmark entry inside a saved bundle folder (`Other Bookmarks/TMTO Saved/<Category>/<Bundle>`). */
+export interface SavedBookmarkItem {
+  bookmarkId: string;
+  title: string;
+  url: string;
+}
+
+/** Bookmark bundle subfolder grouped under a Category. */
+export interface SavedBookmarkBundle {
+  folderId: string;
+  categoryKey: string;
+  categoryLabel: string;
+  title: string;
+  createdAt: number;
+  items: SavedBookmarkItem[];
+}
+
+/** Redacted, compact tab record stored per device in `chrome.storage.sync`. */
+export interface SyncDeviceTab {
+  u: string;
+  t: string;
+  c: string;
+  s: string | null;
+}
+
+/** Reassembled per-device snapshot read from `tmto:sync:dev:<deviceId>:*`. */
+export interface DeviceSyncSnapshot {
+  schemaVersion: 1;
+  deviceId: string;
+  deviceLabel: string;
+  updatedAt: string;
+  tabs: SyncDeviceTab[];
+}
+
+/** Live tab descriptor from another local Chrome window for cherry-picking. */
+export interface OtherWindowTabMatch {
+  tabId: number;
+  windowId: number;
+  windowLabel: string;
+  title: string;
+  url: string;
+  favIconUrl?: string;
+  categoryKey: string;
+  subgroupTitle: string | null;
+}
+
+/** Remote tab descriptor from another synced computer for cherry-picking. */
+export interface OtherDeviceTabMatch {
+  deviceId: string;
+  deviceLabel: string;
+  title: string;
+  url: string;
+  categoryKey: string;
+  subgroupTitle: string | null;
+}
+
+/** Aggregated cross-window, cross-device, and saved-bookmark matches for one Category. */
+export interface CrossSourceCategoryMatches {
+  categoryKey: string;
+  otherWindowTabs: OtherWindowTabMatch[];
+  otherDeviceTabs: OtherDeviceTabMatch[];
+  savedBundles: SavedBookmarkBundle[];
+  totalCount: number;
+}
+
+/** Compact view of one live tab inside the Side Panel tree. */
+export interface PanelTabItem {
+  tabId: number;
+  windowId: number;
+  index: number;
+  title: string;
+  url: string;
+  favIconUrl?: string;
+  active: boolean;
+  audible: boolean;
+  pinned: boolean;
+  protected: boolean;
+  assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';
+}

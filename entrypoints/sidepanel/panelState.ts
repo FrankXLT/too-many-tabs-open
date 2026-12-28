@@ -1,0 +1,171 @@
+import type {
+  ActiveRunState, ActivityEntry, BackgroundRequest, BackgroundResponse, CategoryEntry,
+  CrossSourceCategoryMatches, DeviceInfo, ModelCache, PanelTabItem, Preferences,
+  SecretsStore, TaxonomyEnvelope, VirtualTreeState,
+} from '../../src/models/types';
+import { listSavedBundles } from '../../src/bookmarks/bookmarkStore';
+import { buildCrossSourceMatches, getUnopenedRollupCategories } from '../../src/grouping/crossSourceMatcher';
+import { isTabProtected } from '../../src/grouping/groupExecutor';
+import { getActiveRun, getActivityLog } from '../../src/storage/activityLog';
+import {
+  ensureDeviceInfo, getModelCache, getPreferences, getSecrets, getTaxonomy, peekUndoStack,
+} from '../../src/storage/localStore';
+import { readAllDeviceSnapshots } from '../../src/storage/syncStore';
+import { getVirtualTree } from '../../src/storage/virtualTreeStore';
+
+/** Full snapshot of extension state rendered by the Side Panel UI. */
+export interface PanelData {
+  currentWindowId: number;
+  device: DeviceInfo;
+  taxonomy: TaxonomyEnvelope;
+  secrets: SecretsStore;
+  modelCache: ModelCache | null;
+  preferences: Preferences;
+  tree: VirtualTreeState;
+  currentTabs: PanelTabItem[];
+  allTabsCount: number;
+  nativeGroupCount: number;
+  crossSourceByCategory: Record<string, CrossSourceCategoryMatches>;
+  unopenedRollup: CategoryEntry[];
+  undoCount: number;
+  undoTopLabel: string | null;
+  activeRun: ActiveRunState;
+  activityLog: ActivityEntry[];
+  remoteDeviceCount: number;
+}
+
+/** UI interaction callbacks for the two-level virtual tab tree. */
+export interface TreeCallbacks {
+  onFocusTab: (tabId: number, windowId: number) => void;
+  onCloseTab: (tabId: number) => void;
+  onToggleCategory: (categoryKey: string) => void;
+  onToggleSubgroup: (subgroupId: string) => void;
+  onSplitCategory: (categoryKey: string) => void;
+  onSaveCloseCategory: (categoryKey: string) => void;
+  onCloseCategory: (categoryKey: string) => void;
+  onDissolveSubgroup: (subgroupId: string) => void;
+  onSaveCloseSubgroup: (categoryKey: string, subgroupId: string) => void;
+  onCloseSubgroup: (categoryKey: string, subgroupId: string) => void;
+  onRenameSubgroup: (subgroupId: string, nextTitle: string) => void;
+  onMoveTab: (
+    tabId: number, categoryKey: string | null, subgroupId: string | null, targetIndex?: number,
+  ) => void;
+}
+
+/** UI interaction callbacks for cross-window, cross-device, and bookmark sources. */
+export interface CrossSourceCallbacks {
+  onPullTabs: (tabIds: number[], categoryKey: string) => void;
+  onOpenDeviceTabs: (
+    items: Array<{ title: string; url: string; subgroupTitle: string | null }>, categoryKey: string,
+  ) => void;
+  onRestoreItem: (bookmarkId: string, categoryKey: string, subgroupTitle?: string | null) => void;
+  onRestoreAndClear: (folderId: string, categoryKey: string, selectedIds?: string[]) => void;
+}
+
+/** Creates an HTML element with optional class name and plain-text content. */
+export function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K, className?: string, text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+/** Formats an ISO timestamp string as a compact local time label. */
+export function formatActivityTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/** Extracts a single uppercase fallback monogram from a URL hostname or tab title. */
+export function getHostnameInitial(url: string, title: string): string {
+  try {
+    const ch = new URL(url).hostname.replace(/^www\./i, '').match(/[a-z0-9]/i)?.[0];
+    if (ch) return ch.toUpperCase();
+  } catch { /* fallback to title */ }
+  return title.trim().match(/[a-z0-9]/i)?.[0]?.toUpperCase() ?? '?';
+}
+
+/** Sends a typed request to the background service worker with safe error wrapping. */
+export async function sendBg<T>(request: BackgroundRequest): Promise<BackgroundResponse<T>> {
+  try {
+    const res = await chrome.runtime.sendMessage<BackgroundRequest, BackgroundResponse<T>>(request);
+    if (!res || typeof res.ok !== 'boolean') {
+      return { ok: false, error: 'No response from background service worker.' };
+    }
+    return res;
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Background request failed.' };
+  }
+}
+
+async function resolveCurrentWindowId(): Promise<number> {
+  try {
+    const current = await chrome.windows.getCurrent();
+    if (typeof current.id === 'number') return current.id;
+  } catch { /* fallback to getLastFocused */ }
+  try {
+    const focused = await chrome.windows.getLastFocused();
+    if (typeof focused.id === 'number') return focused.id;
+  } catch { /* ignore when no browser window is focused */ }
+  return -1;
+}
+
+async function queryNativeGroupCount(windowId: number): Promise<number> {
+  if (windowId < 0 || !chrome.tabGroups?.query) return 0;
+  try { return (await chrome.tabGroups.query({ windowId })).length; } catch { return 0; }
+}
+
+function buildCurrentTabItems(
+  allTabs: chrome.tabs.Tab[], windowId: number, taxonomy: TaxonomyEnvelope, tree: VirtualTreeState,
+): { currentTabs: PanelTabItem[]; openCounts: Record<string, number> } {
+  const winState = tree.windows[String(windowId)];
+  const currentTabs = allTabs
+    .filter((t): t is chrome.tabs.Tab & { id: number } => t.windowId === windowId && typeof t.id === 'number')
+    .sort((a, b) => a.index - b.index)
+    .map((t) => ({
+      tabId: t.id, windowId: t.windowId, index: t.index,
+      title: t.title || t.url || 'Untitled', url: t.url || t.pendingUrl || '',
+      favIconUrl: t.favIconUrl, active: Boolean(t.active), audible: Boolean(t.audible),
+      pinned: Boolean(t.pinned), protected: isTabProtected(t, taxonomy.protectedTabs),
+      assignedBy: winState?.assignments[String(t.id)]?.assignedBy,
+    }));
+  const openCounts: Record<string, number> = {};
+  for (const tab of currentTabs) {
+    const key = winState?.assignments[String(tab.tabId)]?.categoryKey;
+    if (key) openCounts[key] = (openCounts[key] ?? 0) + 1;
+  }
+  return { currentTabs, openCounts };
+}
+
+/** Loads all Chrome, local, session, sync, and bookmark state needed for the Side Panel. */
+export async function loadPanelData(): Promise<PanelData> {
+  const currentWindowId = await resolveCurrentWindowId();
+  const [
+    allTabs, nativeGroupCount, device, taxonomy, secrets, modelCache,
+    preferences, tree, undoStack, activeRun, activityLog,
+  ] = await Promise.all([
+    chrome.tabs.query({}), queryNativeGroupCount(currentWindowId), ensureDeviceInfo(),
+    getTaxonomy(), getSecrets(), getModelCache(), getPreferences(),
+    getVirtualTree(), peekUndoStack(), getActiveRun(), getActivityLog(),
+  ]);
+  const [remoteSnapshots, savedBundlesByCategory] = await Promise.all([
+    readAllDeviceSnapshots(device.deviceId), listSavedBundles(taxonomy.categories),
+  ]);
+  const { currentTabs, openCounts } = buildCurrentTabItems(allTabs, currentWindowId, taxonomy, tree);
+  const crossSourceByCategory = buildCrossSourceMatches({
+    currentWindowId, allLocalTabs: allTabs, tree, categories: taxonomy.categories,
+    remoteSnapshots, savedBundlesByCategory, localDeviceId: device.deviceId,
+    protectedTabs: taxonomy.protectedTabs,
+  });
+  const topUndo = undoStack.length > 0 ? undoStack[undoStack.length - 1] : undefined;
+  return {
+    currentWindowId, device, taxonomy, secrets, modelCache, preferences, tree,
+    currentTabs, allTabsCount: allTabs.length, nativeGroupCount, crossSourceByCategory,
+    unopenedRollup: getUnopenedRollupCategories(taxonomy.categories, openCounts, crossSourceByCategory),
+    undoCount: undoStack.length, undoTopLabel: topUndo?.label ?? null,
+    activeRun, activityLog, remoteDeviceCount: remoteSnapshots.length,
+  };
+}

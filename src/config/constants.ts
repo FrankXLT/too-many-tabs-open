@@ -42,7 +42,7 @@ export const GROUP_TITLE_MIN_LEN = 2;
 export const GROUP_TITLE_MAX_LEN = 36;
 export const PURPOSE_NOTE_MAX_LEN = 120;
 
-/** Canonical `chrome.storage.local` and `chrome.storage.session` keys. */
+/** Canonical `chrome.storage.local`, `chrome.storage.session`, and `chrome.storage.sync` keys. */
 export const STORAGE_KEYS = {
   local: {
     device: 'tmto:device',
@@ -59,8 +59,34 @@ export const STORAGE_KEYS = {
     mutationLock: 'tmto:mutationLock',
     activityLog: 'tmto:activityLog',
     activeRun: 'tmto:activeRun',
+    virtualTree: 'tmto:virtualTree',
+    looseTabWindow: 'tmto:looseTabWindow',
+  },
+  sync: {
+    taxonomy: 'tmto:sync:taxonomy',
+    taxonomyMeta: 'tmto:sync:taxonomy:meta',
+    taxonomyChunkPrefix: 'tmto:sync:taxonomy:c',
+    devicePrefix: 'tmto:sync:dev:',
   },
 } as const;
+
+/** Named Chrome alarms (MV3 service-worker-safe debouncing). */
+export const ALARM_NAMES = {
+  syncFlush: 'tmto:syncFlush',
+} as const;
+
+/** Chrome Bookmarks hierarchy root under "Other Bookmarks". */
+export const BOOKMARK_SAVED_ROOT_NAME = 'TMTO Saved';
+
+/** Chrome `chrome.storage.sync` hard limits and safe per-device budgets. */
+export const SYNC_QUOTA_BYTES = 102_400;
+export const SYNC_ITEM_MAX_BYTES = 8_192;
+export const SYNC_CHUNK_SAFE_BYTES = 7_600;
+export const SYNC_DEVICE_MAX_TABS = 80;
+export const SYNC_TITLE_MAX_LEN = 80;
+export const SYNC_URL_MAX_LEN = 300;
+export const SYNC_DEBOUNCE_MINUTES = 0.5;
+export const LOOSE_TAB_GUARD_TTL_MS = 4_000;
 
 /** All 9 valid Chrome tab group colors (`chrome.tabGroups.ColorEnum`). */
 export const TAB_GROUP_COLORS: readonly TabGroupColor[] = [
@@ -122,7 +148,7 @@ export const DEFAULT_CATEGORIES: readonly CategoryEntry[] = DEFAULT_CATEGORY_SPE
     description,
     excludeHints: [...excludeHints],
     color,
-    bookmarkFolderPath: `Bookmarks bar/TMTO/${label}`,
+    bookmarkFolderPath: `Other Bookmarks/${BOOKMARK_SAVED_ROOT_NAME}/${label}`,
     matchDomains: [],
     keywords: [],
     lastActiveAt: null,

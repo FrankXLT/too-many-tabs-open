@@ -395,13 +395,21 @@ export async function replaceProvenance(next: Record<string, ProvenanceEntry>): 
   await chrome.storage.session.set({ [STORAGE_KEYS.session.provenance]: { ...next } });
 }
 
+const VALID_UNDO_KINDS = new Set<string>([
+  'wave1-group', 'wave2-organize', 'wave2-split', 'wave2-dissolve',
+  'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split',
+]);
+
 function isUndoSnapshot(value: unknown): value is UndoSnapshot {
   return (
     isPlainObject(value) &&
-    (value.kind === 'wave1-group' || value.kind === 'wave4-split') &&
-    typeof value.createdAt === 'string' &&
-    Array.isArray(value.tabs) &&
-    isPlainObject(value.previousProvenance)
+    typeof value.kind === 'string' && VALID_UNDO_KINDS.has(value.kind) &&
+    typeof value.createdAt === 'string' && Array.isArray(value.tabs) && isPlainObject(value.previousProvenance) &&
+    (value.closedTabs === undefined || Array.isArray(value.closedTabs)) &&
+    (value.createdBookmarkFolderIds === undefined ||
+      (Array.isArray(value.createdBookmarkFolderIds) && value.createdBookmarkFolderIds.every((s) => typeof s === 'string'))) &&
+    (value.previousVirtualTree === undefined ||
+      (isPlainObject(value.previousVirtualTree) && isPlainObject(value.previousVirtualTree.windows)))
   );
 }
 

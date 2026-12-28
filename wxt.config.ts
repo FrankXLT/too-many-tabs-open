@@ -1,18 +1,19 @@
 import { defineConfig } from 'wxt';
 
 /**
- * Wave 1 Manifest V3 configuration (WF-05 minimal permissions only).
- * Later waves add bookmarks/identity/oauth2 (W2), sidePanel/contextMenus/commands (W3),
- * and optional_host_permissions for dwell previews (W4).
+ * Wave 2 Manifest V3 configuration — Left Side Panel Tab & Intent Manager.
+ * Adds `sidePanel`, `bookmarks`, and `alarms` (zero `<all_urls>` host warning,
+ * zero Google Cloud OAuth). Retains `tabGroups` strictly for the one-click
+ * `Ungroup Native Strip` migration helper.
  */
 export default defineConfig({
   manifest: {
     name: 'Too Many Tabs Open (TMTO)',
     short_name: 'TMTO',
     description:
-      'Calm, on-demand native Chrome tab group organizer using local rules and an optional Gemini API key.',
-    version: '0.1.0',
-    permissions: ['tabs', 'tabGroups', 'storage', 'activeTab'],
+      'Calm Left Side Panel tab & intent manager with a virtual two-level tree, Bookmark bundles, per-device sync, and optional Gemini 4 grouping.',
+    version: '0.2.0',
+    permissions: ['tabs', 'tabGroups', 'storage', 'sidePanel', 'bookmarks', 'alarms'],
     host_permissions: ['https://generativelanguage.googleapis.com/*'],
     icons: {
       16: 'icon/16.png',
@@ -27,6 +28,18 @@ export default defineConfig({
         32: 'icon/32.png',
         48: 'icon/48.png',
         128: 'icon/128.png',
+      },
+    },
+    side_panel: {
+      default_path: 'sidepanel.html',
+    },
+    commands: {
+      _execute_action: {
+        suggested_key: {
+          default: 'Alt+Shift+G',
+          mac: 'Alt+Shift+G',
+        },
+        description: 'Toggle the TMTO Side Panel',
       },
     },
   },
