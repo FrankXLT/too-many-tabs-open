@@ -7,16 +7,21 @@ import { filterCrossSourceMatches, matchesSearchQuery } from '../../src/grouping
 import { mobileScopeKey } from '../../src/grouping/mobileGroupBridge';
 import type {
   CategoryEntry, CrossSourceCategoryMatches,
-  PanelTabItem, SavedBookmarkBundle, VirtualSubgroup,
+  PanelTabItem, VirtualSubgroup,
 } from '../../src/models/types';
 import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
 import { compareSubgroups } from '../../src/storage/virtualTreeStore';
-import { resolveFaviconCandidates } from '../../src/ui/favicon';
+import { createFaviconElement } from '../../src/ui/favicon';
 import {
   createAudioIcon, createCaretDownIcon, createCloseXIcon,
-  createDissolveUpIcon, createDragGripIcon, createGlobeIcon, createMobilePhoneIcon,
+  createDissolveUpIcon, createDragGripIcon, createMobilePhoneIcon,
   createMutedAudioIcon, createPinIcon, createSaveCloseBookmarkIcon, createSplitForkIcon,
 } from '../../src/ui/icons';
+import {
+  bindExternalLinkDropZone,
+  type ExternalDropTarget,
+  type ParsedExternalLink,
+} from './externalDrop';
 import {
   createEl,
   type CrossSourceCallbacks, type PanelData, type TreeCallbacks,
@@ -32,6 +37,7 @@ export interface RenderTreeOptions {
   busyCategoryKey: string | null;
   pinnedDomains?: ReadonlyMap<string, string>;
   mobileGroups?: Readonly<Record<string, number>>;
+  onExternalDrop?: (link: ParsedExternalLink, target: ExternalDropTarget) => void;
 }
 
 interface CategoryRenderBucket {
@@ -94,29 +100,6 @@ function buildToggleButton(
   return { toggle, titleEl };
 }
 
-function createFaviconElement(
-  pageUrl: string, fallbackFavIconUrl: string | undefined, size: 14 | 16,
-): HTMLElement | SVGSVGElement {
-  const globeClass = size === 14 ? 'favicon-globe cs-favicon' : 'favicon-globe';
-  const candidates = resolveFaviconCandidates(pageUrl, fallbackFavIconUrl, 32);
-  let idx = 0;
-  const firstSrc = candidates[idx++];
-  if (!firstSrc) return createGlobeIcon(globeClass);
-  const img = createEl('img', size === 14 ? 'tab-favicon cs-favicon' : 'tab-favicon');
-  img.alt = '';
-  img.width = size;
-  img.height = size;
-  img.loading = 'lazy';
-  img.referrerPolicy = 'no-referrer';
-  img.src = firstSrc;
-  img.addEventListener('error', () => {
-    const nextSrc = candidates[idx++];
-    if (nextSrc) img.src = nextSrc;
-    else img.replaceWith(createGlobeIcon(globeClass));
-  });
-  return img;
-}
-
 function renderTabRow(
   tab: PanelTabItem, categoryKey: string | null, subgroupId: string | null,
   options: RenderTreeOptions, treeCb: TreeCallbacks,
@@ -127,7 +110,7 @@ function renderTabRow(
   const host = getSafeHost(tab.url);
   const titleEl = createEl('span', 'tab-title', label);
   titleEl.title = host ? `${label} — ${host}` : label;
-  row.append(createFaviconElement(tab.url, tab.favIconUrl, 16), titleEl, createDragGrip());
+  row.append(createFaviconElement(tab.url, tab.favIconUrl, 32), titleEl, createDragGrip());
   if (tab.audible || tab.muted) {
     const audioLabel = tab.muted ? 'Unmute tab' : 'Mute tab';
     row.appendChild(createIconBtn(
@@ -243,6 +226,7 @@ function renderSubgroupSection(
   header.append(toggle, actions);
   appendMobileControl(header, actions, cat.categoryKey, sub.subgroupId, options, treeCb);
   wireHeaderDropTarget(header, cat.categoryKey, sub.subgroupId, treeCb);
+  if (options.onExternalDrop) bindExternalLinkDropZone(header, { categoryKey: cat.categoryKey, subgroupId: sub.subgroupId }, options.onExternalDrop);
   wireSubgroupDrag(wrap, header, sub.subgroupId, cat.categoryKey, treeCb);
 
   const body = createEl('div', 'subgroup-body');
@@ -348,15 +332,6 @@ function renderCrossSourceSections(
     const rows = tabs.map((t, i) => csRow(rowKeys[i]!, t.title, t.url, undefined, t.subgroupTitle, 'Open here', () => csCb.onOpenDeviceTabs([{ title: t.title, url: t.url, subgroupTitle: t.subgroupTitle }], catKey)));
     renderCsGroup(container, first.deviceLabel, sel, rows, [bulkBtn], (n) => { bulkBtn.textContent = n > 0 ? `Open selected (${n})` : 'Open all'; });
   }
-  for (const bundle of matches.savedBundles as SavedBookmarkBundle[]) {
-    const sel = getSelectionSet(options.selectedCheckboxes, `bm:${catKey}:${bundle.folderId}`);
-    const bulkBtn = makeActionBtn('Restore and clear', () => {
-      const ids = bundle.items.filter((i) => sel.has(i.bookmarkId)).map((i) => i.bookmarkId);
-      csCb.onRestoreAndClear(bundle.folderId, catKey, ids.length > 0 ? ids : bundle.items.map((i) => i.bookmarkId));
-    });
-    const rows = bundle.items.map((item) => csRow(item.bookmarkId, item.title, item.url, undefined, null, 'Restore', () => csCb.onRestoreItem(item.bookmarkId, catKey, null)));
-    renderCsGroup(container, `Saved · ${bundle.title}`, sel, rows, [bulkBtn], (n) => { bulkBtn.textContent = n > 0 ? `Restore selected (${n})` : 'Restore and clear'; });
-  }
 }
 
 function renderCategorySection(
@@ -381,6 +356,7 @@ function renderCategorySection(
   header.append(toggle, actions);
   appendMobileControl(header, actions, cat.categoryKey, null, options, treeCb);
   wireHeaderDropTarget(header, cat.categoryKey, null, treeCb);
+  if (options.onExternalDrop) bindExternalLinkDropZone(header, { categoryKey: cat.categoryKey }, options.onExternalDrop);
   wireCategoryDrag(section, header, cat.categoryKey, treeCb);
 
   const body = createEl('div', 'group-body');
@@ -389,14 +365,15 @@ function renderCategorySection(
   for (const subBucket of subgroups) {
     body.appendChild(renderSubgroupSection(cat, subBucket.subgroup, subBucket.tabs, options.searchQuery.trim().length === 0 && subBucket.subgroup.collapsed, options, treeCb));
   }
-  if (matches.totalCount > 0) {
+  const liveCount = matches.otherWindowTabs.length + matches.otherDeviceTabs.length;
+  if (liveCount > 0) {
     const details = createEl('details', 'cross-source-details');
     details.open = options.expandedCrossSource.has(cat.categoryKey);
     details.addEventListener('toggle', () => {
       if (details.open) options.expandedCrossSource.add(cat.categoryKey); else options.expandedCrossSource.delete(cat.categoryKey);
     });
     const summary = createEl('summary');
-    summary.append(createEl('span', '', 'Other windows and devices'), createEl('span', 'count-pill', String(matches.totalCount)));
+    summary.append(createEl('span', '', 'Other windows and devices'), createEl('span', 'count-pill', String(liveCount)));
     details.appendChild(summary);
     renderCrossSourceSections(details, matches, options, csCb);
     body.appendChild(details);
@@ -482,13 +459,14 @@ export function renderRollupBar(
     const raw = data.crossSourceByCategory[cat.categoryKey];
     if (!raw) continue;
     const filtered = filterCrossSourceMatches(raw, options.searchQuery, cat.label);
-    if (filtered.totalCount === 0) continue;
-    totalItems += filtered.totalCount;
+    const liveCount = filtered.otherWindowTabs.length + filtered.otherDeviceTabs.length;
+    if (liveCount === 0) continue;
+    totalItems += liveCount;
     const block = createEl('div', 'group-section');
     const head = createEl('div', 'group-header');
     const dot = createEl('span', 'swatch-dot');
     dot.style.backgroundColor = TAB_GROUP_COLOR_HEX[cat.color];
-    head.append(dot, createEl('span', 'group-title', cat.label), createEl('span', 'count-pill', String(filtered.totalCount)));
+    head.append(dot, createEl('span', 'group-title', cat.label), createEl('span', 'count-pill', String(liveCount)));
     block.appendChild(head);
     renderCrossSourceSections(block, filtered, options, csCb);
     container.appendChild(block);

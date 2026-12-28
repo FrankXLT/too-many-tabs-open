@@ -1,6 +1,6 @@
 {
   "name": "too-many-tabs-open",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Calm Left Side Panel tab & intent manager with virtual two-level tree, Bookmark bundles, per-device sync, and optional Gemini 4 grouping.",
   "license": "MIT",

@@ -100,6 +100,8 @@ export const WINDOW_FINGERPRINTS_ACTIVE_MAX = 12;
 export const CLOSED_WINDOWS_MAX = 3;
 export const WINDOW_REHYDRATE_OVERLAP_MIN = 0.6;
 export const STATUS_COMPLETE_HOLD_MS = 5_000;
+/** Maximum number of bookmark tabs opened at once when opening a bookmark folder. */
+export const BOOKMARK_FOLDER_OPEN_MAX = 40;
 
 /** All 9 valid Chrome tab group colors (`chrome.tabGroups.ColorEnum`). */
 export const TAB_GROUP_COLORS: readonly TabGroupColor[] = [

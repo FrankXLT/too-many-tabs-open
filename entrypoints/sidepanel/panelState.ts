@@ -1,9 +1,11 @@
 import type {
   ActiveRunState, ActivityEntry, BackgroundRequest, BackgroundResponse, CategoryEntry,
-  ClosedWindowSnapshot, CrossSourceCategoryMatches, DeviceInfo, DomainRulesSummary,
-  ModelCache, PanelTabItem, Preferences, SecretsStore, TaxonomyEnvelope, VirtualTreeState,
+  ChromeBookmarkRoot, ClosedWindowSnapshot, CrossSourceCategoryMatches, DeviceInfo,
+  DomainRulesSummary, ModelCache, PanelTabItem, Preferences, SavedBookmarkBundle,
+  SecretsStore, TaxonomyEnvelope, VirtualTreeState,
 } from '../../src/models/types';
 import { listSavedBundles } from '../../src/bookmarks/bookmarkStore';
+import { listChromeBookmarkRootsExcludingSaved } from '../../src/bookmarks/bookmarkTree';
 import { buildCrossSourceMatches, getUnopenedRollupCategories } from '../../src/grouping/crossSourceMatcher';
 import { isTabProtected } from '../../src/grouping/groupExecutor';
 import { hasNonMobileNativeGroups } from '../../src/grouping/mobileGroupBridge';
@@ -30,6 +32,8 @@ export interface PanelData {
   nativeGroupCount: number;
   hasNativeGroups: boolean;
   crossSourceByCategory: Record<string, CrossSourceCategoryMatches>;
+  savedBundlesByCategory: Record<string, SavedBookmarkBundle[]>;
+  bookmarkRoots: ChromeBookmarkRoot[];
   unopenedRollup: CategoryEntry[];
   undoCount: number;
   undoTopLabel: string | null;
@@ -215,14 +219,15 @@ export async function loadPanelData(): Promise<PanelData> {
     getVirtualTree(), peekUndoStack(), getActiveRun(), getActivityLog(),
     listRecentlyClosedWindows().catch(() => []),
   ]);
-  const [remoteSnapshots, savedBundlesByCategory, domainRules] = await Promise.all([
+  const [remoteSnapshots, savedBundlesByCategory, bookmarkRoots, domainRules] = await Promise.all([
     readAllDeviceSnapshots(device.deviceId), listSavedBundles(taxonomy.categories),
+    listChromeBookmarkRootsExcludingSaved().catch(() => []),
     getDomainRulesSummary(taxonomy).catch(() => null),
   ]);
   const { currentTabs, openCounts } = buildCurrentTabItems(allTabs, currentWindowId, taxonomy, tree);
   const crossSourceByCategory = buildCrossSourceMatches({
     currentWindowId, allLocalTabs: allTabs, tree, categories: taxonomy.categories,
-    remoteSnapshots, savedBundlesByCategory, localDeviceId: device.deviceId,
+    remoteSnapshots, savedBundlesByCategory: {}, localDeviceId: device.deviceId,
     protectedTabs: taxonomy.protectedTabs,
   });
   const activeWinState = tree.windows[String(currentWindowId)];
@@ -231,7 +236,7 @@ export async function loadPanelData(): Promise<PanelData> {
     currentWindowId, device, taxonomy, secrets, modelCache, preferences, tree,
     currentTabs, allTabsCount: allTabs.length, nativeGroupCount: liveTabGroups.length,
     hasNativeGroups: hasNonMobileNativeGroups(activeWinState, liveTabGroups),
-    crossSourceByCategory,
+    crossSourceByCategory, savedBundlesByCategory, bookmarkRoots,
     unopenedRollup: getUnopenedRollupCategories(taxonomy.categories, openCounts, crossSourceByCategory),
     undoCount: undoStack.length, undoTopLabel: topUndo?.label ?? null,
     activeRun, activityLog, remoteDeviceCount: remoteSnapshots.length,

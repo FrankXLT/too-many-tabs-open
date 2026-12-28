@@ -25,13 +25,7 @@ import { filterCachedModels, isUsableGeminiTextModel } from '../ai/geminiAdapter
 import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
 
 const FORBIDDEN_EXPORT_KEYS = new Set<string>([
-  'geminiApiKey',
-  'geminiModel',
-  'modelCache',
-  'tabId',
-  'windowId',
-  'groupId',
-  'bookmarkFolderId',
+  'geminiApiKey', 'geminiModel', 'modelCache', 'tabId', 'windowId', 'groupId', 'bookmarkFolderId',
 ]);
 
 /** Generates a v4 UUID using `crypto.randomUUID()` with a byte-level fallback. */
@@ -408,21 +402,25 @@ export async function replaceProvenance(next: Record<string, ProvenanceEntry>): 
 
 const VALID_UNDO_KINDS = new Set<string>([
   'wave1-group', 'wave2-organize', 'wave2-split', 'wave2-dissolve',
-  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split',
+  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split', 'wave4-open-bookmarks',
 ]);
+
+const isStringArray = (v: unknown): boolean => Array.isArray(v) && v.every((s) => typeof s === 'string');
+const isRestoredBundleBackup = (v: unknown): boolean =>
+  isPlainObject(v) && typeof v.categoryKey === 'string' && typeof v.categoryLabel === 'string' &&
+  typeof v.bundleTitle === 'string' && (v.folderId === undefined || typeof v.folderId === 'string') &&
+  Array.isArray(v.tabs) && v.tabs.every((t) => isPlainObject(t) && typeof t.title === 'string' && typeof t.url === 'string');
 
 function isUndoSnapshot(value: unknown): value is UndoSnapshot {
   return (
-    isPlainObject(value) &&
-    typeof value.kind === 'string' && VALID_UNDO_KINDS.has(value.kind) &&
+    isPlainObject(value) && typeof value.kind === 'string' && VALID_UNDO_KINDS.has(value.kind) &&
     typeof value.createdAt === 'string' && Array.isArray(value.tabs) && isPlainObject(value.previousProvenance) &&
     (value.closedTabs === undefined || Array.isArray(value.closedTabs)) &&
-    (value.createdBookmarkFolderIds === undefined ||
-      (Array.isArray(value.createdBookmarkFolderIds) && value.createdBookmarkFolderIds.every((s) => typeof s === 'string'))) &&
-    (value.previousVirtualTree === undefined ||
-      (isPlainObject(value.previousVirtualTree) && isPlainObject(value.previousVirtualTree.windows))) &&
-    (value.previousCategoryOrder === undefined ||
-      (Array.isArray(value.previousCategoryOrder) && value.previousCategoryOrder.every((s) => typeof s === 'string')))
+    (value.createdBookmarkFolderIds === undefined || isStringArray(value.createdBookmarkFolderIds)) &&
+    (value.previousVirtualTree === undefined || (isPlainObject(value.previousVirtualTree) && isPlainObject(value.previousVirtualTree.windows))) &&
+    (value.previousCategoryOrder === undefined || isStringArray(value.previousCategoryOrder)) &&
+    (value.openedTabIds === undefined || (Array.isArray(value.openedTabIds) && value.openedTabIds.every((n) => typeof n === 'number' && Number.isFinite(n)))) &&
+    (value.restoredBundleBackup === undefined || isRestoredBundleBackup(value.restoredBundleBackup))
   );
 }
 

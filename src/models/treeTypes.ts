@@ -67,7 +67,17 @@ export type UndoSnapshotKind =
   | 'wave2-close-group'
   | 'wave2-save-close'
   | 'wave2-move'
-  | 'wave4-split';
+  | 'wave4-split'
+  | 'wave4-open-bookmarks';
+
+/** Saved bundle backup captured for Undo restoration after Open & Clear. */
+export interface SavedBundleUndoBackup {
+  folderId?: string;
+  categoryKey: string;
+  categoryLabel: string;
+  bundleTitle: string;
+  tabs: Array<{ title: string; url: string }>;
+}
 
 /** Snapshot stored in the 5-step Undo ring buffer (`tmto:undoStack`). */
 export interface UndoSnapshot {
@@ -81,6 +91,8 @@ export interface UndoSnapshot {
   createdBookmarkFolderIds?: string[];
   createdBookmarkTitle?: string;
   previousCategoryOrder?: string[];
+  openedTabIds?: number[];
+  restoredBundleBackup?: SavedBundleUndoBackup;
 }
 
 /** Single bookmark entry inside a saved bundle folder (`Other Bookmarks/TMTO Saved/<Category>/<Bundle>`). */
@@ -162,4 +174,63 @@ export interface PanelTabItem {
   pinned: boolean;
   protected: boolean;
   assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark' | 'rehydrated';
+}
+
+/** Root bucket identifier for Chrome's bookmark tree roots. */
+export type BookmarkTreeRootKind = 'bookmarks-bar' | 'mobile' | 'other';
+
+/** Leaf bookmark node inside the Chrome bookmark browser tree. */
+export interface ChromeBookmarkLeafNode {
+  id: string;
+  parentId: string;
+  title: string;
+  url: string;
+  dateAdded?: number;
+}
+
+/** Folder node inside the Chrome bookmark browser tree with recursive bookmark counts. */
+export interface ChromeBookmarkFolderNode {
+  id: string;
+  parentId: string;
+  title: string;
+  dateAdded?: number;
+  directBookmarkCount: number;
+  totalBookmarkCount: number;
+  children: ChromeBookmarkTreeItem[];
+}
+
+/** Discriminated item inside a Chrome bookmark folder tree. */
+export type ChromeBookmarkTreeItem =
+  | ({ kind: 'bookmark' } & ChromeBookmarkLeafNode)
+  | ({ kind: 'folder' } & ChromeBookmarkFolderNode);
+
+/** Top-level Chrome bookmark root exposed to the Side Panel bookmark explorer. */
+export interface ChromeBookmarkRoot {
+  kind: BookmarkTreeRootKind;
+  id: string;
+  title: string;
+  totalBookmarkCount: number;
+  children: ChromeBookmarkTreeItem[];
+}
+
+/** Result returned after opening bookmarks or a bookmark folder into a window. */
+export interface OpenBookmarksResult {
+  openedTabIds: number[];
+  windowId: number;
+  categoryKey?: string | null;
+  subgroupTitle?: string | null;
+  skippedCount?: number;
+  capped?: boolean;
+  ruleMatches?: number;
+  aiCalls?: number;
+  message?: string;
+}
+
+/** Result returned after dropping an external link into the Side Panel tree. */
+export interface ExternalLinkDropResult {
+  tabId: number;
+  windowId: number;
+  categoryKey: string | null;
+  subgroupId: string | null;
+  matchedRule: boolean;
 }

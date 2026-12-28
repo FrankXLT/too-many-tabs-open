@@ -6,50 +6,50 @@ This document defines TMTO's **physical-world bridge**, runtime boundaries, virt
 
 ## 1. Physical-World Bridge
 
-TMTO separates **machine-local live browser runtime** on each device from **zero-OAuth cross-device state** carried by native Chrome Sync (`chrome.storage.sync` + `Other Bookmarks / TMTO Saved` + transient on-demand collapsed native tab groups for Android), deferring optional Google Drive (`drive.file`) backup past Wave 3.
+TMTO separates **machine-local live browser runtime** on each device from **zero-OAuth cross-device state** carried by native Chrome Sync (`chrome.storage.sync` + `chrome.bookmarks` across Bookmarks Bar, Mobile Bookmarks, and Other Bookmarks + transient on-demand collapsed native tab groups for Android), deferring optional Google Drive (`drive.file`) backup past Wave 4 (`v0.4.0`).
 
 ```mermaid
 flowchart TB
     subgraph WS["Workstation Chrome (Local)"]
-        WSP["Left Side Panel (Virtual 2-Level Tree + Status Strip)"]
+        WSP["Left Side Panel (Live Tabs + Bookmarks and Saved View + Status Strip)"]
         WLT["Live Chrome Tabs (Ungrouped + On-Demand Mobile Groups)"]
         WLC["Local Cache, Rules Mirror, Fingerprints & Secrets (storage.local)"]
-        WNA["Chrome Built-in AI (LanguageModel, Wave 4)"]
+        WNA["Chrome Built-in AI (LanguageModel, Wave 4 Follow-On)"]
     end
 
     subgraph LT["Travel Laptop Chrome (Local)"]
-        LSP["Left Side Panel (Virtual 2-Level Tree + Status Strip)"]
+        LSP["Left Side Panel (Live Tabs + Bookmarks and Saved View + Status Strip)"]
         LLT["Live Chrome Tabs (Ungrouped + On-Demand Mobile Groups)"]
         LLC["Local Cache, Rules Mirror, Fingerprints & Secrets (storage.local)"]
     end
 
     subgraph SYNC["Native Chrome Sync Bridge (Zero OAuth, Zero Vendor Server)"]
         CSS["Per-Device Keys + 350-Rule Shards (chrome.storage.sync)"]
-        CBM["Bookmarks (Other Bookmarks / TMTO Saved)"]
+        CBM["Chrome Bookmarks (Tree + Other Bookmarks / TMTO Saved)"]
         AND["Android Chrome Tab Strip (On-Demand Collapsed Groups)"]
     end
 
     subgraph OPT["Optional External Boundaries (On-Demand / Deferred)"]
         GFA["Gemini 4 Helium API (Optional BYOK, 1 Batch)"]
-        GDR["Google Drive Backup (drive.file, Deferred Post-Wave 3)"]
+        GDR["Google Drive Backup (drive.file, Deferred Post-Wave 4)"]
     end
 
     WSP <-- "tabs.move() / windows.update()" --> WLT
     WSP --> WLC
-    WSP -. "Wave 4 gated" .-> WNA
-    WSP -. "on-demand unmatched or + Intents" .-> GFA
+    WSP -. "Wave 4 follow-on gated" .-> WNA
+    WSP -. "on-demand unmatched or + Intents / Auto-Sort" .-> GFA
     WSP -- "write own device slot + rule shards" --> CSS
     CSS -- "read-only cherry-pick + merged rules" --> LSP
-    WSP -- "Park / Baseline" --> CBM
-    CBM -- "Reopen locally" --> LSP
+    WSP -- "Save and Close / Bookmark Tree Read" --> CBM
+    CBM -- "Bookmarks View Open + Auto-Sort (40-tab cap)" --> LSP
     WLT -- "On-demand Send to Mobile / Dissolve" --> AND
     LSP <-- "tabs.move() / windows.update()" --> LLT
     LSP --> LLC
-    WLC -. "optional post-Wave 3" .-> GDR
+    WLC -. "optional post-Wave 4" .-> GDR
 ```
 
 ### Key Architectural Invariant
-**There is zero TMTO backend server and zero mandatory Wave 1–3 cloud OAuth.** No telemetry server, no proxy server, no third-party database, and no mutable cross-rig window mirroring exist between Workstation Chrome and Travel Laptop Chrome.
+**There is zero TMTO backend server and zero mandatory Wave 1–4 cloud OAuth.** No telemetry server, no proxy server, no third-party database, and no mutable cross-rig window mirroring exist between Workstation Chrome and Travel Laptop Chrome.
 
 ---
 
@@ -57,17 +57,17 @@ flowchart TB
 
 | Runtime Boundary | Owned State | Persisted Where | Cross-Device Behavior |
 | --- | --- | --- | --- |
-| **Live Chrome Tabs & Windows** | Open windows, tab indices, pinned/audible flags, active tab state, focus/minimize state | Browser runtime (per machine) | **Never mirrored directly**; sorted contiguously via `chrome.tabs.move()` and focused via `focusWindowTab` |
-| **Left Side Panel Virtual Tree** | 8 Standing Categories, nested Intent subgroups, protected-tab badges, tree collapse state, local `mobileGroups` map | `chrome.storage.session` + owner's `chrome.storage.sync` device slot | Peer machines read remote `device` slots strictly read-only for **cherry-picking** (`mobileGroups` stay strictly local) |
+| **Live Chrome Tabs & Windows** | Open windows, tab indices, pinned/audible flags, active tab state, focus/minimize state, external `http(s)` single-link drops | Browser runtime (per machine) | **Never mirrored directly**; sorted contiguously via `chrome.tabs.move()`, focused via `focusWindowTab`, and drop-validated strictly to `http:` / `https:` |
+| **Left Side Panel Views** | Live Tabs (`Other Windows and Devices` rollup + virtual 2-level tree) separated cleanly from Full-Panel **Bookmarks & Saved View** (`Saved and Unloaded Groups` + `Chrome Bookmarks Tree`) | `chrome.storage.session` + owner's `chrome.storage.sync` device slot | Peer machines read remote `device` slots strictly read-only for **cherry-picking** (`mobileGroups` stay strictly local) |
 | **Synced 350-Rule Domain Cache *(Wave 3)*** | `[domain, categoryKey, hitCount, lastUsedEpochMin, pinnedFlag]` tuples (max 350, hostname-only scrubbed) | `tmto:domainRules` (`storage.local`) + max 3 `chrome.storage.sync` shards | Merged across devices by pinned precedence, hit count, and recency |
-| **Window Fingerprints & Closed Archive *(Wave 3)*** | Redacted local `origin+pathname` window signatures (capped 12 active + 3 closed) | `tmto:windowFingerprints` (`storage.local`) | **Never synced**; rehydrates virtual trees on local browser/window restarts |
+| **Window Fingerprints & Closed Archive *(Wave 3)*** | Redacted local `origin+pathname` window signatures (capped 12 active + 3 closed) | `tmto:windowFingerprints` (`storage.local`) | **Never synced**; rehydrates virtual trees on local browser/window restarts and populates **Recently Closed Windows** in **Bookmarks & Saved View** |
 | **On-Demand Mobile Group Bridge *(Wave 3)*** | Collapsed native Chrome Tab Group wrapping one Category or Subgroup | Chrome Tab Groups runtime + `win.mobileGroups` | Synced transiently to Android via Chrome Sync; ungrouped while open to delete cleanly on both sides |
-| **Chrome Bookmarks (`TMTO Saved`)** | Parked intent sessions and canonical category baselines | `Other Bookmarks / TMTO Saved` tree | Synced via native Chrome Bookmarks Sync; paired by normalized folder path |
-| **Local Browser Cache** | Opener chains, pending search queries, 5-step Undo ring, local device ID, optional Wave 4 dwell thumbnails | `chrome.storage.local` + `chrome.storage.session` | **Never synced** (Wave 4 thumbnails capped at 6 MB LRU inside 10 MB `storage.local` quota) |
+| **Chrome Bookmarks (`TMTO Saved` & Tree) *(Wave 2–4)*** | Parked bundles (`Other Bookmarks / TMTO Saved`) + read-only tree over Bookmarks Bar, Mobile Bookmarks, and Other Bookmarks (excluding internal `Other Bookmarks / TMTO Saved` only) | Native `chrome.bookmarks` tree (`40`-tab direct-child open cap) | Synced via native Chrome Bookmarks Sync; live-refreshed via `chrome.bookmarks` listeners |
+| **Local Browser Cache** | Opener chains, pending search queries, 5-step Undo ring (including `wave4-open-bookmarks` atomic snapshots), local device ID, optional follow-on dwell thumbnails | `chrome.storage.local` + `chrome.storage.session` | **Never synced** (follow-on dwell thumbnails capped at 6 MB LRU inside 10 MB `storage.local` quota) |
 | **Local Secret Slot** | Optional BYOK Gemini 4 API key and verified model cache | `chrome.storage.local` (device-local key) | **Never synced** |
-| **On-Device AI (`LanguageModel`)** | Wave 4 on-demand intent splitting gated behind `LanguageModel.availability()` | Browser local model runtime | **Never leaves device** (0 cloud tokens) |
-| **Gemini 4 API (Optional BYOK)** | Single-batch classification (`organize`, single-call `Organize + Intents`, `splitCategory`) | Stateless HTTPS request (`generativelanguage.googleapis.com`) | Sends only category hints and minimal redacted tab metadata for unmatched tabs |
-| **Google Drive (`drive.file`, Deferred)** | Optional post-Wave 3 archive for large thumbnail bundles or historical snapshots | User's Google Drive (`TMTO/` folder) | **Deferred past Wave 3**; zero mandatory OAuth in Waves 1–3 |
+| **On-Device AI (`LanguageModel`)** | Wave 4 follow-on on-demand intent splitting gated behind `LanguageModel.availability()` | Browser local model runtime | **Never leaves device** (0 cloud tokens) |
+| **Gemini 4 API (Optional BYOK)** | Single-batch classification (`organize`, single-call `Organize + Intents`, `splitCategory`, bookmark `Auto-Sort`) | Stateless HTTPS request (`generativelanguage.googleapis.com`) | Sends only category hints and minimal redacted tab metadata for unmatched tabs |
+| **Google Drive (`drive.file`, Deferred)** | Optional post-Wave 4 archive for large thumbnail bundles or historical snapshots | User's Google Drive (`TMTO/` folder) | **Deferred past Wave 4**; zero mandatory OAuth in Waves 1–4 |
 
 ---
 
@@ -96,23 +96,28 @@ Live window mirroring breaks whenever a workstation stays awake while a laptop w
    - **Pinned Priority & Cap:** Pinned **Always Open Here** rules score `Infinity` and auto-route matching new or navigated tabs in `0 ms` (waking empty Categories automatically, while respecting protected tabs and manual drags on the current URL). Unpinned learned rules cannot evict pinned rules; attempting to pin past 350 pinned slots fails cleanly with an inline notice.
    - **LFU+LRU Unpinned Eviction & Deterministic Merge:** Unpinned rules rank by hit count plus a 7-day recency decay and evict automatically above 350 total rules. Cross-device merges resolve pinned over unpinned, newer epoch for pinned ties, and higher hit count then newer epoch for unpinned ties.
 3. **Compact Sync Quota Discipline:** `chrome.storage.sync` enforces an **8,192-byte per-item ceiling** and **102,400-byte total quota**. Per-device sync payloads and sharded domain rule chunks stay strictly within `7,600 B` UTF-8 per item and flush via `chrome.alarms` (`30s` debounce).
-4. **Durable Parking via `Other Bookmarks / TMTO Saved`:** Parking an intent subgroup exports its tabs into a dedicated subfolder under `Other Bookmarks / TMTO Saved` and closes the live browser tabs with zero native Saved Tab Group zombie chips. Chrome assigns different numeric folder IDs per machine even under Chrome Sync, so baselines and `TMTO Saved` sessions resolve via canonical normalized `folderPath`.
-5. **Deferred Optional Google Drive (`drive.file`) Backup:** Deferring `drive.file` past Wave 3 removes Google Cloud OAuth client setup, `identity.getAuthToken()` / `launchWebAuthFlow()` PKCE complexity, unpacked `manifest.key` pinning, and OAuth verification gates. When introduced later as an opt-in backup module, `drive.file` remains non-sensitive (avoiding restricted `drive` / `drive.readonly` CASA Tier 2/3 audits) and handles heavy thumbnail/archive snapshots that exceed `chrome.storage.sync` limits.
+4. **Bookmark Tree Isolation, `TMTO Saved` Exclusion & View Separation *(Wave 2–4)*:**
+   - **Durable Parking via `Other Bookmarks / TMTO Saved`:** Parking an intent subgroup exports its tabs into a dedicated subfolder under `Other Bookmarks / TMTO Saved` and closes the live browser tabs with zero native Saved Tab Group zombie chips. Chrome assigns different numeric folder IDs per machine even under Chrome Sync, so baselines and `TMTO Saved` sessions resolve via canonical normalized `folderPath`.
+   - **`Other Bookmarks / TMTO Saved` Exclusion Boundary:** The Wave 4 **Chrome Bookmarks Tree** reads **Bookmarks Bar**, **Mobile Bookmarks**, and **Other Bookmarks** while excluding only TMTO's internal `Other Bookmarks / TMTO Saved` root (matching by resolved saved root ID or direct child title under `Other Bookmarks`). This prevents duplicate surfacing of parked bundles while preserving user-created folders named `TMTO Saved` anywhere else in the tree (such as under **Bookmarks Bar**, **Mobile Bookmarks**, or nested folders).
+   - **Separation of Live Tabs from Bookmarks & Saved View:** Live Tabs narrows its bottom rollup to **Other Windows and Devices** (remote local windows and synced devices), while **Saved and Unloaded Groups** (`TMTO Saved` bundles and **Recently Closed Windows**) move beside the **Chrome Bookmarks Tree** inside Full-Panel **Bookmarks & Saved View**. Keeping live cross-device triage separate from parked/archived bookmarks prevents footer bloat and keeps search state independent per view.
+   - **Direct-Child `40`-Tab Cap Rationale (`BOOKMARK_FOLDER_OPEN_MAX`):** Folder batch opens (`Subgroup`, `Open in`, `Auto-Sort`) read only direct bookmark children and enforce a hard `40`-tab cap per trigger. Bounding opened tabs at `40` prevents main-thread tab-creation stalls, keeps single-batch Gemini classification prompts compact, and guarantees atomic Undo snapshots fit comfortably inside `chrome.storage.local`.
+   - **External Link Drop Protocol Boundary:** Live Tabs drop zones ignore internal tree drags and validate external payloads strictly to `http:` / `https:` URLs (rejecting `javascript:`, `file:`, `data:`, `chrome:`, and multi-word prose) before applying **`Always Open Here`** `0 ms` routing or drop-target placement.
+5. **Deferred Optional Google Drive (`drive.file`) Backup:** Deferring `drive.file` past Wave 4 removes Google Cloud OAuth client setup, `identity.getAuthToken()` / `launchWebAuthFlow()` PKCE complexity, unpacked `manifest.key` pinning, and OAuth verification gates. When introduced later as an opt-in backup module, `drive.file` remains non-sensitive (avoiding restricted `drive` / `drive.readonly` CASA Tier 2/3 audits) and handles heavy thumbnail/archive snapshots that exceed `chrome.storage.sync` limits.
 
 ---
 
 ## 5. Rules-First Organize, Single-Call `Organize + Intents` & Fallback Ladder
 
-During normal browsing, **zero** cloud AI calls execute (`maybeAutoRoutePinnedTab` runs locally in `0 ms` for pinned rules). On-demand **Organize** and **Organize + Intents** follow a rules-first execution pipeline (`organizePipeline`):
+During normal browsing, **zero** cloud AI calls execute (`maybeAutoRoutePinnedTab` runs locally in `0 ms` for pinned rules). On-demand **Organize**, **Organize + Intents**, and bookmark **`Auto-Sort`** follow a rules-first execution pipeline (`organizePipeline`):
 
 ```mermaid
 flowchart TD
-    T["User invokes Organize or Organize + Intents"] --> L["Phase 1: Local Domain Rules (Pinned + hitCount >= 2)"]
+    T["User invokes Organize, Organize + Intents, or Auto-Sort"] --> L["Phase 1: Local Domain Rules (Pinned + hitCount >= 2)"]
     L --> C{"Standard Organize AND All Tabs Matched?"}
     C -- "Yes (0 ms, 0 Tokens)" --> V["Validate + Update Virtual 2-Level Tree"]
-    C -- "No (Unmatched or + Intents)" --> S0{"Wave 4 LanguageModel Available?"}
-    S0 -- "Yes (Wave 4)" --> N["Rung 1: Chrome Built-in AI (0 cloud tokens)"]
-    S0 -- "No / Wave 3" --> S1{"BYOK Gemini Key + Online?"}
+    C -- "No (Unmatched or + Intents)" --> S0{"Wave 4 Follow-On LanguageModel Available?"}
+    S0 -- "Yes (Follow-On)" --> N["Rung 1: Chrome Built-in AI (0 cloud tokens)"]
+    S0 -- "No / Wave 3-4" --> S1{"BYOK Gemini Key + Online?"}
     S1 -- "Yes" --> F["Rung 2: Single Batched Gemini 4 Helium JSON (MINIMAL Thinking)"]
     S1 -- "No / 429 / Timeout" --> R["Rung 3: Deterministic Domain + Title Fallback"]
     N -- "Invalid JSON / Error" --> S1
@@ -123,10 +128,10 @@ flowchart TD
     V --> U["Contiguous tabs.move() + Save Fingerprints + Push Undo + Log Timing Metrics"]
 ```
 
-### Key Pipeline Properties (Wave 3)
+### Key Pipeline Properties (Wave 3–4)
 - **0 ms Standard Organize Short-Circuit:** Standard **Organize** (and **Organize All Windows**) skips Gemini completely in `0 ms` when every eligible tab already matches a pinned or high-confidence (`hitCount >= 2`) domain rule.
 - **Single-Call `Organize + Intents` (`combinedIntentSchema`):** Instead of calling Gemini once to categorize and again per Category to split, `Organize + Intents` executes one single Gemini 4 Helium (`MINIMAL` thinking) JSON call returning Categories and nested multi-tab Intents (or falls back locally via `buildLocalCombinedPlan`), honoring pinned Category constraints.
-- **Live Phase Telemetry & Timing Metrics:** `organizePipeline` updates `tmto:activeRun` phases (`local_rules` -> `sending` -> `waiting` -> `complete`) to drive the `statusFooter` `0.1s` ticker and records `localRulesMs`, `geminiMs`, `totalMs`, `localCount`, `aiCount`, and `modelId` in Activity.
+- **Live Phase Telemetry & Timing Metrics:** `organizePipeline` updates `tmto:activeRun` phases (`local_rules` -> `sending` -> `waiting` -> `complete`) to drive the `statusFooter` `0.1s` ticker for both window organization and Wave 4 bookmark **`Auto-Sort`**, and records `localRulesMs`, `geminiMs`, `totalMs`, `localCount`, `aiCount`, and `modelId` in Activity.
 - **Privacy Minimization & Zero Tab Loss:** Gemini payloads transmit only category hints and minimal redacted tab metadata—**never** auth query tokens, cookies, page HTML, or screenshots. HTTP `429` or network timeouts drop immediately to local fallback with zero retry loops, and every valid plan partitions the exact input tab set.
 
 ---
@@ -135,12 +140,12 @@ flowchart TD
 
 Chrome Manifest V3 suspends idle service workers after roughly 30 seconds, and Chrome discards `chrome.storage.session` (plus numeric `windowId` / `tabId` handles) across browser restarts. TMTO handles both ephemeral worker suspensions and full browser restarts cleanly:
 
-- **Immediate Durable Persistence:** Opener links, virtual-tree mappings, active run phase, and the 5-step Undo ring flush immediately to `chrome.storage.session` / `chrome.storage.local` rather than relying on volatile service-worker RAM.
+- **Immediate Durable Persistence & Atomic Undo (`wave4-open-bookmarks`):** Opener links, virtual-tree mappings, active run phase, and the 5-step Undo ring flush immediately to `chrome.storage.session` / `chrome.storage.local` rather than relying on volatile service-worker RAM. Wave 4 `wave4-open-bookmarks` snapshots record newly opened tab IDs alongside deleted `TMTO Saved` bundle payloads so Undo atomically closes only newly opened tabs that remain unpinned and inaudible (leaving protected tabs untouched) while restoring cleared saved-bundle bookmarks.
 - **Window Restart Rehydration (`windowPersistence`):** Whenever open tabs settle (`250 ms` debounce) or a pipeline commits, TMTO writes redacted local `origin+pathname` window fingerprints into `tmto:windowFingerprints` (`chrome.storage.local`, capped at **12 active** and **3 closed** snapshots with `>= 2` grouped tabs).
   - On Chrome startup or window creation, `tryRehydrateWindow` leaves Chrome's native `Continue where you left off` and `Ctrl+Shift+T` completely untouched while matching reopened windows in `0 ms` when `>= 60%` URL signature overlap and `>= 2` tabs match (or an exact single-tab grouped match occurs), restoring Categories, Subgroups, and collapsed flags.
-  - Closed organized windows remain available in **Recently Closed Windows** for one-click full window reopen (`reopenClosedWindow`), single-tab open, or dismissal.
+  - Closed organized windows remain available in **Recently Closed Windows** inside **Bookmarks & Saved View** for one-click full window reopen (`reopenClosedWindow`), single-tab open, or dismissal.
 - **Click-to-Flip Cross-Window Focus (`focusWindowTab`):** Clicking a `Window N` item in **Other windows and devices** calls `chrome.windows.update` (restoring `'minimized'` windows to `'normal'` and focusing them) and activates the exact tab.
-- **Bounded Dwell Timers & Dual Quota Discipline (Wave 4+):** Optional 1500 ms dwell thumbnail timers stay inside the 30-second worker window, downscale via `createImageBitmap` + `OffscreenCanvas`, and obey a **6 MB LRU budget** inside `chrome.storage.local`'s **10 MB** quota, while per-device projections and 350-rule shards obey `chrome.storage.sync`'s **8,192 B / item** and **102,400 B total** limits.
+- **Bounded Dwell Timers & Dual Quota Discipline (Wave 4 Follow-On+):** Optional 1500 ms dwell thumbnail timers stay inside the 30-second worker window, downscale via `createImageBitmap` + `OffscreenCanvas`, and obey a **6 MB LRU budget** inside `chrome.storage.local`'s **10 MB** quota, while per-device projections and 350-rule shards obey `chrome.storage.sync`'s **8,192 B / item** and **102,400 B total** limits.
 
 ---
 
@@ -152,17 +157,19 @@ TMTO activates capabilities progressively across five waves over one forward-com
 flowchart LR
     W1["W1 (v0.1.0): Popup + BYOK + Rules"] --> W2["W2 (v0.2.0): Side Panel + Virtual Tree + Zero-OAuth Sync"]
     W2 --> W3["W3 (v0.3.0): 350-Rule Sync + One-Pass Intents + Rehydration + Mobile"]
-    W3 --> W4["W4: Dwell Previews + LanguageModel + Optional Drive"]
-    W4 --> W5["W5: Opt-In Drag Correction + Graduation"]
+    W3 --> W4["W4 (v0.4.0): Bookmarks & Saved View + Link Drops + Atomic Undo"]
+    W4 --> W4B["W4 Follow-On: Dwell Previews + LanguageModel + Optional Drive"]
+    W4B --> W5["W5: Opt-In Drag Correction + Graduation"]
 ```
 
 | Wave | Active Runtime Capabilities | Still Dormant / Excluded |
 | --- | --- | --- |
 | **Wave 1 (`v0.1.0` `5ee7c1b`)** | Toolbar popup, local BYOK Gemini + model picker, 8 starter categories with descriptions/exclude hints, protected-tab guards, 5-step session Undo ring | No Side Panel, no virtual tree sync, no `TMTO Saved` bookmarks, no dwell capture, no `LanguageModel`, no drag listener |
-| **Wave 2 (`v0.2.0`)** | Left Side Panel (`chrome.sidePanel`) virtual two-level tree (8 Categories + nested Intent subgroups), contiguous `chrome.tabs.move()` ordering without `chrome.tabGroups` zombie chips, zero-OAuth isolated per-device `chrome.storage.sync` keys (multi-rig cherry-picking), `Other Bookmarks / TMTO Saved` park/reopen & baseline pairing, drag-and-drop reordering, `Alt+Shift+G` | No synced 350-rule cache, no single-call `Organize + Intents`, no window restart rehydration, no `Send to Mobile`, no dwell thumbnails, no `LanguageModel`, no drag-correction ledger |
+| **Wave 2 (`v0.2.0`)** | Left Side Panel (`chrome.sidePanel`) virtual two-level tree (8 Categories + nested Intent subgroups), contiguous `chrome.tabs.move()` ordering without `chrome.tabGroups` zombie chips, zero-OAuth isolated per-device `chrome.storage.sync` keys (multi-rig cherry-picking), `Other Bookmarks / TMTO Saved` park/reopen & baseline pairing, drag-and-drop reordering, `Alt+Shift+G` | No synced 350-rule cache, no single-call `Organize + Intents`, no window restart rehydration, no `Send to Mobile`, no Full-Panel Bookmarks View, no dwell thumbnails, no `LanguageModel`, no drag-correction ledger |
 | **Wave 3 (`v0.3.0`, Shipped)** | Synced 350-rule domain cache (`tmto:domainRules` + max 3 `chrome.storage.sync` shards, 0ms `Always Open Here` auto-route, LFU+LRU eviction), rules-first `organizePipeline` (0ms local short-circuit + single-call `Organize + Intents`), live bottom `statusFooter` (`0.1s` timer), 0ms `windowPersistence` restart rehydration + `Recently Closed Windows`, click-to-flip `focusWindowTab`, on-demand `mobileGroupBridge` (`On Mobile` collapsed group + open-ungroup cleanup) | Zero new MV3 permissions (`<all_urls>` omitted), zero `drive.file` OAuth, zero `LanguageModel` inference, Wave 5 drag-correction ledger dormant |
-| **Wave 4 *(Planned)*** | Opt-in `<all_urls>` 1500 ms dwell thumbnailer (6 MB LRU), opener-graph staging, `LanguageModel` (`availability()` gated -> single-batch BYOK Helium fallback -> deterministic Rung 3), optional deferred Google Drive (`drive.file`) backup | Wave 5 drag-correction provenance listener dormant unless opted in |
-| **Wave 5 *(Planned)*** | Opt-in manual-drag provenance diffing in the side panel tree, append-only correction ledger, prompt few-shot injection, 3-repeat rule graduation | Still zero background AI polling |
+| **Wave 4 (`v0.4.0`, Active locally on `develop`)** | Full-Panel **Bookmarks & Saved View** (`Saved and Unloaded Groups` + `Chrome Bookmarks Tree` excluding `Other Bookmarks / TMTO Saved` while preserving user `TMTO Saved` folders elsewhere), narrowed Live Tabs (`Other Windows and Devices` rollup), `Subgroup` / `Open in` / `Auto-Sort` with `40`-tab direct-child cap (`BOOKMARK_FOLDER_OPEN_MAX`), `wave4-open-bookmarks` atomic Undo (closing newly opened unprotected tabs + restoring deleted saved-bundle items), `http(s)`-only external single-link drop routing, independent per-view search, hierarchical `Escape` routing, live `chrome.bookmarks` refresh | `<all_urls>` dwell thumbnailer, `LanguageModel` local AI, `drive.file` OAuth, and Wave 5 bookmark-organization / drag-correction ledger remain dormant |
+| **Wave 4 Follow-On *(Planned)*** | Opt-in `<all_urls>` 1500 ms dwell thumbnailer (6 MB LRU), opener-graph staging, `LanguageModel` (`availability()` gated -> single-batch BYOK Helium fallback -> deterministic Rung 3), optional deferred Google Drive (`drive.file`) backup | Wave 5 drag-correction provenance listener dormant unless opted in |
+| **Wave 5 *(Planned)*** | Opt-in manual-drag provenance diffing in the side panel tree, bookmark organization slot next to `Return to Live Tabs`, append-only correction ledger, prompt few-shot injection, 3-repeat rule graduation | Still zero background AI polling |
 
 ---
 
@@ -174,7 +181,7 @@ To prevent breaking migrations between Workstation Chrome and Travel Laptop Chro
 - **Session Assignment Provenance Record:** Per-tab assignment records track assignment origin (`rule`, `ai`, `user`, `opener`, `bookmark`, `rehydrated`), target category/subgroup key, and an extension-mutation guard (`tmto:mutationLock`) so Wave 5 distinguishes genuine user side-panel drags from extension moves, rehydration, or Undo operations.
 - **Negative Category Hints & Protected-Tab Policy:** Exclusion hints, pinned/audible guards, and protected domain lists remain active across Waves 1–5 envelopes without schema rewrites.
 - **Dormant Correction Ledger & Freshness Timestamps:** An empty capped correction ledger (`tmto:correctionLedger`) and per-subgroup timestamps sit harmlessly in the envelope until Wave 5 features consume them.
-- **Unified Five-Step Session Undo Ring:** One session-scoped ring buffer serves Wave 1 grouping Undo, Wave 2–3 virtual-tree/move/close/save-and-close Undo, and Wave 4 intent-split Undo.
+- **Unified Five-Step Session Undo Ring:** One session-scoped ring buffer serves Wave 1 grouping Undo, Wave 2–3 virtual-tree/move/close/save-and-close Undo, and Wave 4 `wave4-open-bookmarks` / intent-split Undo.
 
 ---
 
@@ -186,10 +193,12 @@ To prevent breaking migrations between Workstation Chrome and Travel Laptop Chro
 | `chrome.storage.sync` enforces 8,192 bytes/item, 102,400 bytes total, and 512 max items | **Verified** | Confirmed in Chrome MV3 `storage.sync` documentation; Wave 3 domain rules shard across max 3 × 7,600 B UTF-8 keys (`tmto:sync:rules:c0..c2`) |
 | `chrome.tabGroups` supports 9 fixed colors; `commands` caps `suggested_key` at 4 | **Verified** | Confirmed in Chrome MV3 extension API references |
 | `chrome.storage.local` default quota is 10 MB; `captureVisibleTab` caps at 2 calls/sec globally | **Verified** | Confirmed in Chrome MV3 docs |
-| `LanguageModel.availability()` returns `'available'`, `'downloadable'`, `'downloading'`, or `'unavailable'` | **Verified (volatile, Wave 4)** | Single-browser Chrome API; user gesture required for `'downloadable'` / `'downloading'` |
-| `drive.file` is non-sensitive and avoids restricted CASA audits | **Verified (Deferred post-Wave 3)** | Eliminates mandatory OAuth from Waves 1–3 while preserving an optional future backup path |
+| Excluding `Other Bookmarks / TMTO Saved` by saved root ID / direct child prevents internal bundle duplication without hiding user `TMTO Saved` folders elsewhere | **Verified (Wave 4)** | Keeps user-created `TMTO Saved` folders under Bookmarks Bar or Mobile Bookmarks visible in the Chrome Bookmarks Tree |
+| Capping folder batch opens (`BOOKMARK_FOLDER_OPEN_MAX = 40`), restricting external drops to `http(s)`, and using `wave4-open-bookmarks` atomic Undo keeps side-panel and worker operations bounded and reversible | **Verified (Wave 4)** | Guards Chrome tab creation latency, keeps protected tabs safe on Undo, and blocks `javascript:` / `file:` / `data:` / prose drops |
+| `LanguageModel.availability()` returns `'available'`, `'downloadable'`, `'downloading'`, or `'unavailable'` | **Verified (volatile, Wave 4 Follow-On)** | Single-browser Chrome API; user gesture required for `'downloadable'` / `'downloading'` |
+| `drive.file` is non-sensitive and avoids restricted CASA audits | **Verified (Deferred post-Wave 4)** | Eliminates mandatory OAuth from Waves 1–4 while preserving an optional future backup path |
 | Greedy `origin+pathname` window fingerprint rehydration (`>= 60%` overlap & `>= 2` tabs, or exact 1-tab grouped match) restores post-restart trees cleanly without disrupting `Continue where you left off` | **Verified in unit tests; field-soak on restart** | Validated in `windowPersistence.test.ts` and `windowReopen.test.ts`; continue tracking multi-window startup timing in Chrome |
 | On-demand `Send to Mobile` collapsed native groups sync reliably to Chrome on Android and disappear cleanly on open `chrome.tabs.ungroup()` | **Hypothesis (Wave 3 field check)** | Desktop `pushToMobileGroup` / `dissolveMobileGroup` verified in `mobileGroupBridge.test.ts`; Android Chrome sync propagation latency observed in live Chrome profiles |
-| `captureVisibleTab` latency & Wayland/Linux Chrome screenshot reliability on background/PDF tabs | **Hypothesis (Wave 4 spike)** | Measure on Linux desktop Chrome during Wave 4 dwell-preview rollout |
-| On-device `LanguageModel` availability & latency on travel laptop hardware | **Hypothesis (Wave 4 spike)** | Laptop may report `'unavailable'` or `'downloadable'`; Rung 2 / Rung 3 must remain rock-solid |
+| `captureVisibleTab` latency & Wayland/Linux Chrome screenshot reliability on background/PDF tabs | **Hypothesis (Wave 4 Follow-On spike)** | Measure on Linux desktop Chrome during follow-on dwell-preview rollout |
+| On-device `LanguageModel` availability & latency on travel laptop hardware | **Hypothesis (Wave 4 Follow-On spike)** | Laptop may report `'unavailable'` or `'downloadable'`; Rung 2 / Rung 3 must remain rock-solid |
 | Side-panel drag-correction provenance diffing without Undo or tab-restore false positives | **Hypothesis (Wave 5 spike)** | Verify clean event ordering between side-panel tree mutations and `tabs.onMoved` |

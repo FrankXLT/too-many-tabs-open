@@ -1,6 +1,6 @@
 import { DEFAULT_GEMINI_MODEL, GROUP_TITLE_MIN_LEN } from '../config/constants';
 import type {
-  ActiveRunPhase, ActiveRunState, CategoryEntry, CombinedGroupingPlan, DomainRule, EligibleTabInfo,
+  ActiveRunKind, ActiveRunPhase, ActiveRunState, CategoryEntry, CombinedGroupingPlan, DomainRule, EligibleTabInfo,
   FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan, OrganizeRunResult, OrganizeTimingMetrics,
   ProtectedConfig, ScopeMode, TaxonomyEnvelope, UndoTabRecord, VirtualTreeState, VirtualTreeWindowState,
 } from '../models/types';
@@ -25,7 +25,10 @@ export interface OrganizePipelineOptions {
   scopeMode: ScopeMode;
   freedomMode: FreedomMode;
   activeWindowId?: number;
+  tabIds?: readonly number[];
+  skipUndoPush?: boolean;
   withIntents?: boolean;
+  activeRunKind?: ActiveRunKind;
   onPhase?: (phase: ActiveRunPhase, detail?: string) => void;
 }
 
@@ -66,14 +69,21 @@ async function readGeminiCreds(): Promise<{ apiKey: string; modelId: string }> {
   return { apiKey: secrets.geminiApiKey?.trim() ?? '', modelId };
 }
 
-async function queryParticipatingTabs(scopeMode: ScopeMode, allLiveTabs: chrome.tabs.Tab[], activeWindowId?: number): Promise<chrome.tabs.Tab[]> {
+async function queryParticipatingTabs(
+  scopeMode: ScopeMode, allLiveTabs: chrome.tabs.Tab[], activeWindowId?: number, tabIds?: readonly number[],
+): Promise<chrome.tabs.Tab[]> {
+  let tabs: chrome.tabs.Tab[];
   if (scopeMode === 'clean_all_windows') {
     const normalIds = typeof chrome.windows?.getAll === 'function'
       ? new Set((await chrome.windows.getAll({ windowTypes: ['normal'] })).map((w) => w.id).filter((id): id is number => typeof id === 'number'))
       : new Set<number>();
-    return normalIds.size > 0 ? allLiveTabs.filter((t) => normalIds.has(t.windowId)) : allLiveTabs;
+    tabs = normalIds.size > 0 ? allLiveTabs.filter((t) => normalIds.has(t.windowId)) : allLiveTabs;
+  } else {
+    tabs = activeWindowId !== undefined ? allLiveTabs.filter((t) => t.windowId === activeWindowId) : await chrome.tabs.query({ currentWindow: true });
   }
-  return activeWindowId !== undefined ? allLiveTabs.filter((t) => t.windowId === activeWindowId) : chrome.tabs.query({ currentWindow: true });
+  if (!tabIds) return tabs;
+  const allowedIds = new Set(tabIds);
+  return tabs.filter((t) => typeof t.id === 'number' && allowedIds.has(t.id));
 }
 
 function buildPipelineEligibleTabs(
@@ -88,8 +98,9 @@ function buildPipelineEligibleTabs(
 
   for (const tab of [...participatingTabs].sort((a, b) => a.windowId - b.windowId || a.index - b.index)) {
     if (isTabProtected(tab, protectedTabs)) { skippedProtectedCount += 1; continue; }
-    if (!isGroupableUrl(tab.url) || typeof tab.id !== 'number') continue;
-    const url = tab.url ?? '';
+    const tabUrl = isGroupableUrl(tab.url) ? (tab.url ?? '') : (tab.pendingUrl ?? '');
+    if (!isGroupableUrl(tabUrl) || typeof tab.id !== 'number') continue;
+    const url = tabUrl;
     const assignment = tree.windows[String(tab.windowId)]?.assignments[String(tab.id)];
     const vgId = assignment ? getSynthId(assignment.categoryKey) : -1;
     const stripTab: StripNeighborTab = { tabId: tab.id, index: tab.index, url, groupId: vgId };
@@ -312,7 +323,10 @@ async function commitUnderLock(
       const live = liveById.get(t.tabId);
       if (!live || live.windowId !== t.windowId) continue;
       if (isTabProtected(live, freshTaxonomy.protectedTabs)) newlyProtected += 1;
-      else if (isGroupableUrl(live.url)) verifiedTabWin.set(t.tabId, live.windowId);
+      else {
+        const tabUrl = isGroupableUrl(live.url) ? (live.url ?? '') : (live.pendingUrl ?? '');
+        if (isGroupableUrl(tabUrl)) verifiedTabWin.set(t.tabId, live.windowId);
+      }
     }
     const nowIso = new Date().toISOString();
     let groupedCount = 0, newGroupsCreated = 0, subgroupsCreated = 0, touchedWins = new Set<number>();
@@ -327,7 +341,7 @@ async function commitUnderLock(
       for (const winId of touchedWins) pruneEmptySubgroups(ensureWindowState(latest, winId));
       return { prevTree, savedTree: cloneVirtualTree(latest) };
     });
-    if (groupedCount > 0 || subgroupsCreated > 0) {
+    if (!options.skipUndoPush && (groupedCount > 0 || subgroupsCreated > 0)) {
       const label = options.withIntents ? 'Organize + Intents' : (options.scopeMode === 'clean_all_windows' ? 'Organize all windows' : 'Organize window');
       await pushUndoSnapshot({
         kind: 'wave2-organize', label, createdAt: nowIso,
@@ -370,7 +384,7 @@ async function commitUnderLock(
  */
 export async function organizeWithPipeline(options: OrganizePipelineOptions): Promise<OrganizeRunResult> {
   const t0 = performance.now(), startedAtMs = Date.now(), startedAt = new Date(startedAtMs).toISOString();
-  const kind = options.withIntents ? 'organize_intents' : 'organize', mode = options.withIntents ? 'group_and_split' : 'group';
+  const kind = options.activeRunKind ?? (options.withIntents ? 'organize_intents' : 'organize'), mode = options.withIntents ? 'group_and_split' : 'group';
   const setPhase = async (phase: ActiveRunPhase, detail?: string, extra?: Partial<ActiveRunState>) => {
     options.onPhase?.(phase, detail);
     await updateActiveRunPhase({ running: phase !== 'complete' && phase !== 'error' && phase !== 'idle', kind, startedAt, startedAtMs, phase, completedElapsedMs: extra?.completedElapsedMs ?? null, phaseMessage: detail ?? null, ...extra });
@@ -389,7 +403,7 @@ export async function organizeWithPipeline(options: OrganizePipelineOptions): Pr
   try {
     await setPhase('local_rules');
     const [taxonomy, allLiveTabs] = await Promise.all([getTaxonomy(), chrome.tabs.query({})]);
-    const participatingTabs = await queryParticipatingTabs(options.scopeMode, allLiveTabs, options.activeWindowId);
+    const participatingTabs = await queryParticipatingTabs(options.scopeMode, allLiveTabs, options.activeWindowId, options.tabIds);
     const tree = await reconcileTreeWithTabs(allLiveTabs);
     const enabledCats = taxonomy.categories.filter((c) => c.enabled);
     const { eligibleTabs, stripNeighbors, skippedProtectedCount } = buildPipelineEligibleTabs(

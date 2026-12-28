@@ -3,6 +3,8 @@
  * and graceful fallback to `tab.favIconUrl` (and wireframe globe SVG in UI).
  */
 
+import { createGlobeIcon } from './icons';
+
 const SAFE_EXTERNAL_FAVICON_RE = /^(?:https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,])/i;
 const SAFE_RUNTIME_FAVICON_RE = /^(?:chrome-extension:\/\/[^/]+\/_favicon\/|\/_favicon\/)/i;
 
@@ -47,4 +49,44 @@ export function resolveFaviconCandidates(
   }
 
   return candidates;
+}
+
+function createGlobeFallback(className: string): HTMLSpanElement {
+  const wrapper = document.createElement('span');
+  wrapper.className = className;
+  wrapper.appendChild(createGlobeIcon());
+  return wrapper;
+}
+
+/** Creates a lazy-loaded favicon `<img>` with candidate fallback chain to a wireframe globe icon. */
+export function createFaviconElement(
+  pageUrl: string,
+  fallbackFavIconUrl?: string,
+  size: number = 32,
+): HTMLElement {
+  const isCompact = size === 14;
+  const globeClass = isCompact ? 'favicon-globe cs-favicon' : 'favicon-globe';
+  const imgClass = isCompact ? 'tab-favicon cs-favicon' : 'tab-favicon';
+  const displayPx = isCompact ? 14 : 16;
+
+  const candidates = resolveFaviconCandidates(pageUrl, fallbackFavIconUrl, size);
+  let idx = 0;
+  const firstSrc = candidates[idx++];
+  if (!firstSrc) return createGlobeFallback(globeClass);
+
+  const img = document.createElement('img');
+  img.className = imgClass;
+  img.alt = '';
+  img.decoding = 'async';
+  img.loading = 'lazy';
+  img.width = displayPx;
+  img.height = displayPx;
+  img.referrerPolicy = 'no-referrer';
+  img.src = firstSrc;
+  img.addEventListener('error', () => {
+    const nextSrc = candidates[idx++];
+    if (nextSrc) img.src = nextSrc;
+    else img.replaceWith(createGlobeFallback(globeClass));
+  });
+  return img;
 }

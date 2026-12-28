@@ -1,4 +1,4 @@
-import type { ClosedTabUndoRecord, CloseGroupResult, ProtectedConfig, UndoSnapshot, VirtualSubgroup, VirtualTabAssignment, VirtualTreeState } from '../models/types';
+import type { ClosedTabUndoRecord, CloseGroupResult, UndoSnapshot, VirtualSubgroup, VirtualTabAssignment, VirtualTreeState } from '../models/types';
 import {
   acquireMutationLock, getProvenance, getTaxonomy, peekUndoStack, popUndoSnapshot, pushUndoSnapshot, releaseMutationLock, replaceProvenance, replaceTopUndoSnapshot,
 } from '../storage/localStore';
@@ -10,11 +10,13 @@ import { removeBookmarkFolders, saveCategoryWithSubgroups, saveTabsAsBundle, typ
 import { redactUrl } from '../utils/urlUtils';
 import { isTabProtected, undoLastGrouping } from './groupExecutor';
 import { restoreCategoryOrder, sortWindowTabsContiguously } from './reorderOps';
+import { reconcilePreviousTree, removeTabsSafe, restoreTabIndices, undoOpenedTabsSnapshot } from './undoOpenTabs';
 
 const LOCK_BUSY_ERROR = 'Another tab operation is already in progress. Try again in a moment.';
 
 export interface UndoActionResult {
   label: string; restoredTabs: number; remainingSteps: number; skippedClosedTabs: number; removedBookmarkFolders: number;
+  closedTabs?: number; notice?: string;
 }
 
 interface CloseCandidates {
@@ -60,17 +62,6 @@ function buildClosedTabRecords(c: CloseCandidates): ClosedTabUndoRecord[] {
       subgroup: a.subgroupId && c.subgroupsById[a.subgroupId] ? { ...c.subgroupsById[a.subgroupId]! } : null,
     };
   });
-}
-
-async function removeTabsSafe(tabIds: readonly number[]): Promise<void> {
-  if (tabIds.length === 0) return;
-  try {
-    await chrome.tabs.remove([...tabIds]);
-  } catch {
-    for (const id of tabIds) {
-      try { await chrome.tabs.remove(id); } catch { /* ignore already-closed tab */ }
-    }
-  }
 }
 
 async function saveBookmarksBeforeClose(
@@ -388,54 +379,6 @@ async function undoClosedTabsSnapshot(snapshot: UndoSnapshot): Promise<Omit<Undo
   return { label: snapshot.label ?? 'Restored closed tabs', restoredTabs: reopened.length, skippedClosedTabs: failedRecords.length, removedBookmarkFolders };
 }
 
-function reconcilePreviousTree(prevTree: VirtualTreeState, liveTabs: readonly chrome.tabs.Tab[]): VirtualTreeState {
-  const restored = cloneVirtualTree(prevTree);
-  const liveTabWin = new Map<number, number>();
-  const liveWins = new Set<number>();
-  for (const tab of liveTabs) {
-    liveWins.add(tab.windowId);
-    if (typeof tab.id === 'number') liveTabWin.set(tab.id, tab.windowId);
-  }
-  for (const [winKey, win] of Object.entries(restored.windows)) {
-    for (const [tabKey, a] of Object.entries(win.assignments)) {
-      if (liveTabWin.get(a.tabId) !== win.windowId) delete win.assignments[tabKey];
-    }
-    pruneEmptySubgroups(win);
-    if (!liveWins.has(win.windowId) && !Object.keys(win.assignments).length && !Object.keys(win.subgroups).length) delete restored.windows[winKey];
-  }
-  restored.detachedTabIds = restored.detachedTabIds.filter((id) => liveTabWin.has(id));
-  return restored;
-}
-
-async function restoreTabIndices(
-  records: UndoSnapshot['tabs'],
-  liveTabs: readonly chrome.tabs.Tab[],
-  protectedTabs?: ProtectedConfig,
-): Promise<{ restoredTabs: number; skippedClosedTabs: number }> {
-  const liveById = new Map<number, chrome.tabs.Tab>();
-  const pinnedByWin = new Map<number, number>();
-  for (const tab of liveTabs) {
-    if (typeof tab.id === 'number') liveById.set(tab.id, tab);
-    if (tab.pinned) pinnedByWin.set(tab.windowId, (pinnedByWin.get(tab.windowId) ?? 0) + 1);
-  }
-  const byWin = new Map<number, UndoSnapshot['tabs']>();
-  let restoredTabs = 0;
-  let skippedClosedTabs = 0;
-  for (const rec of records) {
-    const live = liveById.get(rec.tabId);
-    if (!live) { skippedClosedTabs += 1; continue; }
-    if (live.pinned || (protectedTabs && isTabProtected(live, protectedTabs))) { restoredTabs += 1; continue; }
-    byWin.set(rec.windowId, [...(byWin.get(rec.windowId) ?? []), rec]);
-  }
-  for (const [winId, winRecs] of byWin.entries()) {
-    const pinnedCount = pinnedByWin.get(winId) ?? 0;
-    for (const rec of [...winRecs].sort((a, b) => a.index - b.index)) {
-      try { await chrome.tabs.move(rec.tabId, { windowId: rec.windowId, index: Math.max(pinnedCount, rec.index) }); restoredTabs += 1; } catch { skippedClosedTabs += 1; }
-    }
-  }
-  return { restoredTabs, skippedClosedTabs };
-}
-
 async function undoVirtualTreeSnapshot(snapshot: UndoSnapshot): Promise<Omit<UndoActionResult, 'remainingSteps'>> {
   const liveTabs = await chrome.tabs.query({});
   if (snapshot.previousCategoryOrder && snapshot.previousCategoryOrder.length > 0) {
@@ -458,7 +401,7 @@ async function undoVirtualTreeSnapshot(snapshot: UndoSnapshot): Promise<Omit<Und
   return { label: snapshot.label ?? 'Undid virtual tree change', restoredTabs, skippedClosedTabs, removedBookmarkFolders: 0 };
 }
 
-/** Reverses the newest Undo snapshot (Wave 1 native grouping or Wave 2 virtual tree / close / save-close). */
+/** Reverses the newest Undo snapshot (Wave 1 native grouping, Wave 2 virtual tree / close / save-close, or Wave 4 bookmark open). */
 export async function undoLastAction(): Promise<UndoActionResult> {
   const lockToken = await acquireMutationLock();
   if (!lockToken) throw new Error(LOCK_BUSY_ERROR);
@@ -469,6 +412,9 @@ export async function undoLastAction(): Promise<UndoActionResult> {
     if (snapshot.kind === 'wave1-group') {
       const res = await undoLastGrouping(lockToken);
       return { label: snapshot.label ?? 'Restored previous grouping', restoredTabs: res.restoredTabs, remainingSteps: res.remainingSteps, skippedClosedTabs: res.skippedClosedTabs, removedBookmarkFolders: 0 };
+    }
+    if (snapshot.kind === 'wave4-open-bookmarks') {
+      return await undoOpenedTabsSnapshot(snapshot);
     }
     const summary = snapshot.kind === 'wave2-close-group' || snapshot.kind === 'wave2-save-close' || snapshot.kind === 'wave2-close-tab'
       ? await undoClosedTabsSnapshot(snapshot)

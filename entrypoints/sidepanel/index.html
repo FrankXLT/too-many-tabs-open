@@ -6,11 +6,14 @@
     <meta name="color-scheme" content="light dark" />
     <title>TMTO - Tab Manager</title>
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./bookmarks.css" />
   </head>
   <body>
     <div class="panel-shell">
-      <header class="top-bar">
+      <header class="top-bar" role="toolbar" aria-label="Tab manager toolbar">
         <div class="top-left">
+          <button type="button" id="btn-bookmarks-back" class="icon-btn" aria-label="Return to Live Tabs" title="Return to Live Tabs" hidden></button>
+          <span id="bookmarks-org-slot" class="bookmarks-org-slot" data-reserved="wave5" hidden></span>
           <div class="split-btn">
             <button id="btn-organize-primary" type="button" class="btn-tonal-pill split-main">Organize</button>
             <button id="btn-organize-caret" type="button" class="btn-tonal-pill split-caret" popovertarget="organize-menu" aria-label="Organize scope" aria-haspopup="menu" aria-expanded="false"></button>
@@ -27,6 +30,7 @@
         <div class="top-actions">
           <button id="btn-undo" type="button" class="icon-btn" aria-label="Undo last action" title="Undo"></button>
           <button id="btn-new-tab" type="button" class="icon-btn" aria-label="New ungrouped tab" title="New ungrouped tab"></button>
+          <button type="button" id="btn-bookmarks" class="icon-btn" aria-pressed="false" aria-label="Bookmarks and saved groups" title="Bookmarks and saved groups"></button>
           <button id="btn-settings" type="button" class="icon-btn" aria-label="Settings and activity" title="Settings &amp; Activity" aria-pressed="false"></button>
         </div>
         <div id="search-overlay" class="top-search-overlay" hidden>
@@ -46,14 +50,15 @@
           <p class="empty-copy">Open a new tab or pull tabs from another window, device, or saved bundle.</p>
         </div>
       </main>
+      <main id="view-bookmarks" class="bookmarks-view" aria-label="Bookmarks and saved groups" hidden></main>
       <div id="status-footer" class="status-footer" data-phase="idle" hidden>
         <span id="status-footer-dot" class="status-footer-dot" aria-hidden="true"></span>
         <span id="status-footer-label" class="status-footer-label" role="status" aria-live="polite" aria-atomic="true"></span>
         <span id="status-footer-timer" class="status-footer-timer" aria-hidden="true">0.0s</span>
       </div>
-      <aside id="rollup-bar" class="rollup-bar" aria-label="Saved and other devices" hidden>
+      <aside id="rollup-bar" class="rollup-bar" aria-label="Other windows and devices" hidden>
         <details id="rollup-details" class="rollup-details">
-          <summary class="rollup-summary"><span class="rollup-title">Saved and Other Devices</span><span id="rollup-count" class="count-pill">0</span></summary>
+          <summary class="rollup-summary"><span class="rollup-title">Other Windows and Devices</span><span id="rollup-count" class="count-pill">0</span></summary>
           <div id="rollup-container" class="rollup-container"></div>
         </details>
       </aside>

@@ -24,18 +24,31 @@ export interface SaveCategoryWithSubgroupsOptions {
   subgroups: Array<{ subgroup: VirtualSubgroup; tabs: SaveTabInput[] }>;
 }
 
-function getBookmarksApi(): typeof chrome.bookmarks | null {
+export type BookmarksApi = typeof chrome.bookmarks;
+
+export function getBookmarksApi(): BookmarksApi | null {
   return typeof chrome !== 'undefined' && chrome.bookmarks ? chrome.bookmarks : null;
 }
 
-function requireBookmarksApi(): typeof chrome.bookmarks {
+function requireBookmarksApi(): BookmarksApi {
   const api = getBookmarksApi();
   if (!api) throw new Error('Chrome bookmarks API is unavailable.');
   return api;
 }
 
-function isFolderNode(node: chrome.bookmarks.BookmarkTreeNode): boolean {
+export function isFolderNode(node: chrome.bookmarks.BookmarkTreeNode): boolean {
   return node.url === undefined;
+}
+
+/** Validates an `http:` or `https:` URL string, rejecting non-strings and any whitespace. */
+export function isHttpUrl(rawUrl: unknown): rawUrl is string {
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || /\s/.test(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function normalizeFolderTitle(rawTitle: string, fallback: string): string {
@@ -128,7 +141,8 @@ export async function findOtherBookmarksRootId(): Promise<string> {
   return findOtherBookmarksRootIdWithApi(requireBookmarksApi());
 }
 
-async function findSavedRootId(api: typeof chrome.bookmarks): Promise<string | null> {
+/** Locates `Other Bookmarks / TMTO Saved` folder ID if present, or returns `null`. */
+export async function findSavedRootId(api: BookmarksApi): Promise<string | null> {
   try {
     const otherRootId = await findOtherBookmarksRootIdWithApi(api);
     const savedRoot = await findChildFolderByTitle(api, otherRootId, BOOKMARK_SAVED_ROOT_NAME);
@@ -306,10 +320,10 @@ export async function listSavedBundles(
   return bundlesByKey;
 }
 
-/** Fetches a single saved bookmark item by ID, or `null` if missing or a folder. */
+/** Fetches a single saved bookmark item by ID, or `null` if missing, a folder, or outside TMTO Saved. */
 export async function getBookmarkItemById(bookmarkId: string): Promise<SavedBookmarkItem | null> {
   const api = getBookmarksApi();
-  if (!api || !bookmarkId) return null;
+  if (!api || !bookmarkId || !(await isUnderSavedRoot(api, bookmarkId))) return null;
 
   try {
     const [node] = await api.get(bookmarkId);
@@ -365,4 +379,78 @@ export async function getBundleByFolderId(
   } catch {
     return null;
   }
+}
+
+export interface RestoreBundleItemsOptions {
+  folderId?: string;
+  categoryLabel: string;
+  bundleTitle: string;
+  tabs: Array<{ title: string; url: string }>;
+}
+
+function normalizeHttpHref(rawUrl: unknown): string | null {
+  if (!isHttpUrl(rawUrl)) return null;
+  return new URL(rawUrl).href;
+}
+
+async function restoreIntoExistingSavedFolder(
+  api: BookmarksApi,
+  folderId: string,
+  validTabs: Array<{ title: string; url: string }>,
+): Promise<number | null> {
+  if (!(await isUnderSavedRoot(api, folderId))) return null;
+  try {
+    const [folderNode] = await api.get(folderId);
+    if (!folderNode || !isFolderNode(folderNode)) return null;
+    const existingChildren = await api.getChildren(folderId);
+    const existingCounts = new Map<string, number>();
+    for (const child of existingChildren) {
+      const normalized = normalizeHttpHref(child.url);
+      if (!normalized) continue;
+      existingCounts.set(normalized, (existingCounts.get(normalized) ?? 0) + 1);
+    }
+
+    let restoredCount = 0;
+    for (const tab of validTabs) {
+      const normalized = normalizeHttpHref(tab.url);
+      if (!normalized) continue;
+      const remaining = existingCounts.get(normalized) ?? 0;
+      if (remaining > 0) {
+        existingCounts.set(normalized, remaining - 1);
+        continue;
+      }
+      try {
+        await api.create({ parentId: folderId, title: tab.title.trim() || tab.url, url: tab.url });
+        restoredCount += 1;
+      } catch {
+        // Ignore individual bookmark creation failures so remaining tabs still restore.
+      }
+    }
+    return restoredCount;
+  } catch {
+    return null;
+  }
+}
+
+/** Restores valid `http(s)` bundle items into an existing saved folder (skipping duplicates) or creates a new bundle. */
+export async function restoreBundleItemsToFolder(
+  options: RestoreBundleItemsOptions,
+): Promise<{ folderId: string; restoredCount: number }> {
+  const api = getBookmarksApi();
+  const validTabs = options.tabs.filter((tab) => isHttpUrl(tab.url));
+  if (!api || validTabs.length === 0) return { folderId: '', restoredCount: 0 };
+
+  if (options.folderId) {
+    const restoredCount = await restoreIntoExistingSavedFolder(api, options.folderId, validTabs);
+    if (restoredCount !== null) {
+      return { folderId: options.folderId, restoredCount };
+    }
+  }
+
+  const saved = await saveTabsAsBundle({
+    categoryLabel: options.categoryLabel,
+    bundleTitle: options.bundleTitle,
+    tabs: validTabs,
+  });
+  return { folderId: saved.folderId, restoredCount: saved.savedCount };
 }

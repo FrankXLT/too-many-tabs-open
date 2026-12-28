@@ -187,14 +187,22 @@ export interface UndoTabRecord {
 }
 
 export type {
+  BookmarkTreeRootKind,
+  ChromeBookmarkFolderNode,
+  ChromeBookmarkLeafNode,
+  ChromeBookmarkRoot,
+  ChromeBookmarkTreeItem,
   ClosedTabUndoRecord,
   CrossSourceCategoryMatches,
   DeviceSyncSnapshot,
+  ExternalLinkDropResult,
+  OpenBookmarksResult,
   OtherDeviceTabMatch,
   OtherWindowTabMatch,
   PanelTabItem,
   SavedBookmarkBundle,
   SavedBookmarkItem,
+  SavedBundleUndoBackup,
   SyncDeviceTab,
   UndoSnapshot,
   UndoSnapshotKind,
@@ -363,7 +371,8 @@ export type ActiveRunKind =
   | 'save_close'
   | 'sync'
   | 'mobile'
-  | 'rehydrate';
+  | 'rehydrate'
+  | 'bookmark_autosort';
 
 /** Live background execution state stored in `chrome.storage.session` (`tmto:activeRun`). */
 export type ActiveRunState = {
@@ -392,6 +401,11 @@ export type BackgroundRequest =
   | { type: 'tmto:openDeviceTabs'; items: Array<{ title: string; url: string; subgroupTitle: string | null }>; targetWindowId: number; categoryKey: string }
   | { type: 'tmto:restoreBookmarkItem'; bookmarkId: string; windowId: number; categoryKey: string; subgroupTitle?: string | null }
   | { type: 'tmto:restoreAndClearBundle'; folderId: string; windowId: number; categoryKey: string; selectedBookmarkIds?: string[] }
+  | { type: 'tmto:openBookmarkBundleKeep'; folderId: string; windowId: number; categoryKey: string }
+  | { type: 'tmto:openSingleBookmark'; bookmarkId: string; windowId: number; categoryKey?: string | null; subgroupTitle?: string | null }
+  | { type: 'tmto:openBookmarkFolderAsSubgroup'; folderId: string; windowId: number; targetCategoryKey?: string | null }
+  | { type: 'tmto:openBookmarkFolderAutoSort'; folderId: string; windowId: number; withIntents?: boolean }
+  | { type: 'tmto:openExternalLink'; url: string; windowId: number; title?: string; categoryKey?: string | null; subgroupId?: string | null }
   | { type: 'tmto:ungroupNativeStrip'; windowId: number }
   | { type: 'tmto:openLooseTab'; windowId: number }
   | { type: 'tmto:pinDomainRule'; domain: string; categoryKey: string }

@@ -81,7 +81,7 @@ function isActivityEntry(value: unknown): value is ActivityEntry {
 }
 
 const ACTIVE_RUN_KINDS: ReadonlySet<string> = new Set<ActiveRunKind>([
-  'organize', 'organize_intents', 'split', 'undo', 'verify_models',
+  'organize', 'organize_intents', 'bookmark_autosort', 'split', 'undo', 'verify_models',
   'close', 'save_close', 'sync', 'mobile', 'rehydrate',
 ]);
 

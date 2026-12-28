@@ -1,5 +1,5 @@
 import type {
-  ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, FreedomMode, ModelCache, ScopeMode,
+  ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, ModelCache,
 } from '../models/types';
 import { DEFAULT_PREFERENCES } from '../config/constants';
 import { GeminiError, redactSecret, verifyAndLoadModels } from '../ai/geminiAdapter';
@@ -18,15 +18,20 @@ import {
   dismissClosedWindow, openTabFromClosedWindow, reopenClosedWindow,
   scheduleWindowFingerprintSave, tryRehydrateWindow,
 } from '../storage/windowPersistence';
+import {
+  invalidReq, parseDeviceItems, parseFreedomMode, parseIntVal, parseNullStr, parseOptNullStr,
+  parseReqStr, parseScopeMode, parseStrArr, parseTabId, parseTabIdArr, parseWindowId,
+} from './messageValidators';
 import { dissolveMobileGroup, focusWindowTab, pushToMobileGroup } from './mobileGroupBridge';
 import { organizeWithPipeline } from './organizePipeline';
 import { closeSingleTab, closeVirtualGroup, saveAndCloseVirtualGroup, undoLastAction } from './undoReopen';
 import { reorderCategories, reorderSubgroup } from './reorderOps';
 import {
   dissolveSubgroupUp, moveTabToTarget, openLooseTab, openTabsFromOtherDevice,
-  pullTabsFromOtherWindow, renameSubgroup, restoreAndClearBookmarkBundle, restoreBookmarkItemToTree,
+  pullTabsFromOtherWindow, renameSubgroup, restoreBookmarkItemToTree,
   splitCategoryIntoIntents, ungroupNativeStrip,
 } from './virtualTreeOps';
+import { handleWave4Message } from './wave4MessageHandler';
 
 const STALE_RUN_MS = 150_000;
 const IDLE_RUN: ActiveRunState = { running: false, kind: null, startedAt: null };
@@ -44,63 +49,6 @@ function scrubError(error: unknown, secret?: string): { message: string; kind?: 
 
 async function readGeminiSecret(): Promise<string | undefined> {
   try { return (await getSecrets()).geminiApiKey?.trim(); } catch { return undefined; }
-}
-
-function parseScopeMode(v: unknown): ScopeMode | undefined {
-  return v === 'organize_ungrouped' || v === 'clean_window' || v === 'clean_all_windows' ? v : undefined;
-}
-
-function parseFreedomMode(v: unknown): FreedomMode | undefined {
-  return v === 'strict' || v === 'balanced' || v === 'flexible' ? v : undefined;
-}
-
-function parseIntVal(v: unknown): number | undefined {
-  return typeof v === 'number' && Number.isInteger(v) ? v : undefined;
-}
-
-function parseWindowId(v: unknown): number | undefined {
-  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined;
-}
-
-function parseTabId(v: unknown): number | undefined {
-  return typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined;
-}
-
-function parseReqStr(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
-}
-
-function parseNullStr(v: unknown): string | null | undefined {
-  if (v === null) return null;
-  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
-}
-
-function parseOptNullStr(v: unknown): string | null | undefined {
-  if (v === undefined || v === null) return null;
-  return typeof v === 'string' ? v : undefined;
-}
-
-function parseTabIdArr(v: unknown): number[] | undefined {
-  return Array.isArray(v) && v.every((x): x is number => parseTabId(x) !== undefined) ? v : undefined;
-}
-
-function parseStrArr(v: unknown): string[] | undefined {
-  return Array.isArray(v) && v.every((x): x is string => typeof x === 'string') ? v : undefined;
-}
-
-function parseDeviceItems(v: unknown): Array<{ title: string; url: string; subgroupTitle: string | null }> | undefined {
-  if (!Array.isArray(v)) return undefined;
-  const items: Array<{ title: string; url: string; subgroupTitle: string | null }> = [];
-  for (const item of v) {
-    if (!isPlainObject(item) || typeof item.title !== 'string' || typeof item.url !== 'string') return undefined;
-    if (item.subgroupTitle !== null && typeof item.subgroupTitle !== 'string') return undefined;
-    items.push({ title: item.title, url: item.url, subgroupTitle: item.subgroupTitle });
-  }
-  return items;
-}
-
-function invalidReq(msg: string): BackgroundResponse<unknown> {
-  return { ok: false, error: msg };
 }
 
 function isStaleRun(state: ActiveRunState): boolean {
@@ -132,27 +80,36 @@ async function runWithActiveState<T>(
     if ((await readEffectiveActiveRun()).running) {
       return { ok: false, error: 'Another operation is already running.' };
     }
-    const isOrganize = kind === 'organize' || kind === 'organize_intents';
+    const isPhasedRun = kind === 'organize' || kind === 'organize_intents' || kind === 'bookmark_autosort';
     const runStartedAtMs = Date.now();
     await setActiveRun({
       running: true,
       kind,
       startedAt: new Date(runStartedAtMs).toISOString(),
-      ...(isOrganize ? { startedAtMs: runStartedAtMs, phase: 'local_rules' as const, completedElapsedMs: null, phaseMessage: null } : {}),
+      ...(isPhasedRun ? { startedAtMs: runStartedAtMs, phase: 'local_rules' as const, completedElapsedMs: null, phaseMessage: null } : {}),
     });
     try {
-      return await fn();
+      const result = await fn();
+      if (kind === 'bookmark_autosort' && (await getActiveRun()).running) {
+        await updateActiveRunPhase({
+          running: false,
+          phase: result.ok ? 'complete' : 'error',
+          completedElapsedMs: Math.max(0, Date.now() - runStartedAtMs),
+          phaseMessage: result.ok ? null : result.error,
+        });
+      }
+      return result;
     } catch (error) {
       const secret = secretToScrub?.trim() || await readGeminiSecret();
       const { message, kind: errorKind } = scrubError(error, secret);
       await safeLog(message, 'error');
-      if (isOrganize) {
+      if (isPhasedRun) {
         try { await updateActiveRunPhase({ running: false, phase: 'error', phaseMessage: message, completedElapsedMs: Math.max(0, Date.now() - runStartedAtMs) }); } catch { /* ignore */ }
       }
       return errorKind ? { ok: false, error: message, kind: errorKind } : { ok: false, error: message };
     } finally {
       try {
-        if (!isOrganize) await setActiveRun(IDLE_RUN);
+        if (!isPhasedRun) await setActiveRun(IDLE_RUN);
         else if ((await getActiveRun()).running) await updateActiveRunPhase({ running: false });
       } catch { /* ignore cleanup error */ }
     }
@@ -381,14 +338,6 @@ async function handleCrossSourceMessage(raw: Record<string, unknown>, type: stri
     if (!bookmarkId || windowId === undefined || !categoryKey || subgroupTitle === undefined) return invalidReq('Invalid restoreBookmarkItem parameters.');
     return runInstantOp(async () => ({ ok: true, data: await restoreBookmarkItemToTree(bookmarkId, windowId, categoryKey, subgroupTitle) }));
   }
-  if (type === 'tmto:restoreAndClearBundle') {
-    const folderId = parseReqStr(raw.folderId), windowId = parseWindowId(raw.windowId), categoryKey = parseReqStr(raw.categoryKey);
-    const selectedBookmarkIds = raw.selectedBookmarkIds === undefined ? undefined : parseStrArr(raw.selectedBookmarkIds);
-    if (!folderId || windowId === undefined || !categoryKey || (raw.selectedBookmarkIds !== undefined && !selectedBookmarkIds)) {
-      return invalidReq('Invalid restoreAndClearBundle parameters.');
-    }
-    return runInstantOp(async () => ({ ok: true, data: await restoreAndClearBookmarkBundle(folderId, windowId, categoryKey, selectedBookmarkIds) }));
-  }
   return null;
 }
 
@@ -460,7 +409,8 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
     const [activeRun, activityLog, undoStack] = await Promise.all([readEffectiveActiveRun(), getActivityLog(), peekUndoStack()]);
     return { ok: true, data: { activeRun, undoCount: undoStack.length, undoTopLabel: undoStack.at(-1)?.label ?? null, activityLog } };
   }
-  return (await handleActiveRunMessage(raw, raw.type))
+  return (await handleWave4Message(raw, { runWithActive: runWithActiveState }))
+    ?? (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))
     ?? (await handleWave3Message(raw, raw.type))

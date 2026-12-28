@@ -267,3 +267,35 @@ export function createWindowSwitchIcon(className?: string): SVGSVGElement {
   );
 }
 
+/** Clean bookmark ribbon outline icon. */
+export function createBookmarkOutlineIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [{ tag: 'path', d: 'M5 2.25h6a1 1 0 0 1 1 1v10.5l-4-3-4 3V3.25a1 1 0 0 1 1-1z' }],
+    className,
+  );
+}
+
+/** Circle outline with a crisp left-pointing arrow for returning to Live Tabs. */
+export function createCircleBackArrowIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'circle', cx: 8, cy: 8, r: 6.25 },
+      { tag: 'path', d: 'M11.25 8H4.75' },
+      { tag: 'path', d: 'M7.5 5.25L4.75 8l2.75 2.75' },
+    ],
+    className,
+  );
+}
+
+/** Minimalist folder outline for Chrome Bookmarks Tree folder rows. */
+export function createFolderIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      {
+        tag: 'path',
+        d: 'M2 4.25A1.25 1.25 0 0 1 3.25 3h3l1.5 2h5A1.25 1.25 0 0 1 14 6.25v5.5A1.25 1.25 0 0 1 12.75 13H3.25A1.25 1.25 0 0 1 2 11.75z',
+      },
+    ],
+    className,
+  );
+}

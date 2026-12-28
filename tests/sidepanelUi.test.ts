@@ -217,30 +217,34 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
   const rootDir = resolve(__dirname, '..');
   const html = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/index.html'), 'utf8');
   const css = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/styles.css'), 'utf8');
+  const bookmarksCss = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/bookmarks.css'), 'utf8');
 
   it('enforces index.html element IDs, attributes, and removal of legacy controls', () => {
     expect(html).toContain('<title>TMTO - Tab Manager</title>');
     expect(html).toMatch(/id="btn-organize-primary"[^>]*>Organize<\/button>/);
-    for (const id of ['btn-search-toggle', 'btn-search-close', 'btn-toggle-key', 'device-saved-badge', 'categories-count-badge', 'tree-live-region']) {
-      expect(html).toContain(`id="${id}"`);
-    }
+    for (const id of ['btn-search-toggle', 'btn-search-close', 'btn-toggle-key', 'device-saved-badge', 'categories-count-badge', 'tree-live-region']) expect(html).toContain(`id="${id}"`);
     expect(html).toMatch(/id="search-overlay"[^>]*\bhidden\b/);
     expect(html).toMatch(/id="tab-btn-settings"[^>]*aria-selected="true"/);
     expect(html).toMatch(/id="tab-btn-activity"[^>]*aria-selected="false"/);
     expect(html).toMatch(/id="tab-panel-activity"[^>]*\bhidden\b/);
-    for (const legacy of ['search-row', 'btn-search-clear', 'btn-save-device-label']) {
-      expect(html).not.toContain(legacy);
-    }
+    for (const legacy of ['search-row', 'btn-search-clear', 'btn-save-device-label']) expect(html).not.toContain(legacy);
   });
 
   it('enforces styles.css specificity, color tokens, and hidden overlay rules', () => {
     expect(css).not.toContain('!important');
     expect(css).toMatch(/\.panel-shell:has\(#view-settings:not\(\[hidden\]\)\)\s+\.top-bar[\s\S]*display:\s*none;/);
-    for (const color of ['blue', 'cyan', 'orange', 'green', 'purple', 'pink', 'red', 'yellow', 'grey']) {
-      expect(css).toContain(`[data-group-color='${color}']`);
-    }
+    for (const color of ['blue', 'cyan', 'orange', 'green', 'purple', 'pink', 'red', 'yellow', 'grey']) expect(css).toContain(`[data-group-color='${color}']`);
     expect(css).not.toContain('.group-swatch');
     expect(css).toMatch(/\.top-search-overlay\[hidden\][^{]*\{\s*display:\s*none;\s*\}/);
+  });
+
+  it('enforces Wave 4 bookmarks HTML and CSS contracts', () => {
+    expect(html).toMatch(/id="btn-new-tab"[\s\S]*?id="btn-bookmarks"[^>]*aria-pressed="false"[\s\S]*?id="btn-settings"/);
+    expect(html).toMatch(/<div class="top-left">\s*<button[^>]*id="btn-bookmarks-back"[^>]*><\/button>\s*<span[^>]*id="bookmarks-org-slot"[^>]*data-reserved="wave5"/);
+    expect(html).toMatch(/id="view-bookmarks"[^>]*\bhidden\b/);
+    expect(html).toMatch(/id="rollup-bar"[\s\S]*?<span class="rollup-title">Other Windows and Devices<\/span>[\s\S]*?<\/aside>/);
+    expect(bookmarksCss).not.toContain('!important');
+    for (const token of ['.bm-cat-picker', '.bm-always-tag', '.bm-folder-actions', ':focus-within', '@media (hover: none)']) expect(bookmarksCss).toContain(token);
   });
 });
 
