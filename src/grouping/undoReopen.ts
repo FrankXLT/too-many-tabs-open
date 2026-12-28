@@ -1,12 +1,13 @@
 import type { ClosedTabUndoRecord, CloseGroupResult, ProtectedConfig, UndoSnapshot, VirtualSubgroup, VirtualTabAssignment, VirtualTreeState } from '../models/types';
 import {
-  acquireMutationLock, getProvenance, getTaxonomy, peekUndoStack, popUndoSnapshot, pushUndoSnapshot, releaseMutationLock, replaceProvenance,
+  acquireMutationLock, getProvenance, getTaxonomy, peekUndoStack, popUndoSnapshot, pushUndoSnapshot, releaseMutationLock, replaceProvenance, replaceTopUndoSnapshot,
 } from '../storage/localStore';
 import {
   cloneVirtualTree, computeContiguousTabOrder, ensureWindowState, getVirtualTree, mutateVirtualTree, pruneEmptySubgroups,
 } from '../storage/virtualTreeStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
 import { removeBookmarkFolders, saveCategoryWithSubgroups, saveTabsAsBundle, type SaveTabInput } from '../bookmarks/bookmarkStore';
+import { redactUrl } from '../utils/urlUtils';
 import { isTabProtected, undoLastGrouping } from './groupExecutor';
 
 const LOCK_BUSY_ERROR = 'Another tab operation is already in progress. Try again in a moment.';
@@ -249,6 +250,56 @@ export const closeVirtualGroup = (windowId: number, categoryKey: string, subgrou
 export const saveAndCloseVirtualGroup = (windowId: number, categoryKey: string, subgroupId: string | null): Promise<CloseGroupResult> =>
   executeCloseGroup(windowId, categoryKey, subgroupId, true);
 
+const BLANK_URLS = new Set(['', 'about:blank', 'chrome://newtab', 'chrome://newtab/', 'edge://newtab', 'edge://newtab/']);
+const isBlankNewTabUrl = (url: string): boolean => BLANK_URLS.has(url.trim().toLowerCase());
+
+const truncateUndoTitle = (title: string): string => { const c = title.replace(/\s+/g, ' ').trim(); return c.length <= 28 ? c : `${c.slice(0, 27).trimEnd()}…`; };
+
+/** Closes a single unprotected tab, cleans virtual-tree state, and pushes a reopenable Undo snapshot for non-blank tabs. */
+export async function closeSingleTab(windowId: number, tabId: number): Promise<CloseGroupResult> {
+  const lockToken = await acquireMutationLock();
+  if (!lockToken) throw new Error(LOCK_BUSY_ERROR);
+  try {
+    const [tab, taxonomy, previousProvenance, prevTree] = await Promise.all([
+      chrome.tabs.get(tabId).catch(() => undefined), getTaxonomy(), getProvenance(), getVirtualTree(),
+    ]);
+    if (!tab || typeof tab.id !== 'number' || tab.windowId !== windowId) return { closedCount: 0, skippedProtected: 0, undoLabel: '' };
+    if (isTabProtected(tab, taxonomy.protectedTabs)) return { closedCount: 0, skippedProtected: 1, undoLabel: '' };
+    const rawUrl = tab.url ?? '';
+    const url = !isBlankNewTabUrl(rawUrl) ? rawUrl : (tab.pendingUrl || rawUrl);
+    const win = prevTree.windows[String(tab.windowId)];
+    const assignment = win?.assignments[String(tabId)];
+    const subgroup = assignment?.subgroupId && win?.subgroups[assignment.subgroupId] ? { ...win.subgroups[assignment.subgroupId]! } : null;
+    try { await chrome.tabs.remove(tabId); } catch { return { closedCount: 0, skippedProtected: 0, undoLabel: '' }; }
+
+    const displayTitle = tab.title?.trim() || redactUrl(url).sanitizedUrl;
+    const undoLabel = isBlankNewTabUrl(url) ? '' : `Closed "${truncateUndoTitle(displayTitle)}"`;
+    if (undoLabel) {
+      await pushUndoSnapshot({
+        kind: 'wave2-close-tab', label: undoLabel, createdAt: new Date().toISOString(),
+        tabs: [], previousProvenance, previousVirtualTree: prevTree,
+        closedTabs: [{
+          url, title: displayTitle || 'Tab', windowId: tab.windowId, index: tab.index,
+          pinned: Boolean(tab.pinned), categoryKey: assignment?.categoryKey ?? null, assignedBy: assignment?.assignedBy ?? 'user', subgroup,
+        }],
+      });
+    }
+    await mutateVirtualTree((latest) => {
+      const w = latest.windows[String(tab.windowId)];
+      if (w) {
+        delete w.assignments[String(tabId)];
+        pruneEmptySubgroups(w);
+        w.updatedAt = new Date().toISOString();
+      }
+      latest.detachedTabIds = latest.detachedTabIds.filter((id) => id !== tabId);
+    });
+    await scheduleDeviceSync();
+    return { closedCount: 1, skippedProtected: 0, undoLabel };
+  } finally {
+    await releaseMutationLock(lockToken);
+  }
+}
+
 async function resolveReopenWindowId(origWinId: number, cache: Map<number, number | undefined>): Promise<number | undefined> {
   if (cache.has(origWinId)) return cache.get(origWinId);
   try {
@@ -331,35 +382,33 @@ async function undoClosedTabsSnapshot(snapshot: UndoSnapshot): Promise<Omit<Undo
   const closedTabs = [...(snapshot.closedTabs ?? [])].sort((a, b) => a.windowId - b.windowId || a.index - b.index);
   const winCache = new Map<number, number | undefined>();
   const reopened: Array<{ rec: ClosedTabUndoRecord; tab: chrome.tabs.Tab }> = [];
-  let skippedClosedTabs = 0;
-
+  const failedRecords: ClosedTabUndoRecord[] = [];
   for (const rec of closedTabs) {
     const created = await reopenClosedTab(rec, await resolveReopenWindowId(rec.windowId, winCache));
     if (created && typeof created.id === 'number') reopened.push({ rec, tab: created });
-    else skippedClosedTabs += 1;
+    else failedRecords.push(rec);
+  }
+  if (reopened.length === 0 && failedRecords.length > 0) {
+    return { label: `Could not reopen ${failedRecords.length} tab(s)`, restoredTabs: 0, skippedClosedTabs: failedRecords.length, removedBookmarkFolders: 0 };
   }
   const { updatedTree, touchedWindows } = await restoreReopenedTabsInTree(reopened);
-  const allRestored = closedTabs.length === 0 || (reopened.length === closedTabs.length && skippedClosedTabs === 0);
+  const allRestored = closedTabs.length === 0 || (reopened.length === closedTabs.length && failedRecords.length === 0);
   const folderIds = Array.from(new Set((snapshot.createdBookmarkFolderIds ?? []).filter(Boolean)));
   let removedBookmarkFolders = 0;
-  if (allRestored && folderIds.length > 0) {
-    await removeBookmarkFolders(folderIds);
-    removedBookmarkFolders = folderIds.length;
+  if (allRestored && folderIds.length > 0) { await removeBookmarkFolders(folderIds); removedBookmarkFolders = folderIds.length; }
+  if (touchedWindows.size > 0) {
+    const taxonomy = await getTaxonomy();
+    const categoryOrder = taxonomy.categories.map((c) => c.categoryKey);
+    for (const winId of touchedWindows) await sortWindowTabsContiguously(winId, updatedTree, categoryOrder, taxonomy.protectedTabs);
   }
-  const taxonomy = await getTaxonomy();
-  const categoryOrder = taxonomy.categories.map((c) => c.categoryKey);
-  for (const winId of touchedWindows) await sortWindowTabsContiguously(winId, updatedTree, categoryOrder, taxonomy.protectedTabs);
   if (allRestored) {
     await replaceProvenance(snapshot.previousProvenance);
     await popUndoSnapshot();
+  } else if (reopened.length > 0 && failedRecords.length > 0) {
+    await replaceTopUndoSnapshot({ ...snapshot, closedTabs: failedRecords });
   }
   await scheduleDeviceSync();
-  return {
-    label: snapshot.label ?? 'Restored closed tabs',
-    restoredTabs: reopened.length,
-    skippedClosedTabs,
-    removedBookmarkFolders,
-  };
+  return { label: snapshot.label ?? 'Restored closed tabs', restoredTabs: reopened.length, skippedClosedTabs: failedRecords.length, removedBookmarkFolders };
 }
 
 function reconcilePreviousTree(prevTree: VirtualTreeState, liveTabs: readonly chrome.tabs.Tab[]): VirtualTreeState {
@@ -436,7 +485,7 @@ export async function undoLastAction(): Promise<UndoActionResult> {
       const res = await undoLastGrouping(lockToken);
       return { label: snapshot.label ?? 'Restored previous grouping', restoredTabs: res.restoredTabs, remainingSteps: res.remainingSteps, skippedClosedTabs: res.skippedClosedTabs, removedBookmarkFolders: 0 };
     }
-    const summary = snapshot.kind === 'wave2-close-group' || snapshot.kind === 'wave2-save-close'
+    const summary = snapshot.kind === 'wave2-close-group' || snapshot.kind === 'wave2-save-close' || snapshot.kind === 'wave2-close-tab'
       ? await undoClosedTabsSnapshot(snapshot)
       : await undoVirtualTreeSnapshot(snapshot);
     return { ...summary, remainingSteps: (await peekUndoStack()).length };

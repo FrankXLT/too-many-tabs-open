@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>Too Many Tabs Open</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -10,31 +11,27 @@
     <div class="panel-shell">
       <header class="top-bar">
         <div class="split-btn">
-          <button id="btn-organize-primary" type="button" class="btn-primary split-main">Organize Window</button>
-          <button id="btn-organize-caret" type="button" class="btn-primary split-caret" popovertarget="organize-menu" aria-label="Organize scope" aria-haspopup="menu" aria-expanded="false"></button>
+          <button id="btn-organize-primary" type="button" class="btn-tonal-pill split-main">Organize Window</button>
+          <button id="btn-organize-caret" type="button" class="btn-tonal-pill split-caret" popovertarget="organize-menu" aria-label="Organize scope" aria-haspopup="menu" aria-expanded="false"></button>
           <div id="organize-menu" popover="auto" class="popover-menu" role="menu" aria-label="Organize options">
             <button type="button" role="menuitem" class="menu-item" data-scope="window">Organize Window</button>
             <button type="button" role="menuitem" class="menu-item" data-scope="all">Organize All Windows</button>
           </div>
         </div>
         <div class="top-actions">
-          <button id="btn-undo" type="button" class="icon-btn has-badge" aria-label="Undo last action" title="Undo"><span id="undo-badge" class="step-badge" hidden>0</span></button>
+          <button id="btn-undo" type="button" class="icon-btn" aria-label="Undo last action" title="Undo"></button>
           <button id="btn-new-tab" type="button" class="icon-btn" aria-label="New ungrouped tab" title="New ungrouped tab"></button>
           <button id="btn-settings" type="button" class="icon-btn" aria-label="Settings and activity" title="Settings &amp; Activity" aria-pressed="false"></button>
         </div>
       </header>
       <div id="native-groups-banner" class="info-banner" role="note" hidden>
         <span class="banner-text">Native Chrome tab groups found in this window.</span>
-        <button id="btn-ungroup-native" type="button" class="btn-tonal">Ungroup Native Strip</button>
+        <button id="btn-ungroup-native" type="button" class="btn-pill">Ungroup Native Strip</button>
       </div>
       <div class="search-row">
         <span class="search-icon" aria-hidden="true"></span>
         <input id="search-input" type="search" class="search-input" placeholder="Search tabs and saved..." aria-label="Search tabs, windows, devices, and saved bundles" autocomplete="off" spellcheck="false" />
-      </div>
-      <div id="undo-toast" class="undo-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
-        <span id="undo-toast-text" class="undo-toast-text"></span>
-        <button id="btn-toast-undo" type="button" class="undo-toast-action">Undo</button>
-        <button id="btn-toast-dismiss" type="button" class="undo-toast-dismiss" aria-label="Dismiss notification"></button>
+        <button id="btn-search-clear" type="button" class="search-clear-btn" aria-label="Clear search" hidden></button>
       </div>
       <main id="view-tree" class="tree-view" aria-label="Window tabs">
         <div id="tree-container" class="tree-container"></div>
@@ -59,19 +56,19 @@
             <h2 id="heading-device" class="section-title">Device Label</h2>
             <div class="field-row">
               <input id="input-device-label" type="text" class="text-input" placeholder="e.g. Work Laptop" aria-label="Device label" />
-              <button id="btn-save-device-label" type="button" class="btn-secondary">Save</button>
+              <button id="btn-save-device-label" type="button" class="btn-pill">Save</button>
             </div>
             <div class="status-action-row">
               <p id="sync-status-line" class="status-line"></p>
-              <button id="btn-sync-now" type="button" class="btn-secondary">Sync now</button>
+              <button id="btn-sync-now" type="button" class="btn-pill">Sync now</button>
             </div>
           </section>
           <section class="settings-section" aria-labelledby="heading-gemini">
             <h2 id="heading-gemini" class="section-title">Gemini 4</h2>
             <input id="input-api-key" type="password" class="text-input" placeholder="Gemini API key" aria-label="Gemini API key" autocomplete="off" />
             <div class="btn-row">
-              <button id="btn-verify-models" type="button" class="btn-secondary">Verify models</button>
-              <button id="btn-clear-key" type="button" class="btn-secondary btn-danger-outline">Clear key</button>
+              <button id="btn-verify-models" type="button" class="btn-pill">Verify models</button>
+              <button id="btn-clear-key" type="button" class="btn-pill btn-danger-outline">Clear key</button>
             </div>
             <label class="field-label" for="select-model">Model</label>
             <select id="select-model" class="select-input"></select>
@@ -81,15 +78,15 @@
             <h2 id="heading-categories" class="section-title">Categories</h2>
             <div id="categories-list" class="settings-list"></div>
             <div class="btn-row">
-              <button id="btn-add-category" type="button" class="btn-secondary">Add category</button>
-              <button id="btn-reset-defaults" type="button" class="btn-secondary">Reset defaults</button>
+              <button id="btn-add-category" type="button" class="btn-pill">Add category</button>
+              <button id="btn-reset-defaults" type="button" class="btn-pill">Reset defaults</button>
             </div>
             <div id="add-category-slot" class="inline-slot" hidden></div>
             <div id="reset-confirm-bar" class="confirm-bar" role="alertdialog" aria-label="Confirm reset defaults" hidden>
               <span class="confirm-text">Reset categories to defaults?</span>
               <div class="confirm-actions">
-                <button id="btn-reset-cancel" type="button" class="btn-secondary">Cancel</button>
-                <button id="btn-reset-confirm" type="button" class="btn-danger">Reset</button>
+                <button id="btn-reset-cancel" type="button" class="btn-pill">Cancel</button>
+                <button id="btn-reset-confirm" type="button" class="btn-danger-pill">Reset</button>
               </div>
             </div>
           </section>
@@ -99,7 +96,7 @@
             <label class="check-row"><input id="chk-ignore-audible" type="checkbox" class="check-input" /><span>Ignore audible tabs</span></label>
             <div class="field-row">
               <input id="input-protected-domain" type="text" class="text-input" placeholder="e.g. meet.google.com" aria-label="Protected domain" />
-              <button id="btn-add-domain" type="button" class="btn-secondary">Add</button>
+              <button id="btn-add-domain" type="button" class="btn-pill">Add</button>
             </div>
             <ul id="protected-domains-list" class="chip-list"></ul>
           </section>
@@ -113,6 +110,11 @@
           </section>
         </div>
       </section>
+      <div id="undo-toast" class="undo-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
+        <span id="undo-toast-text" class="undo-toast-text"></span>
+        <button id="btn-toast-undo" type="button" class="undo-toast-action">Undo</button>
+        <button id="btn-toast-dismiss" type="button" class="undo-toast-dismiss" aria-label="Dismiss notification"></button>
+      </div>
     </div>
     <script type="module" src="./main.ts"></script>
   </body>

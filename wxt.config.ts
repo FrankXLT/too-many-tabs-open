@@ -13,7 +13,7 @@ export default defineConfig({
     description:
       'Calm Left Side Panel tab & intent manager with a virtual two-level tree, Bookmark bundles, per-device sync, and optional Gemini 4 grouping.',
     version: '0.2.0',
-    permissions: ['tabs', 'tabGroups', 'storage', 'sidePanel', 'bookmarks', 'alarms'],
+    permissions: ['tabs', 'tabGroups', 'storage', 'sidePanel', 'bookmarks', 'alarms', 'favicon'],
     host_permissions: ['https://generativelanguage.googleapis.com/*'],
     icons: {
       16: 'icon/16.png',

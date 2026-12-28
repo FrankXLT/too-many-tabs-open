@@ -8,6 +8,7 @@ import {
   createBackArrowIcon, createCaretDownIcon, createCloseXIcon,
   createGearIcon, createPlusIcon, createSearchIcon, createUndoIcon,
 } from '../../src/ui/icons';
+import { createAutoDismissTimer, type AutoDismissTimer } from '../../src/ui/toastTimer';
 import {
   loadPanelData, sendBg, type CrossSourceCallbacks, type PanelData, type TreeCallbacks,
 } from './panelState';
@@ -15,7 +16,7 @@ import { createSettingsController, type SettingsController } from './settingsVie
 import { renderMainTree, renderRollupBar, type RenderTreeOptions } from './treeView';
 
 type OrganizeScope = 'window' | 'all';
-const TOAST_DISMISS_MS = 10_000;
+const TOAST_DISMISS_MS = 6_000;
 const LIVE_DEBOUNCE_MS = 120;
 
 function reqEl<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -25,14 +26,19 @@ function reqEl<T extends HTMLElement = HTMLElement>(id: string): T {
 }
 
 function queryElements() {
+  const panelShell = document.querySelector<HTMLElement>('.panel-shell');
+  const topBar = document.querySelector<HTMLElement>('.top-bar');
   const searchIcon = document.querySelector<HTMLElement>('.search-icon');
+  if (!panelShell) throw new Error('Missing sidepanel element .panel-shell');
+  if (!topBar) throw new Error('Missing sidepanel element .top-bar');
   if (!searchIcon) throw new Error('Missing sidepanel element .search-icon');
   return {
+    panelShell, topBar,
     btnOrganizePrimary: reqEl<HTMLButtonElement>('btn-organize-primary'), btnOrganizeCaret: reqEl<HTMLButtonElement>('btn-organize-caret'),
     organizeMenu: reqEl<HTMLDivElement>('organize-menu'), btnUndo: reqEl<HTMLButtonElement>('btn-undo'),
-    undoBadge: reqEl<HTMLSpanElement>('undo-badge'), btnNewTab: reqEl<HTMLButtonElement>('btn-new-tab'),
-    btnSettings: reqEl<HTMLButtonElement>('btn-settings'), nativeGroupsBanner: reqEl<HTMLDivElement>('native-groups-banner'),
-    btnUngroupNative: reqEl<HTMLButtonElement>('btn-ungroup-native'), searchIcon, searchInput: reqEl<HTMLInputElement>('search-input'),
+    btnNewTab: reqEl<HTMLButtonElement>('btn-new-tab'), btnSettings: reqEl<HTMLButtonElement>('btn-settings'),
+    nativeGroupsBanner: reqEl<HTMLDivElement>('native-groups-banner'), btnUngroupNative: reqEl<HTMLButtonElement>('btn-ungroup-native'),
+    searchIcon, searchInput: reqEl<HTMLInputElement>('search-input'), btnSearchClear: reqEl<HTMLButtonElement>('btn-search-clear'),
     undoToast: reqEl<HTMLDivElement>('undo-toast'), undoToastText: reqEl<HTMLSpanElement>('undo-toast-text'),
     btnToastUndo: reqEl<HTMLButtonElement>('btn-toast-undo'), btnToastDismiss: reqEl<HTMLButtonElement>('btn-toast-dismiss'),
     viewTree: reqEl('view-tree'), treeContainer: reqEl<HTMLDivElement>('tree-container'),
@@ -46,8 +52,8 @@ type PanelElements = ReturnType<typeof queryElements>;
 
 interface PanelCtx {
   el: PanelElements; settingsCtrl: SettingsController; latestData: PanelData | null;
-  currentScope: OrganizeScope; isOrganizing: boolean; toastTimer: number | null;
-  toastHasUndo: boolean; lastToastTrigger: HTMLElement | null; refreshTimer: number | null;
+  currentScope: OrganizeScope; isOrganizing: boolean; toastTimer: AutoDismissTimer;
+  lastToastTrigger: HTMLElement | null; refreshTimer: number | null;
   refreshInFlight: boolean; refreshQueued: boolean; pendingRefresh: boolean; renderOptions: RenderTreeOptions;
   treeCb: TreeCallbacks; csCb: CrossSourceCallbacks;
 }
@@ -56,47 +62,42 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' 
 const scopeLabel = (scope: OrganizeScope): string => (scope === 'all' ? 'Organize All Windows' : 'Organize Window');
 
 function injectStaticIcons(el: PanelElements): void {
-  el.btnUndo.insertBefore(createUndoIcon(), el.undoBadge);
   const pairs: Array<[HTMLElement, SVGSVGElement]> = [
-    [el.btnOrganizeCaret, createCaretDownIcon()], [el.btnNewTab, createPlusIcon()], [el.btnSettings, createGearIcon()],
-    [el.btnToastDismiss, createCloseXIcon()], [el.btnSettingsBack, createBackArrowIcon()], [el.searchIcon, createSearchIcon()],
+    [el.btnUndo, createUndoIcon()], [el.btnOrganizeCaret, createCaretDownIcon()], [el.btnNewTab, createPlusIcon()],
+    [el.btnSettings, createGearIcon()], [el.btnSearchClear, createCloseXIcon()], [el.btnToastDismiss, createCloseXIcon()],
+    [el.btnSettingsBack, createBackArrowIcon()], [el.searchIcon, createSearchIcon()],
   ];
   for (const [host, icon] of pairs) host.replaceChildren(icon);
 }
 
-const clearToastTimer = (ctx: PanelCtx): void => { if (ctx.toastTimer !== null) { window.clearTimeout(ctx.toastTimer); ctx.toastTimer = null; } };
-
 function hideToast(ctx: PanelCtx, restoreFocus: boolean): void {
-  clearToastTimer(ctx);
+  ctx.toastTimer.clear();
   const inside = ctx.el.undoToast.contains(document.activeElement);
   ctx.el.undoToast.hidden = true;
-  ctx.toastHasUndo = false;
   if (!restoreFocus || !inside) return;
   const target = ctx.lastToastTrigger?.isConnected && !ctx.lastToastTrigger.closest('[hidden]')
     ? ctx.lastToastTrigger : ctx.el.searchInput;
   target.focus();
 }
 
-function scheduleToastDismiss(ctx: PanelCtx): void {
-  clearToastTimer(ctx);
-  if (ctx.toastHasUndo || ctx.el.undoToast.hidden) return;
-  ctx.toastTimer = window.setTimeout(() => {
-    ctx.toastTimer = null;
-    if (!ctx.toastHasUndo && !ctx.el.undoToast.matches(':focus-within')) hideToast(ctx, false);
-  }, TOAST_DISMISS_MS);
-}
-
 function showToast(ctx: PanelCtx, message: string, showUndoButton: boolean): void {
-  clearToastTimer(ctx);
+  ctx.toastTimer.clear();
   if (!ctx.el.undoToast.contains(document.activeElement)) {
     ctx.lastToastTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   }
-  ctx.toastHasUndo = showUndoButton;
   ctx.el.undoToastText.textContent = message;
+  if (!showUndoButton && document.activeElement === ctx.el.btnToastUndo) ctx.el.btnToastDismiss.focus();
   ctx.el.btnToastUndo.hidden = !showUndoButton;
   ctx.el.undoToast.hidden = false;
-  if (!showUndoButton) scheduleToastDismiss(ctx);
+  ctx.toastTimer.start();
+  if (ctx.el.undoToast.matches(':hover') || ctx.el.undoToast.contains(document.activeElement)) {
+    ctx.toastTimer.pause();
+  }
 }
+
+const updateRollupOffset = (el: PanelElements): void => {
+  el.panelShell.style.setProperty('--rollup-offset', el.rollupBar.hidden ? '0px' : `${Math.ceil(el.rollupBar.getBoundingClientRect().height)}px`);
+};
 
 function applyScopeUi(ctx: PanelCtx): void {
   ctx.el.btnOrganizePrimary.disabled = ctx.isOrganizing;
@@ -112,16 +113,19 @@ function renderTreeAndRollup(ctx: PanelCtx, data: PanelData): void {
   ctx.pendingRefresh = false;
   renderMainTree(ctx.el.treeContainer, ctx.el.emptyWindowState, data, ctx.renderOptions, ctx.treeCb, ctx.csCb);
   renderRollupBar(ctx.el.rollupBar, ctx.el.rollupCount, ctx.el.rollupContainer, data, ctx.renderOptions, ctx.csCb);
+  updateRollupOffset(ctx.el);
 }
 
 function renderAll(ctx: PanelCtx, data: PanelData): void {
+  const wasRollupHidden = ctx.el.rollupBar.hidden;
   applyScopeUi(ctx);
-  ctx.el.undoBadge.textContent = String(data.undoCount);
-  ctx.el.undoBadge.hidden = data.undoCount <= 0;
-  ctx.el.btnUndo.disabled = data.undoCount <= 0;
-  ctx.el.btnUndo.title = data.undoTopLabel ? `Undo: ${data.undoTopLabel}` : 'Undo';
+  ctx.el.btnUndo.disabled = data.undoCount === 0;
+  ctx.el.btnUndo.title = data.undoCount > 0
+    ? `Undo (${data.undoCount}): ${data.undoTopLabel ?? 'last action'}`
+    : 'Undo';
   ctx.el.nativeGroupsBanner.hidden = data.nativeGroupCount <= 0;
   renderTreeAndRollup(ctx, data);
+  if (ctx.el.rollupBar.hidden !== wasRollupHidden) updateRollupOffset(ctx.el);
   ctx.settingsCtrl.syncFromData(data);
 }
 
@@ -150,10 +154,14 @@ async function getWindowId(ctx: PanelCtx): Promise<number> {
 }
 
 async function runBgAction<T>(
-  ctx: PanelCtx, request: BackgroundRequest, formatSuccess: (data: T) => { message: string; undo?: boolean } | null,
+  ctx: PanelCtx,
+  request: BackgroundRequest,
+  formatSuccess: (data: T) => { message: string; undo?: boolean } | null,
+  onSuccess?: () => void,
 ): Promise<boolean> {
   try {
     const res = await sendBg<T>(request);
+    if (res.ok) onSuccess?.();
     await refresh(ctx);
     if (!res.ok) { showToast(ctx, res.error, false); return false; }
     const notice = formatSuccess(res.data);
@@ -171,7 +179,7 @@ const withWin = (ctx: PanelCtx, fn: (windowId: number) => Promise<unknown>, onIn
     .catch(() => { onInvalid?.(); });
 };
 
-async function handleUndo(ctx: PanelCtx, hideBefore: boolean): Promise<void> {
+async function handleUndo(ctx: PanelCtx, hideBefore = false): Promise<void> {
   if (hideBefore) hideToast(ctx, true);
   await runBgAction<{ label: string; restoredTabs: number }>(ctx, { type: 'tmto:undo' }, (d) => ({
     message: d.label ? `Undid "${d.label}" (${plural(d.restoredTabs, 'tab')})` : 'Nothing to undo',
@@ -187,8 +195,21 @@ function buildTreeCallbacks(ctx: PanelCtx): TreeCallbacks {
       return d.undoLabel ? { message: d.undoLabel, undo: d.closedCount > 0 } : null;
     }));
   return {
-    onFocusTab: (tabId) => { void chrome.tabs.update(tabId, { active: true }).catch(() => undefined); },
-    onCloseTab: (tabId) => { void chrome.tabs.remove(tabId).then(() => scheduleRefresh(ctx)).catch(() => undefined); },
+    onFocusTab: (tabId, windowId) => {
+      void chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+      if (windowId !== ctx.latestData?.currentWindowId && chrome.windows?.update) {
+        void chrome.windows.update(windowId, { focused: true }).catch(() => undefined);
+      }
+    },
+    onCloseTab: (tabId) => withWin(ctx, (windowId) => runBgAction<CloseGroupResult>(
+      ctx, { type: 'tmto:closeTab', windowId, tabId },
+      (d) => (d.undoLabel
+        ? { message: d.undoLabel, undo: true }
+        : d.skippedProtected > 0 ? { message: 'Protected tab kept open', undo: false } : null),
+    )),
+    onToggleMute: (tabId, nextMuted) => {
+      void chrome.tabs.update(tabId, { muted: nextMuted }).then(() => refresh(ctx)).catch(() => undefined);
+    },
     onToggleCategory: (categoryKey) => withWin(ctx, (wid) => toggleCategoryCollapsed(wid, categoryKey).then(() => refresh(ctx)).catch(() => undefined)),
     onToggleSubgroup: (subgroupId) => withWin(ctx, (wid) => toggleSubgroupCollapsed(wid, subgroupId).then(() => refresh(ctx)).catch(() => undefined)),
     onSplitCategory: (categoryKey) => withWin(ctx, async (windowId) => {
@@ -219,20 +240,29 @@ function buildTreeCallbacks(ctx: PanelCtx): TreeCallbacks {
   };
 }
 
+function clearSelectionPrefix(ctx: PanelCtx, prefix: string): void {
+  for (const key of Array.from(ctx.renderOptions.selectedCheckboxes.keys())) {
+    if (key.startsWith(prefix)) ctx.renderOptions.selectedCheckboxes.delete(key);
+  }
+}
+
 function buildCrossSourceCallbacks(ctx: PanelCtx): CrossSourceCallbacks {
   return {
     onPullTabs: (sourceTabIds, categoryKey) => withWin(ctx, (targetWindowId) => runBgAction<{ movedCount: number }>(ctx, {
       type: 'tmto:pullTabs', sourceTabIds, targetWindowId, categoryKey, subgroupId: null,
-    }, (d) => ({ message: `Moved ${plural(d.movedCount, 'tab')} here` }))),
+    }, (d) => ({ message: `Moved ${plural(d.movedCount, 'tab')} here` }), () => clearSelectionPrefix(ctx, `win:${categoryKey}:`))),
     onOpenDeviceTabs: (items, categoryKey) => withWin(ctx, (targetWindowId) => runBgAction<{ openedCount: number }>(ctx, {
       type: 'tmto:openDeviceTabs', items, targetWindowId, categoryKey,
-    }, (d) => ({ message: `Opened ${plural(d.openedCount, 'tab')}` }))),
+    }, (d) => ({ message: `Opened ${plural(d.openedCount, 'tab')}` }), () => clearSelectionPrefix(ctx, `dev:${categoryKey}:`))),
     onRestoreItem: (bookmarkId, categoryKey, subgroupTitle) => withWin(ctx, (windowId) => runBgAction<RestoreBookmarkResult>(ctx, {
       type: 'tmto:restoreBookmarkItem', bookmarkId, windowId, categoryKey, ...(subgroupTitle !== undefined ? { subgroupTitle } : {}),
     }, (d) => ({ message: d.openedCount > 0 ? 'Restored 1 tab' : 'Unable to restore tab' }))),
     onRestoreAndClear: (folderId, categoryKey, selectedBookmarkIds) => withWin(ctx, (windowId) => runBgAction<RestoreBookmarkResult>(ctx, {
       type: 'tmto:restoreAndClearBundle', folderId, windowId, categoryKey, ...(selectedBookmarkIds ? { selectedBookmarkIds } : {}),
-    }, (d) => ({ message: `Restored ${plural(d.openedCount, 'tab')}` }))),
+    }, (d) => ({ message: `Restored ${plural(d.openedCount, 'tab')}` }), () => {
+      ctx.renderOptions.selectedCheckboxes.delete(`bm:${categoryKey}:${folderId}`);
+      ctx.renderOptions.selectedCheckboxes.delete(`bm:${folderId}`);
+    })),
   };
 }
 
@@ -282,6 +312,11 @@ function bindSplitOrganizeMenu(ctx: PanelCtx): void {
   });
 }
 
+const isEditableTarget = (node: EventTarget | null): boolean =>
+  node instanceof HTMLElement && (
+    node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || node.isContentEditable
+  );
+
 function bindTopAndToastControls(ctx: PanelCtx): void {
   const { el } = ctx;
   const setSettingsOpen = (open: boolean) => {
@@ -290,17 +325,31 @@ function bindTopAndToastControls(ctx: PanelCtx): void {
     el.btnSettings.setAttribute('aria-pressed', String(open));
     (open ? el.btnSettingsBack : el.btnSettings).focus();
   };
-  el.btnUndo.addEventListener('click', () => { void handleUndo(ctx, false).catch(() => undefined); });
+  const applySearch = (focusInput: boolean) => {
+    ctx.renderOptions.searchQuery = el.searchInput.value;
+    el.btnSearchClear.hidden = el.searchInput.value.length === 0;
+    if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
+    if (focusInput) el.searchInput.focus();
+  };
+  el.btnUndo.addEventListener('click', () => { void handleUndo(ctx); });
   el.btnNewTab.addEventListener('click', () => withWin(ctx, (windowId) => runBgAction(ctx, { type: 'tmto:openLooseTab', windowId }, () => null)));
   el.btnSettings.addEventListener('click', () => setSettingsOpen(el.viewSettings.hidden));
   el.btnSettingsBack.addEventListener('click', () => setSettingsOpen(false));
   el.btnUngroupNative.addEventListener('click', () => withWin(ctx, (windowId) => runBgAction<{ ungroupedCount: number }>(
     ctx, { type: 'tmto:ungroupNativeStrip', windowId }, (d) => ({ message: `Ungrouped ${plural(d.ungroupedCount, 'tab')}` }),
   )));
-  el.searchInput.addEventListener('input', () => {
-    ctx.renderOptions.searchQuery = el.searchInput.value;
-    if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
+  el.btnSearchClear.hidden = el.searchInput.value.length === 0;
+  el.searchInput.addEventListener('input', () => applySearch(false));
+  el.searchInput.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || el.searchInput.value.length === 0) return;
+    ev.preventDefault();
+    el.searchInput.value = '';
+    applySearch(false);
   });
+  el.btnSearchClear.addEventListener('click', () => { el.searchInput.value = ''; applySearch(true); });
+  el.viewTree.addEventListener('scroll', () => {
+    el.topBar.classList.toggle('is-scrolled', el.viewTree.scrollTop > 0);
+  }, { passive: true });
   el.treeContainer.addEventListener('focusout', () => {
     if (!ctx.pendingRefresh) return;
     queueMicrotask(() => {
@@ -309,11 +358,26 @@ function bindTopAndToastControls(ctx: PanelCtx): void {
       if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
     });
   });
-  el.btnToastUndo.addEventListener('click', () => { void handleUndo(ctx, true).catch(() => undefined); });
+}
+
+function bindToastAndShortcuts(ctx: PanelCtx): void {
+  const { el } = ctx;
+  el.btnToastUndo.addEventListener('click', () => { ctx.toastTimer.clear(); void handleUndo(ctx, true); });
   el.btnToastDismiss.addEventListener('click', () => hideToast(ctx, true));
-  el.undoToast.addEventListener('focusin', () => clearToastTimer(ctx));
+  el.undoToast.addEventListener('mouseenter', () => ctx.toastTimer.pause());
+  el.undoToast.addEventListener('mouseleave', () => {
+    if (!el.undoToast.contains(document.activeElement)) ctx.toastTimer.resume();
+  });
+  el.undoToast.addEventListener('focusin', () => ctx.toastTimer.pause());
   el.undoToast.addEventListener('focusout', (ev) => {
-    if (!(ev.relatedTarget instanceof Node && el.undoToast.contains(ev.relatedTarget))) scheduleToastDismiss(ctx);
+    const inside = ev.relatedTarget instanceof Node && el.undoToast.contains(ev.relatedTarget);
+    if (!inside && !el.undoToast.matches(':hover')) ctx.toastTimer.resume();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+    e.preventDefault();
+    void handleUndo(ctx);
   });
 }
 
@@ -322,7 +386,7 @@ function registerLiveListeners(ctx: PanelCtx): void {
   const events: Array<{ addListener?: (cb: () => void) => void } | undefined> = [
     chrome.tabs?.onCreated, chrome.tabs?.onRemoved, chrome.tabs?.onUpdated, chrome.tabs?.onMoved,
     chrome.tabs?.onActivated, chrome.tabs?.onAttached, chrome.tabs?.onDetached,
-    chrome.tabGroups?.onCreated, chrome.tabGroups?.onRemoved, chrome.tabGroups?.onUpdated,
+    chrome.tabGroups?.onCreated, chrome.tabGroups?.onRemoved, chrome.tabGroups?.onUpdated, chrome.tabGroups?.onMoved,
     chrome.bookmarks?.onCreated, chrome.bookmarks?.onRemoved, chrome.bookmarks?.onChanged, chrome.bookmarks?.onMoved,
     chrome.storage?.onChanged,
   ];
@@ -334,8 +398,8 @@ async function init(): Promise<void> {
   injectStaticIcons(el);
   const ctx: PanelCtx = {
     el, settingsCtrl: createSettingsController(), latestData: null, currentScope: 'window',
-    isOrganizing: false, toastTimer: null, toastHasUndo: false, lastToastTrigger: null,
-    refreshTimer: null, refreshInFlight: false, refreshQueued: false, pendingRefresh: false,
+    isOrganizing: false, toastTimer: createAutoDismissTimer(() => hideToast(ctx, false), TOAST_DISMISS_MS),
+    lastToastTrigger: null, refreshTimer: null, refreshInFlight: false, refreshQueued: false, pendingRefresh: false,
     renderOptions: { searchQuery: '', expandedCrossSource: new Set(), selectedCheckboxes: new Map(), busyCategoryKey: null },
     treeCb: {} as TreeCallbacks, csCb: {} as CrossSourceCallbacks,
   };
@@ -349,7 +413,10 @@ async function init(): Promise<void> {
   });
   bindSplitOrganizeMenu(ctx);
   bindTopAndToastControls(ctx);
+  bindToastAndShortcuts(ctx);
   registerLiveListeners(ctx);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => updateRollupOffset(el)).observe(el.rollupBar);
+  updateRollupOffset(el);
   await refresh(ctx);
 }
 

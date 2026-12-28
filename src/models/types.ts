@@ -369,6 +369,7 @@ export type BackgroundRequest =
   | { type: 'tmto:dissolveSubgroup'; windowId: number; subgroupId: string }
   | { type: 'tmto:renameSubgroup'; windowId: number; subgroupId: string; title: string }
   | { type: 'tmto:moveTab'; windowId: number; tabId: number; categoryKey: string | null; subgroupId: string | null; targetIndex?: number }
+  | { type: 'tmto:closeTab'; windowId: number; tabId: number }
   | { type: 'tmto:closeGroup'; windowId: number; categoryKey: string; subgroupId: string | null }
   | { type: 'tmto:saveAndCloseGroup'; windowId: number; categoryKey: string; subgroupId: string | null }
   | { type: 'tmto:pullTabs'; sourceTabIds: number[]; targetWindowId: number; categoryKey: string; subgroupId: string | null }

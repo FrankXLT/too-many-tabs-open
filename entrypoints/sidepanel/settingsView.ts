@@ -147,7 +147,7 @@ function buildCategoryForm(opts: {
 
   const btnRow = createEl('div', 'btn-row');
   btnRow.append(
-    mkBtn('btn-secondary', 'Save', () => {
+    mkBtn('btn-pill', 'Save', () => {
       const label = labelInput.value.trim();
       if (!label) { opts.onError('Category name cannot be empty.'); labelInput.focus(); return; }
       opts.onSave({
@@ -156,9 +156,9 @@ function buildCategoryForm(opts: {
         matchDomains: splitCsv(domainsInput.value),
       });
     }),
-    mkBtn('btn-secondary', 'Cancel', opts.onCancel),
+    mkBtn('btn-pill', 'Cancel', opts.onCancel),
   );
-  if (opts.onDelete) btnRow.appendChild(mkBtn('btn-secondary btn-danger-outline', 'Delete', opts.onDelete));
+  if (opts.onDelete) btnRow.appendChild(mkBtn('btn-pill btn-danger-outline', 'Delete', opts.onDelete));
   form.append(labelInput, colorSelect, descInput, excludeInput, domainsInput, btnRow);
   return form;
 }
@@ -179,10 +179,10 @@ function saveCategoryChanges(ctx: SettingsCtx, editKey: string | null, values: C
 function renderCategoriesList(ctx: SettingsCtx, data: PanelData): void {
   ctx.el.categoriesList.replaceChildren();
   for (const cat of data.taxonomy.categories) {
-    const row = createEl('div');
-    row.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);';
+    const row = createEl('div', 'category-row');
+    row.style.cssText = 'display:flex;flex-direction:column;align-items:stretch;';
     const head = createEl('div');
-    head.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
+    head.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;width:100%;';
     const chk = createEl('input', 'check-input');
     chk.type = 'checkbox';
     chk.checked = cat.enabled;

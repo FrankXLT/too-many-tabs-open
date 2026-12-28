@@ -1,6 +1,6 @@
 # Pillar 4 — Technical Specifications
 
-Formal Manifest V3 contracts, wave-tagged WXT module budgets, local/session/sync storage schemas, deterministic virtual-tree and cross-source algorithms, and structured AI output contracts for Too Many Tabs Open (TMTO). Baseline **Wave 1 (`v0.1.0`, commit `5ee7c1b`)** is refactored in **Wave 2 (`v0.2.0`)** around the **Left Side Panel Tab & Intent Manager**, replacing native Chrome Tab Group creation with TMTO's contiguous virtual two-level tab tree, Chrome Bookmarks bundles, and anti-fracturing per-device `chrome.storage.sync`.
+Formal Manifest V3 contracts, wave-tagged WXT module budgets, local/session/sync storage schemas, deterministic virtual-tree and cross-source algorithms, and structured AI output contracts for Too Many Tabs Open (TMTO). Baseline **Wave 1 (`v0.1.0`, commit `5ee7c1b`)** is refactored in **Wave 2 / 2B (`v0.2.0`)** around the **Left Side Panel Tab & Intent Manager** (CR2023 adaptive light/dark theme, Chrome `_favicon/` local cache, and Undo-backed single-tab close), replacing native Chrome Tab Group creation with TMTO's contiguous virtual two-level tab tree, Chrome Bookmarks bundles, and anti-fracturing per-device `chrome.storage.sync`.
 
 ---
 
@@ -10,12 +10,13 @@ Formal Manifest V3 contracts, wave-tagged WXT module budgets, local/session/sync
 
 | Permission / Key | Wave | Purpose | Scope & Constraints |
 | --- | --- | --- | --- |
-| `tabs` | **W1+** | Read `url`, `title`, `favIconUrl`, `pinned`, `audible`, `openerTabId`; move/create/close tabs | Core for virtual tree strip ordering, `Save and Close`, `Pull here`, and Undo reopen |
+| `tabs` | **W1+** | Read `url`, `title`, `favIconUrl`, `pinned`, `audible`, `mutedInfo`, `openerTabId`; move/create/close/mute tabs | Core for virtual tree strip ordering, `Save and Close`, `Pull here`, `tmto:closeTab`, and Undo reopen |
 | `tabGroups` | **W1–W2** | Retained in W2 strictly for the one-click `Ungroup Native Strip` migration helper | Wave 2 never calls `chrome.tabs.group()` (zero Chrome Saved Tab Groups closed zombie chips) |
 | `storage` | **W1+** | Persist `chrome.storage.local`, `chrome.storage.session`, and `chrome.storage.sync` state | Local secrets/taxonomy, session virtual tree/Undo/activity, anti-fractured sync |
 | `sidePanel` | **W2+** | Register Left-dockable Side Panel (`side_panel.default_path: "sidepanel.html"`) | `chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })`; zero `default_popup` |
 | `bookmarks` | **W2+** | Manage `Other Bookmarks / TMTO Saved / <Category> / <Bundle>` folders and items | Powers `Save and Close`, `Restore`, `Restore and clear`, and Undo folder cleanup |
 | `alarms` | **W2+** | Service-worker-safe debounced sync flush (`tmto:syncFlush` at `0.5 min` / `30s`) | Replaces ephemeral `setTimeout` timers across MV3 worker suspensions |
+| `favicon` | **W2B+** | Serve local Chrome `/_favicon/?pageUrl=...&size=32` site icons (`src/ui/favicon.ts`) | Zero user install warning; falls back to monochrome wireframe globe (zero letter-circle avatars) |
 | `optional_host_permissions` (`["<all_urls>"]`) | **W4** | Opt-in automatic `captureVisibleTab` dwell thumbnails | Zero install-time host warning; omitted in `v0.2.0` manifest |
 
 > **Removed / Excluded Permissions in Wave 2 (`v0.2.0`):** `identity`, Google Cloud `oauth2`, `drive.file`, `activeTab`, `scripting`, `<all_urls>` install-time host permissions, and `action.default_popup` are excluded.
@@ -51,16 +52,16 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 
 | Path | Wave | Responsibility | Budget | Imports Allowed |
 | --- | --- | --- | --- | --- |
-| `wxt.config.ts` | W1–W2 | MV3 manifest `0.2.0`, `sidePanel`/`bookmarks`/`alarms` permissions, `_execute_action` (`Alt+Shift+G`), Gemini host grant | `<= 140` | WXT config only |
+| `wxt.config.ts` | W1–W2B | MV3 manifest `0.2.0`, `sidePanel`/`bookmarks`/`alarms`/`favicon` permissions, `_execute_action` (`Alt+Shift+G`), Gemini host grant | `<= 140` | WXT config only |
 | `entrypoints/background.ts` | W1–W2 | Service worker bootstrap: `openPanelOnActionClick`, `tabs`/`windows`/`alarms` listeners, `tmto:syncFlush`, opener inheritance | `<= 260` | `src/*` |
-| `entrypoints/sidepanel/index.html` | **W2** | Left Side Panel DOM shell (top bar, search input, dark Undo toast, tree container, rollup footer, Settings & Activity view) | `<= 220` | None |
-| `entrypoints/sidepanel/styles.css` | **W2** | Calm daylight Material tokens, `28px` rows, zero-button hover headers, `14px` checkboxes, `390/900/1440` responsive layout | `<= 480` | None |
-| `entrypoints/sidepanel/panelState.ts` | **W2** | Side Panel reactive state store, runtime messaging client, live search filter state, Undo toast timer state | `<= 320` | `src/models/*`, `src/config/*` |
-| `entrypoints/sidepanel/treeView.ts` | **W2** | Virtual tree DOM renderer, `28px` tab rows, hover SVG icons, drag-and-drop, inline subgroup rename, cherry-pick dropdown, bottom rollup | `<= 500` | `src/models/*`, `src/config/*`, `src/ui/*`, `panelState` |
-| `entrypoints/sidepanel/settingsView.ts` | **W2** | In-panel Settings & Activity view (Categories editor + Reset defaults, Gemini 4 key/models, Device Label, Protected Domains, Activity `<= 60`) | `<= 420` | `src/models/*`, `src/config/*`, `panelState` |
-| `entrypoints/sidepanel/main.ts` | **W2** | Side Panel entry controller, event delegation, top-bar split caret, storage change subscriptions | `<= 300` | `src/*`, `entrypoints/sidepanel/*` |
+| `entrypoints/sidepanel/index.html` | **W2–W2B** | Left Side Panel DOM shell (tonal pill `Organize Window`, circular `28px` buttons, capsule search with clear `X`, tree, rollup footer, floating bottom snackbar, Settings & Activity) | `<= 220` | None |
+| `entrypoints/sidepanel/styles.css` | **W2–W2B** | Native CR2023 light & dark tokens (`color-scheme: light dark`, `prefers-color-scheme: dark`), `28px` rows, rounded pill active tab, `1px` `40%` guide rail, flat borderless rows, hover pills, floating snackbar, `390/900/1440` layout | `<= 500` | None |
+| `entrypoints/sidepanel/panelState.ts` | **W2–W2B** | Side Panel reactive state store, runtime messaging client, live search filter state, `Restore selected (N)` count, snackbar `toastTimer` state | `<= 320` | `src/models/*`, `src/config/*`, `src/ui/*` |
+| `entrypoints/sidepanel/treeView.ts` | **W2–W2B** | Virtual tree DOM renderer: loose tabs at top (no `Ungrouped` heading), `_favicon/` + globe fallback, clickable speaker toggle, middle-click `tmto:closeTab`, hover icons/pills, row click, `Restore selected (N)`, rollup | `<= 500` | `src/models/*`, `src/config/*`, `src/ui/*`, `panelState` |
+| `entrypoints/sidepanel/settingsView.ts` | **W2–W2B** | Flat borderless Settings & Activity view (Categories editor + Reset defaults, Gemini 4 key/models, Device Label, Protected Domains, Activity `<= 60`) | `<= 420` | `src/models/*`, `src/config/*`, `panelState` |
+| `entrypoints/sidepanel/main.ts` | **W2–W2B** | Side Panel entry controller, event delegation, `Ctrl+Z`/`Cmd+Z` Undo & `Escape` search clear shortcuts, snackbar hover/focus pause wiring, storage subscriptions | `<= 320` | `src/*`, `entrypoints/sidepanel/*` |
 | `src/config/constants.ts` | W1–W2 | Default 8 categories, storage/sync/alarm constants, quota budgets, colors, model defaults | `<= 220` | `src/models/*` (type-only) |
-| `src/models/types.ts` | W1–W2 | Contracts (`TaxonomyEnvelope`, `VirtualTreeState`, `UndoSnapshot`, `SavedBookmarkBundle`, `DeviceSyncSnapshot`, `CrossSourceCategoryMatches`, `TmtoRuntimeMessage`) | `<= 550` | None |
+| `src/models/types.ts` | W1–W2B | Contracts (`TaxonomyEnvelope`, `VirtualTreeState`, `UndoSnapshot`, `SavedBookmarkBundle`, `DeviceSyncSnapshot`, `CrossSourceCategoryMatches`, `TmtoRuntimeMessage`) | `<= 550` | None |
 | `src/utils/urlUtils.ts` | W1–W2 | `eTLD+1`, `subdomainHost`, `pathStem`, query/fragment/userinfo secret & email scrubbing, protected-domain matcher | `<= 360` | None |
 | `src/storage/envelope.ts` | W1 | `schemaVersion: 1` serializer preserving unknown fields on read-modify-write | `<= 160` | `models`, `config` |
 | `src/storage/localStore.ts` | W1–W2 | Typed `chrome.storage.local`/`session` accessors (`tmto:device`, `tmto:secrets`, `tmto:modelCache`, `tmto:taxonomy`, `tmto:undoStack`, `tmto:mutationLock`) | `<= 500` | `config`, `models`, `envelope`, `utils` |
@@ -70,18 +71,20 @@ Every source file targets **`<= 500 lines`** (`650L` hard ceiling); every functi
 | `src/bookmarks/bookmarkStore.ts` | **W2** | `Other Bookmarks / TMTO Saved / <Category> / <Bundle>` CRUD, `Save and Close` export, `Restore` / `Restore and clear`, Undo folder delete | `<= 380` | `config`, `models`, `utils` |
 | `src/grouping/domainMatcher.ts` | W1–W2 | Protected-tab filter, deterministic fast-rule lookup, local domain/title fallback clustering | `<= 400` | `models`, `utils` |
 | `src/grouping/groupExecutor.ts` | W1–W2 | Protected-tab guard, Current-Group Gravity, contiguous tab strip mover, provenance updates | `<= 500` | `models`, `storage`, `utils` |
-| `src/grouping/virtualTreeOps.ts` | **W2** | Virtual tree mutations (`organize`, `splitCategory`, `dissolveSubgroup`, `renameSubgroup`, `moveTab`, `closeGroup`, `saveAndCloseGroup`, `ungroupNativeStrip`) | `<= 480` | `config`, `models`, `storage/*`, `bookmarks/*`, `grouping/*`, `ai/*` |
+| `src/grouping/virtualTreeOps.ts` | **W2–W2B** | Virtual tree mutations (`organize`, `splitCategory`, `dissolveSubgroup`, `renameSubgroup`, `moveTab`, `closeTab`, `closeGroup`, `saveAndCloseGroup`, `ungroupNativeStrip`) | `<= 500` | `config`, `models`, `storage/*`, `bookmarks/*`, `grouping/*`, `ai/*` |
 | `src/grouping/crossSourceMatcher.ts` | **W2** | Aggregates other local windows, other synced devices, and `TMTO Saved` bundles by Category and live search query | `<= 280` | `models`, `storage/*`, `bookmarks/*`, `utils` |
-| `src/grouping/undoReopen.ts` | **W2** | 5-step Undo executor: restores virtual tree/strip indices, reopens `closedTabs` via `chrome.tabs.create`, deletes Undo Bookmark folders | `<= 300` | `config`, `models`, `storage/*`, `bookmarks/*` |
-| `src/grouping/backgroundRunner.ts` | W1–W2 | Background command router for all `tmto:*` runtime messages (`organize`, `splitCategory`, `saveAndCloseGroup`, `undo`, `syncNow`, etc.) | `<= 320` | `config`, `models`, `storage/*`, `grouping/*`, `ai/*` |
+| `src/grouping/undoReopen.ts` | **W2–W2B** | 5-step Undo executor: restores virtual tree/strip indices, reopens `closedTabs` (including `wave2-close-tab`) via `chrome.tabs.create`, deletes Undo Bookmark folders | `<= 300` | `config`, `models`, `storage/*`, `bookmarks/*` |
+| `src/grouping/backgroundRunner.ts` | W1–W2B | Background command router for all `tmto:*` runtime messages (`organize`, `splitCategory`, `closeTab`, `saveAndCloseGroup`, `undo`, `syncNow`, etc.) | `<= 320` | `config`, `models`, `storage/*`, `grouping/*`, `ai/*` |
 | `src/ai/promptBuilder.ts` | W1–W2 | Four-signal redacted prompt builder (`GroupPlan` & `SplitPlan`), payload hygiene, `validateGroupPlan`, `validateSplitPlan` | `<= 500` | `config`, `models`, `utils` |
 | `src/ai/geminiAdapter.ts` | W1–W2 | Live `models.list` verification + Gemini 4 REST client (`25s` timeout, `MINIMAL -> LOW` / plain-JSON HTTP 400 fallback) | `<= 480` | `config`, `models`, `ai/promptBuilder` |
 | `src/ui/icons.ts` | **W2** | Four custom `16px` inline SVG hover icons (`splitForkIcon`, `saveCloseRibbonIcon`, `dissolveUpIcon`, `closeXIcon`) + UI glyphs | `<= 160` | None |
+| `src/ui/favicon.ts` | **W2B** | Chrome `/_favicon/` local cache URL resolver and monochrome wireframe globe fallback (zero letter-circle avatars) | `<= 100` | None |
+| `src/ui/toastTimer.ts` | **W2B** | Floating bottom snackbar `6000 ms` auto-dismiss timer with hover and keyboard-focus pause/resume | `<= 100` | None |
 | `src/capture/dwellTracker.ts` | **W4** | `1500 ms` dwell timer, search-query parser, opener-chain recorder | `<= 300` | `config`, `models`, `storage`, `utils` |
 | `src/capture/thumbnailer.ts` | **W4** | Global `<= 1/s` `captureVisibleTab` + `OffscreenCanvas` WebP resizer | `<= 220` | `config`, `models`, `storage` |
 | `src/ai/nanoAdapter.ts` | **W4** | Chrome Built-in `LanguageModel` `availability()` probe, gesture guard, `responseConstraint` | `<= 200` | `models`, `ai/promptBuilder` |
 | `src/grouping/correctionTracker.ts` | **W5** | Opt-in manual-drag diffing, `correctionLedger` upsert, 3-repeat rule graduation helper | `<= 240` | `models`, `storage`, `utils` |
-| `tests/*.test.ts` | W1–W2 | Vitest suites (`envelope`, `urlUtils`, `localStore`, `activityLog`, `domainMatcher`, `promptBuilder`, `geminiAdapter`, `groupExecutor`, `virtualTree*`, `syncStore`, `bookmarkStore`, `undoReopen`) | `<= 500` ea | `src/*` |
+| `tests/*.test.ts` | W1–W2B | Vitest suites (`envelope`, `urlUtils`, `localStore`, `activityLog`, `domainMatcher`, `promptBuilder`, `geminiAdapter`, `groupExecutor`, `virtualTree*`, `syncStore`, `bookmarkStore`, `undoReopen`, `favicon`, `toastTimer`) | `<= 500` ea | `src/*` |
 
 ```mermaid
 flowchart LR
@@ -95,7 +98,7 @@ flowchart LR
     AI --> Grouping
     Grouping --> Runner["src/grouping/backgroundRunner.ts"]
     Runner --> Entry["entrypoints/background.ts & entrypoints/sidepanel/*"]
-    Icons["src/ui/icons.ts"] --> Entry
+    UI["src/ui/* (icons.ts, favicon.ts, toastTimer.ts)"] --> Entry
 ```
 
 ---
@@ -231,7 +234,7 @@ Integer Chrome `tabId` / `windowId` / `groupId` values expire on browser restart
 ```
 
 - **`tmto:undoStack`** (`UndoSnapshot[]`, ring cap `UNDO_STACK_MAX = 5`):
-  - Allowed `kind` values (`UndoSnapshotKind`): `"wave1-group" | "wave2-organize" | "wave2-split" | "wave2-dissolve" | "wave2-close-group" | "wave2-save-close" | "wave2-move" | "wave4-split"`.
+  - Allowed `kind` values (`UndoSnapshotKind`): `"wave1-group" | "wave2-organize" | "wave2-split" | "wave2-dissolve" | "wave2-close-tab" | "wave2-close-group" | "wave2-save-close" | "wave2-move" | "wave4-split"`.
   - Fields: `kind`, `label`, `createdAt`, `tabs: UndoTabRecord[]`, `previousProvenance`, optional `previousVirtualTree: VirtualTreeState`, optional `closedTabs: ClosedTabUndoRecord[]` (for reopening closed tabs via `chrome.tabs.create` back into exact `categoryKey` / `subgroup`), optional `createdBookmarkFolderIds: string[]`, and optional `createdBookmarkTitle: string`.
 - **`tmto:provenance`** — `Record<string, { assignedBy: "rule" | "ai" | "user"; assignedGroupKey: string; updatedAt: string }>` keyed by `tabId`.
 - **`tmto:mutationLock`** — `{ token: string, expiresAt: number }` (`MUTATION_LOCK_TTL_MS = 30_000`) guarding `tabs` event listeners during batch strip moves.
@@ -254,22 +257,22 @@ Integer Chrome `tabId` / `windowId` / `groupId` values expire on browser restart
 ### 3.6 Internal Runtime Message Protocol (`TmtoRuntimeMessage`)
 
 `src/grouping/backgroundRunner.ts` handles typed `tmto:*` messages from `entrypoints/sidepanel/`:
-`tmto:organize`, `tmto:splitCategory`, `tmto:dissolveSubgroup`, `tmto:renameSubgroup`, `tmto:moveTab`, `tmto:closeGroup`, `tmto:saveAndCloseGroup`, `tmto:pullTabs`, `tmto:openDeviceTabs`, `tmto:restoreBookmarkItem`, `tmto:restoreAndClearBundle`, `tmto:ungroupNativeStrip`, `tmto:openLooseTab`, `tmto:syncNow`, `tmto:undo`, `tmto:verifyModels`, `tmto:getStatus`.
+`tmto:organize`, `tmto:splitCategory`, `tmto:dissolveSubgroup`, `tmto:renameSubgroup`, `tmto:moveTab`, `tmto:closeTab`, `tmto:closeGroup`, `tmto:saveAndCloseGroup`, `tmto:pullTabs`, `tmto:openDeviceTabs`, `tmto:restoreBookmarkItem`, `tmto:restoreAndClearBundle`, `tmto:ungroupNativeStrip`, `tmto:openLooseTab`, `tmto:syncNow`, `tmto:undo`, `tmto:verifyModels`, `tmto:getStatus`.
 
 ---
 
 ## 4. Protected-Tab Filter, Virtual Tree Strip Ordering & Cross-Source Matching
 
-0. **Protected-Tab Guard (`domainMatcher.ts`, runs first):** Exclude any tab where `(ignorePinned && tab.pinned)`, `(ignoreAudible && tab.audible)`, or `hostname` matches `protectedDomains` (exact or `*.suffix` wildcard). Protected tabs are never passed to Gemini, never moved, and never closed during `organize`, `splitCategory`, `saveAndCloseGroup`, or `closeGroup`.
+0. **Protected-Tab Guard (`domainMatcher.ts`, runs first):** Exclude any tab where `(ignorePinned && tab.pinned)`, `(ignoreAudible && tab.audible)`, or `hostname` matches `protectedDomains` (exact or `*.suffix` wildcard). Protected tabs are never passed to Gemini, never moved, and never closed during `organize`, `splitCategory`, `saveAndCloseGroup`, `closeGroup`, or `closeTab` (`tmto:closeTab` also skips blank new tabs before pushing an Undo entry).
 1. **Hostname & Path Normalization (`urlUtils.ts`):** Lowercase hostname, extract `subdomainHost` and secret-scrubbed `pathStem` (`<= 4` segments, `<= 80` chars, zero query/fragment/userinfo, replacing UUIDs, hex tokens, JWTs, numeric IDs `>= 4` digits, and opaque mixed IDs with `redacted`), plus registrable `eTLD+1`.
 2. **Deterministic Fast-Rule Lookup & Current-Group Gravity (`domainMatcher.ts`, `groupExecutor.ts`):** Match `matchDomains` (longest suffix) and title keywords against enabled Categories. In `clean_window` / `clean_all_windows`, preserve an already-assigned Category unless directly contradicted.
-3. **Contiguous Virtual-Tree Strip Ordering (`virtualTreeOps.ts`):** Without calling `chrome.tabs.group()`, sort real Chrome tabs in the window strip into contiguous blocks: `pinned` -> `Ungrouped` -> enabled Categories in taxonomy order (with nested `VirtualSubgroup` tabs placed contiguously inside their parent Category slice).
+3. **Contiguous Virtual-Tree Strip Ordering (`virtualTreeOps.ts`):** Without calling `chrome.tabs.group()`, sort real Chrome tabs in the window strip into contiguous blocks: `pinned` -> loose tabs (rendered directly at top without an `Ungrouped` heading) -> enabled Categories in taxonomy order (with nested `VirtualSubgroup` tabs placed contiguously inside their parent Category slice).
 4. **Automatic `openerTabId` Inheritance (`background.ts`):** When a new tab opens with `openerTabId`, inherit the opener tab's `categoryKey` and `subgroupId` into `tmto:virtualTree` unless `tmto:looseTabWindow` is active for that window within `LOOSE_TAB_GUARD_TTL_MS` (`4_000 ms`).
 5. **Cross-Source Matching (`crossSourceMatcher.ts`):** For each Category (and live search query), collect:
    - `otherWindowTabs`: open tabs in other local Chrome windows (`Pull here` / `Pull all` via `chrome.tabs.move`)
    - `otherDeviceTabs`: entries from `tmto:sync:dev:*` excluding local `deviceId` (`Open here` / `Open selected` via `chrome.tabs.create`)
    - `savedBundles`: `Other Bookmarks / TMTO Saved / <Category>/*` bundles (`Restore` single tab vs `Restore and clear` recreating subgroup for `>= 2` tabs).
-6. **Full Tab-Reopen Undo Invariant (`undoReopen.ts`):** Acquire `tmto:mutationLock`, push `UndoSnapshot` (`max 5`), execute mutations, release lock in `finally`. On `tmto:undo`: restore `previousVirtualTree` and tab indices, reopen each `closedTabs` entry via `chrome.tabs.create` back into its exact `categoryKey` and `subgroup`, and delete any `createdBookmarkFolderIds` recorded by `Save and Close`.
+6. **Full Tab-Reopen Undo Invariant (`undoReopen.ts`):** Acquire `tmto:mutationLock`, push `UndoSnapshot` (`max 5`, including `wave2-close-tab` for single-tab closes excluding blank new tabs and protected tabs), execute mutations, release lock in `finally`. On `tmto:undo`: restore `previousVirtualTree` and tab indices, reopen each `closedTabs` entry via `chrome.tabs.create` back into its exact `categoryKey` and `subgroup`, and delete any `createdBookmarkFolderIds` recorded by `Save and Close`.
 7. **Wave 4–5 Deferred Extensions:** Wave 4 adds `1500 ms` dwell search/opener graph edges (`dwellTracker.ts`); Wave 5 activates `correctionTracker.ts` to detect manual drags across Categories and graduate 3-repeat patterns into `matchDomains` rules.
 
 ---
@@ -334,10 +337,10 @@ Chrome's `LanguageModel` API is volatile and single-browser; Wave 4 gates every 
 
 ---
 
-## 6. Wave 1 -> Wave 2 Release Gate (`v0.1.0` -> `v0.2.0`)
+## 6. Wave 1 -> Wave 2 / 2B Release Gate (`v0.1.0` -> `v0.2.0`)
 
 - [x] **Wave 1 Baseline (`v0.1.0`, `5ee7c1b`):** Core storage envelope, URL scrubber, domain matcher, four-signal prompt builder, Gemini 4 REST adapter (`MINIMAL -> LOW` / plain-JSON fallback), `tmto:activityLog` (`<= 60`), `tmto:activeRun`, and Vitest suites.
-- [ ] **Wave 2 Manifest & Background (`v0.2.0`):** Update `wxt.config.ts` (`sidePanel`, `bookmarks`, `alarms`, `Alt+Shift+G`, zero `<all_urls>`, zero OAuth/`identity`, zero `default_popup`), configure `openPanelOnActionClick: true`, `openerTabId` inheritance + `tmto:looseTabWindow` guard, and `tmto:syncFlush` alarm.
-- [ ] **Wave 2 Storage, Bookmarks & Ops:** Implement `virtualTreeStore.ts`, `syncStore.ts` (`<= 7,600 B` UTF-8 chunks, `30s` debounce), `bookmarkStore.ts` (`TMTO Saved`), `virtualTreeOps.ts`, `crossSourceMatcher.ts`, `undoReopen.ts`, and `icons.ts` with Vitest unit suites.
-- [ ] **Wave 2 Left Side Panel UI:** Implement `entrypoints/sidepanel/` (`index.html`, `styles.css`, `panelState.ts`, `treeView.ts`, `settingsView.ts`, `main.ts`) and verify `390px` / `900px` / `1440px` matrix (`0px` overflow, zero console errors).
+- [ ] **Wave 2 / 2B Manifest & Background (`v0.2.0`):** Update `wxt.config.ts` (`sidePanel`, `bookmarks`, `alarms`, `favicon`, `Alt+Shift+G`, zero `<all_urls>`, zero OAuth/`identity`, zero `default_popup`), configure `openPanelOnActionClick: true`, `openerTabId` inheritance + `tmto:looseTabWindow` guard, and `tmto:syncFlush` alarm.
+- [ ] **Wave 2 / 2B Storage, Bookmarks & Ops:** Implement `virtualTreeStore.ts`, `syncStore.ts` (`<= 7,600 B` UTF-8 chunks, `30s` debounce), `bookmarkStore.ts` (`TMTO Saved`), `virtualTreeOps.ts` (including `tmto:closeTab`), `crossSourceMatcher.ts`, `undoReopen.ts` (`wave2-close-tab`), `icons.ts`, `favicon.ts`, and `toastTimer.ts` with Vitest unit suites.
+- [ ] **Wave 2 / 2B Left Side Panel UI:** Implement `entrypoints/sidepanel/` (`index.html`, `styles.css` with CR2023 `color-scheme: light dark`, `panelState.ts`, `treeView.ts`, `settingsView.ts`, `main.ts`) and verify `390px` / `900px` / `1440px` matrix (`0px` overflow, zero console errors).
 - [ ] **Deferred Waves:** Scope `optional_host_permissions: ["<all_urls>"]`, `captureVisibleTab`, and `nanoAdapter.ts` to **Wave 4**, and `correctionTracker.ts` to **Wave 5**.

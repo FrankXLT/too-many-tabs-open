@@ -38,6 +38,7 @@ export interface PanelData {
 export interface TreeCallbacks {
   onFocusTab: (tabId: number, windowId: number) => void;
   onCloseTab: (tabId: number) => void;
+  onToggleMute: (tabId: number, nextMuted: boolean) => void;
   onToggleCategory: (categoryKey: string) => void;
   onToggleSubgroup: (subgroupId: string) => void;
   onSplitCategory: (categoryKey: string) => void;
@@ -129,6 +130,7 @@ function buildCurrentTabItems(
       tabId: t.id, windowId: t.windowId, index: t.index,
       title: t.title || t.url || 'Untitled', url: t.url || t.pendingUrl || '',
       favIconUrl: t.favIconUrl, active: Boolean(t.active), audible: Boolean(t.audible),
+      muted: Boolean(t.mutedInfo?.muted),
       pinned: Boolean(t.pinned), protected: isTabProtected(t, taxonomy.protectedTabs),
       assignedBy: winState?.assignments[String(t.id)]?.assignedBy,
     }));

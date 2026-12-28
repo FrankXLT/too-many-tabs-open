@@ -60,6 +60,7 @@ export type UndoSnapshotKind =
   | 'wave2-organize'
   | 'wave2-split'
   | 'wave2-dissolve'
+  | 'wave2-close-tab'
   | 'wave2-close-group'
   | 'wave2-save-close'
   | 'wave2-move'
@@ -153,6 +154,7 @@ export interface PanelTabItem {
   favIconUrl?: string;
   active: boolean;
   audible: boolean;
+  muted: boolean;
   pinned: boolean;
   protected: boolean;
   assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark';

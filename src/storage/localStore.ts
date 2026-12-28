@@ -104,15 +104,21 @@ function createSerialQueue() {
 
 const enqueueSecretsOp = createSerialQueue();
 const runMutationLockOp = createSerialQueue();
+const enqueueUndoOp = createSerialQueue();
 
-function runSecretsOp<T>(fn: () => Promise<T>): Promise<T> {
-  return enqueueSecretsOp(async () => {
-    if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
-      return navigator.locks.request('tmto:secrets', fn);
-    }
-    return fn();
-  });
+function withBrowserLock<T>(
+  enqueue: <U>(fn: () => Promise<U>) => Promise<U>,
+  lockName: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return enqueue(async () =>
+    typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function'
+      ? navigator.locks.request(lockName, fn)
+      : fn(),
+  );
 }
+const runSecretsOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueSecretsOp, 'tmto:secrets', fn);
+const runUndoOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueUndoOp, 'tmto:undoStack', fn);
 
 /** Reads `tmto:taxonomy` and parses it while preserving unknown fields verbatim. */
 export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
@@ -397,7 +403,7 @@ export async function replaceProvenance(next: Record<string, ProvenanceEntry>): 
 
 const VALID_UNDO_KINDS = new Set<string>([
   'wave1-group', 'wave2-organize', 'wave2-split', 'wave2-dissolve',
-  'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split',
+  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split',
 ]);
 
 function isUndoSnapshot(value: unknown): value is UndoSnapshot {
@@ -417,82 +423,69 @@ function isUndoSnapshot(value: unknown): value is UndoSnapshot {
 export async function peekUndoStack(): Promise<UndoSnapshot[]> {
   const stored = await chrome.storage.session.get(STORAGE_KEYS.session.undoStack);
   const raw = stored[STORAGE_KEYS.session.undoStack];
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  return raw.filter(isUndoSnapshot);
+  return Array.isArray(raw) ? raw.filter(isUndoSnapshot) : [];
 }
 
 /** Appends a newest snapshot and trims oldest FIFO so length stays `<= UNDO_STACK_MAX`. */
 export async function pushUndoSnapshot(snapshot: UndoSnapshot): Promise<UndoSnapshot[]> {
-  const stack = await peekUndoStack();
-  const combined = [...stack, snapshot];
-  const trimmed =
-    combined.length > UNDO_STACK_MAX
-      ? combined.slice(combined.length - UNDO_STACK_MAX)
-      : combined;
-  await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: trimmed });
-  return trimmed;
+  return runUndoOp(async () => {
+    const stack = await peekUndoStack();
+    const combined = [...stack, snapshot];
+    const trimmed = combined.length > UNDO_STACK_MAX ? combined.slice(combined.length - UNDO_STACK_MAX) : combined;
+    await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: trimmed });
+    return trimmed;
+  });
 }
 
 /** Removes and returns the newest Undo snapshot, or `null` if the stack is empty. */
 export async function popUndoSnapshot(): Promise<UndoSnapshot | null> {
-  const stack = await peekUndoStack();
-  if (stack.length === 0) {
-    return null;
-  }
-  const popped = stack[stack.length - 1] ?? null;
-  const nextStack = stack.slice(0, -1);
-  await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: nextStack });
-  return popped;
+  return runUndoOp(async () => {
+    const stack = await peekUndoStack();
+    if (stack.length === 0) return null;
+    const popped = stack[stack.length - 1] ?? null;
+    await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: stack.slice(0, -1) });
+    return popped;
+  });
+}
+
+/** Replaces the top Undo snapshot in place if the stack is non-empty. */
+export async function replaceTopUndoSnapshot(next: UndoSnapshot): Promise<void> {
+  return runUndoOp(async () => {
+    const stack = await peekUndoStack();
+    if (stack.length === 0) return;
+    await chrome.storage.session.set({ [STORAGE_KEYS.session.undoStack]: [...stack.slice(0, -1), next] });
+  });
 }
 
 async function tryAcquireMutationLock(ttlMs: number): Promise<string | null> {
   const stored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
   const raw = stored[STORAGE_KEYS.session.mutationLock];
   const now = Date.now();
-  if (
-    isPlainObject(raw) &&
-    typeof raw.token === 'string' &&
-    raw.token.length > 0 &&
-    typeof raw.expiresAt === 'number' &&
-    raw.expiresAt > now
-  ) {
-    return null;
-  }
+  if (isPlainObject(raw) && typeof raw.token === 'string' && raw.token.length > 0 && typeof raw.expiresAt === 'number' && raw.expiresAt > now) return null;
   const token = generateUuid();
-  const lock: MutationLock = {
-    token,
-    expiresAt: now + ttlMs,
-  };
+  const lock: MutationLock = { token, expiresAt: now + ttlMs };
   await chrome.storage.session.set({ [STORAGE_KEYS.session.mutationLock]: lock });
   const verifyStored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
   const verified = verifyStored[STORAGE_KEYS.session.mutationLock];
-  if (!isPlainObject(verified) || verified.token !== token) {
-    return null;
-  }
+  if (!isPlainObject(verified) || verified.token !== token) return null;
   return token;
 }
 
+const runMutationLockGuard = <T>(fn: () => Promise<T>): Promise<T> =>
+  withBrowserLock(runMutationLockOp, 'tmto:mutationLock', fn);
+
 /** Acquires the short-lived session mutation lock if unheld or expired. */
-export async function acquireMutationLock(
-  ttlMs: number = MUTATION_LOCK_TTL_MS,
-): Promise<string | null> {
-  return runMutationLockOp(async () => {
-    if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
-      return navigator.locks.request('tmto:mutationLock', async () =>
-        tryAcquireMutationLock(ttlMs),
-      );
-    }
-    return tryAcquireMutationLock(ttlMs);
-  });
+export async function acquireMutationLock(ttlMs: number = MUTATION_LOCK_TTL_MS): Promise<string | null> {
+  return runMutationLockGuard(() => tryAcquireMutationLock(ttlMs));
 }
 
 /** Releases the session mutation lock only if the stored token matches. */
 export async function releaseMutationLock(token: string): Promise<void> {
-  const stored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
-  const raw = stored[STORAGE_KEYS.session.mutationLock];
-  if (isPlainObject(raw) && raw.token === token) {
-    await chrome.storage.session.remove(STORAGE_KEYS.session.mutationLock);
-  }
+  return runMutationLockGuard(async () => {
+    const stored = await chrome.storage.session.get(STORAGE_KEYS.session.mutationLock);
+    const raw = stored[STORAGE_KEYS.session.mutationLock];
+    if (isPlainObject(raw) && raw.token === token) {
+      await chrome.storage.session.remove(STORAGE_KEYS.session.mutationLock);
+    }
+  });
 }

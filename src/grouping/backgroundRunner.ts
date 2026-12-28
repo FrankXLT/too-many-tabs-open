@@ -8,7 +8,7 @@ import { isPlainObject } from '../storage/envelope';
 import { commitVerifiedModelsIfKeyMatches, getSecrets, peekUndoStack } from '../storage/localStore';
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, syncTaxonomyToCloud } from '../storage/syncStore';
 import { getVirtualTree } from '../storage/virtualTreeStore';
-import { closeVirtualGroup, saveAndCloseVirtualGroup, undoLastAction } from './undoReopen';
+import { closeSingleTab, closeVirtualGroup, saveAndCloseVirtualGroup, undoLastAction } from './undoReopen';
 import {
   dissolveSubgroupUp, moveTabToTarget, openLooseTab, openTabsFromOtherDevice, organizeVirtualWindows,
   pullTabsFromOtherWindow, renameSubgroup, restoreAndClearBookmarkBundle, restoreBookmarkItemToTree,
@@ -240,6 +240,16 @@ async function handleActiveRunMessage(raw: Record<string, unknown>, type: string
   return null;
 }
 
+async function executeCloseTab(raw: Record<string, unknown>): Promise<BackgroundResponse<unknown>> {
+  const windowId = parseWindowId(raw.windowId), tabId = parseTabId(raw.tabId);
+  if (windowId === undefined || tabId === undefined) return invalidReq('Invalid closeTab parameters.');
+  return runInstantOp(async () => {
+    const res = await closeSingleTab(windowId, tabId);
+    if (res.closedCount > 0) await safeLog(res.undoLabel || 'Closed blank tab.', 'info');
+    return { ok: true, data: res };
+  });
+}
+
 async function handleInstantTreeMessage(raw: Record<string, unknown>, type: string): Promise<BackgroundResponse<unknown> | null> {
   if (type === 'tmto:dissolveSubgroup') {
     const windowId = parseWindowId(raw.windowId), subgroupId = parseReqStr(raw.subgroupId);
@@ -265,6 +275,7 @@ async function handleInstantTreeMessage(raw: Record<string, unknown>, type: stri
     }
     return runInstantOp(async () => { await moveTabToTarget(windowId, tabId, categoryKey, subgroupId, targetIndex); return { ok: true, data: { moved: true } }; });
   }
+  if (type === 'tmto:closeTab') return executeCloseTab(raw);
   if (type === 'tmto:ungroupNativeStrip' || type === 'tmto:openLooseTab') {
     const windowId = parseWindowId(raw.windowId);
     if (windowId === undefined) return invalidReq('Invalid windowId.');

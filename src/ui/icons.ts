@@ -7,7 +7,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 type SvgPrimitive =
   | { readonly tag: 'path'; readonly d: string }
-  | { readonly tag: 'circle'; readonly cx: number; readonly cy: number; readonly r: number };
+  | { readonly tag: 'circle'; readonly cx: number; readonly cy: number; readonly r: number }
+  | { readonly tag: 'ellipse'; readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number };
 
 const GEAR_OUTER_PATH =
   'M6.89 3.38L7.06 1.72A6.35 6.35 0 0 1 8.94 1.72L9.11 3.38' +
@@ -38,6 +39,11 @@ function createIconSvg(primitives: readonly SvgPrimitive[], className?: string):
     const node = document.createElementNS(SVG_NS, primitive.tag);
     if (primitive.tag === 'path') {
       node.setAttribute('d', primitive.d);
+    } else if (primitive.tag === 'ellipse') {
+      node.setAttribute('cx', String(primitive.cx));
+      node.setAttribute('cy', String(primitive.cy));
+      node.setAttribute('rx', String(primitive.rx));
+      node.setAttribute('ry', String(primitive.ry));
     } else {
       node.setAttribute('cx', String(primitive.cx));
       node.setAttribute('cy', String(primitive.cy));
@@ -156,6 +162,29 @@ export function createAudioIcon(className?: string): SVGSVGElement {
     [
       { tag: 'path', d: 'M3 6.5h2.25L8.25 4v8L5.25 9.5H3z' },
       { tag: 'path', d: 'M10.5 5.75a3.2 3.2 0 0 1 0 4.5' },
+    ],
+    className,
+  );
+}
+
+/** Muted speaker icon with crisp diagonal mute slash. */
+export function createMutedAudioIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'path', d: 'M3 6.5h2.25L8.25 4v8L5.25 9.5H3z' },
+      { tag: 'path', d: 'M10.25 6.25l3.5 3.5M13.75 6.25l-3.5 3.5' },
+    ],
+    className,
+  );
+}
+
+/** Monochrome wireframe globe fallback icon replacing grey letter-circle avatars. */
+export function createGlobeIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      { tag: 'circle', cx: 8, cy: 8, r: 5.5 },
+      { tag: 'ellipse', cx: 8, cy: 8, rx: 2.4, ry: 5.5 },
+      { tag: 'path', d: 'M2.75 8h10.5' },
     ],
     className,
   );

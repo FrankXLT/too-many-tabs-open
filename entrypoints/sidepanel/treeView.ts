@@ -5,15 +5,17 @@
 import { GROUP_TITLE_MIN_LEN, TAB_GROUP_COLOR_HEX } from '../../src/config/constants';
 import { filterCrossSourceMatches, matchesSearchQuery } from '../../src/grouping/crossSourceMatcher';
 import type {
-  CategoryEntry, CrossSourceCategoryMatches, OtherDeviceTabMatch,
+  CategoryEntry, CrossSourceCategoryMatches,
   PanelTabItem, SavedBookmarkBundle, TabGroupColor, VirtualSubgroup,
 } from '../../src/models/types';
+import { resolveFaviconCandidates } from '../../src/ui/favicon';
 import {
   createAudioIcon, createChevronIcon, createCloseXIcon,
-  createDissolveUpIcon, createSaveCloseBookmarkIcon, createSplitForkIcon,
+  createDissolveUpIcon, createGlobeIcon, createMutedAudioIcon,
+  createSaveCloseBookmarkIcon, createSplitForkIcon,
 } from '../../src/ui/icons';
 import {
-  createEl, getHostnameInitial,
+  createEl,
   type CrossSourceCallbacks, type PanelData, type TreeCallbacks,
 } from './panelState';
 
@@ -30,11 +32,13 @@ interface CategoryRenderBucket {
   subgroups: Array<{ subgroup: VirtualSubgroup; tabs: PanelTabItem[] }>;
   visibleCount: number; totalOpenCount: number;
 }
-interface CsRowItem { key: string; title: string; subtitle: string | null; tooltip: string; actionLabel: string; onAction: () => void }
+interface CsRowItem {
+  key: string; title: string; url: string; favIconUrl?: string;
+  subtitle: string | null; tooltip: string; actionLabel: string; onAction: () => void;
+}
 
 let activeDrag: DragPayload | null = null;
 
-const isSafeFaviconUrl = (url?: string): url is string => typeof url === 'string' && /^(?:https?:\/\/|data:image\/)/i.test(url);
 const getSafeHost = (url: string): string => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
 function getSelectionSet(map: Map<string, Set<string>>, scopeKey: string): Set<string> {
@@ -112,12 +116,26 @@ function wireHeaderDropTarget(el: HTMLElement, categoryKey: string | null, subgr
   });
 }
 
-function createFaviconNode(tab: PanelTabItem): HTMLElement {
-  const fallback = (): HTMLSpanElement => createEl('span', 'favicon-fallback', getHostnameInitial(tab.url, tab.title));
-  if (!isSafeFaviconUrl(tab.favIconUrl)) return fallback();
-  const img = createEl('img', 'tab-favicon');
-  Object.assign(img, { src: tab.favIconUrl, alt: '', width: 16, height: 16, loading: 'lazy', referrerPolicy: 'no-referrer' });
-  img.addEventListener('error', () => img.replaceWith(fallback()), { once: true });
+function createFaviconElement(
+  pageUrl: string, fallbackFavIconUrl: string | undefined, size: 14 | 16,
+): HTMLElement | SVGSVGElement {
+  const globeClass = size === 14 ? 'favicon-globe cs-favicon' : 'favicon-globe';
+  const candidates = resolveFaviconCandidates(pageUrl, fallbackFavIconUrl, 32);
+  let idx = 0;
+  const firstSrc = candidates[idx++];
+  if (!firstSrc) return createGlobeIcon(globeClass);
+  const img = createEl('img', size === 14 ? 'tab-favicon cs-favicon' : 'tab-favicon');
+  img.alt = '';
+  img.width = size;
+  img.height = size;
+  img.loading = 'lazy';
+  img.referrerPolicy = 'no-referrer';
+  img.src = firstSrc;
+  img.addEventListener('error', () => {
+    const nextSrc = candidates[idx++];
+    if (nextSrc) img.src = nextSrc;
+    else img.replaceWith(createGlobeIcon(globeClass));
+  });
   return img;
 }
 
@@ -159,18 +177,22 @@ function renderTabRow(tab: PanelTabItem, categoryKey: string | null, subgroupId:
   const host = getSafeHost(tab.url);
   const titleEl = createEl('span', 'tab-title', label);
   titleEl.title = host ? `${label} — ${host}` : label;
-  row.append(createFaviconNode(tab), titleEl);
-  if (tab.audible) {
-    const audio = createEl('span', 'audio-icon');
-    audio.title = 'Playing audio';
-    audio.setAttribute('aria-label', 'Playing audio');
-    audio.appendChild(createAudioIcon());
-    row.appendChild(audio);
+  row.append(createFaviconElement(tab.url, tab.favIconUrl, 16), titleEl);
+  if (tab.audible || tab.muted) {
+    const audioLabel = tab.muted ? 'Unmute tab' : 'Mute tab';
+    row.appendChild(createIconBtn(
+      tab.muted ? createMutedAudioIcon() : createAudioIcon(),
+      tab.muted ? 'audio-btn is-muted' : 'audio-btn',
+      audioLabel, audioLabel,
+      () => treeCb.onToggleMute(tab.tabId, !tab.muted),
+    ));
   }
   row.appendChild(createIconBtn(createCloseXIcon(), 'tab-close-btn', 'Close tab', `Close ${label}`, () => treeCb.onCloseTab(tab.tabId)));
   row.addEventListener('click', () => treeCb.onFocusTab(tab.tabId, tab.windowId));
   row.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
-  row.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); treeCb.onCloseTab(tab.tabId); } });
+  row.addEventListener('auxclick', (e) => {
+    if (e.button === 1) { e.preventDefault(); e.stopPropagation(); treeCb.onCloseTab(tab.tabId); }
+  });
   wireTabDragEvents(row, tab, categoryKey, subgroupId, treeCb);
   return row;
 }
@@ -253,15 +275,22 @@ function renderCsGroup(
     chk.setAttribute('aria-label', `Select ${item.title}`);
     chk.addEventListener('change', () => { if (chk.checked) sel.add(item.key); else sel.delete(item.key); sync(); });
 
-    const titleEl = createEl('span', 'cs-item-title');
-    titleEl.title = item.tooltip;
-    titleEl.appendChild(document.createTextNode(item.title));
+    const titleBtn = createEl('button', 'cs-item-title');
+    titleBtn.type = 'button';
+    titleBtn.title = item.tooltip;
+    titleBtn.appendChild(document.createTextNode(item.title));
     if (item.subtitle) {
       const subSpan = createEl('span', '', ` · ${item.subtitle}`);
       Object.assign(subSpan.style, { color: 'var(--text-muted)', fontSize: '11px' });
-      titleEl.appendChild(subSpan);
+      titleBtn.appendChild(subSpan);
     }
-    row.append(chk, titleEl, makeActionBtn(item.actionLabel, item.onAction));
+    titleBtn.addEventListener('click', item.onAction);
+    row.append(
+      chk,
+      createFaviconElement(item.url, item.favIconUrl, 14),
+      titleBtn,
+      makeActionBtn(item.actionLabel, item.onAction),
+    );
     section.appendChild(row);
   }
   sync();
@@ -269,10 +298,11 @@ function renderCsGroup(
 }
 
 function csRow(
-  key: string, title: string, url: string, subtitle: string | null, actionLabel: string, onAction: () => void,
+  key: string, title: string, url: string, favIconUrl: string | undefined,
+  subtitle: string | null, actionLabel: string, onAction: () => void,
 ): CsRowItem {
   const host = getSafeHost(url);
-  return { key, title, subtitle, tooltip: host ? `${title} — ${host}` : title, actionLabel, onAction };
+  return { key, title, url, favIconUrl, subtitle, tooltip: host ? `${title} — ${host}` : title, actionLabel, onAction };
 }
 
 function groupByKey<T>(items: readonly T[], getKey: (item: T) => string): Map<string, T[]> {
@@ -296,33 +326,34 @@ function renderCrossSourceSections(
       const ids = tabs.filter((t) => sel.has(String(t.tabId))).map((t) => t.tabId);
       csCb.onPullTabs(ids.length > 0 ? ids : tabs.map((t) => t.tabId), catKey);
     });
-    const rows = tabs.map((t) => csRow(String(t.tabId), t.title, t.url, getSafeHost(t.url) || null, 'Pull here', () => csCb.onPullTabs([t.tabId], catKey)));
+    const rows = tabs.map((t) => csRow(String(t.tabId), t.title, t.url, t.favIconUrl, getSafeHost(t.url) || null, 'Pull here', () => csCb.onPullTabs([t.tabId], catKey)));
     renderCsGroup(container, winLabel, sel, rows, [bulkBtn], (n) => { bulkBtn.textContent = n > 0 ? `Pull selected (${n})` : 'Pull all'; });
   }
-  for (const [devKey, tabs] of groupByKey(matches.otherDeviceTabs, (t) => `${t.deviceId}\0${t.deviceLabel}`)) {
+  for (const [, tabs] of groupByKey(matches.otherDeviceTabs, (t) => `${t.deviceId}\0${t.deviceLabel}`)) {
     const first = tabs[0];
     if (!first) continue;
-    const sel = getSelectionSet(options.selectedCheckboxes, `dev:${catKey}:${devKey}`);
-    const itemKey = (t: OtherDeviceTabMatch, i: number): string => `${i}:${t.url}`;
-    const openSelBtn = makeActionBtn('Open selected', () => {
-      const picked = tabs.filter((t, i) => sel.has(itemKey(t, i))).map(({ title, url, subgroupTitle }) => ({ title, url, subgroupTitle }));
-      if (picked.length > 0) csCb.onOpenDeviceTabs(picked, catKey);
+    const sel = getSelectionSet(options.selectedCheckboxes, `dev:${catKey}:${first.deviceId}`);
+    const urlCounts = new Map<string, number>();
+    const rowKeys = tabs.map((t) => {
+      const occ = urlCounts.get(t.url) ?? 0;
+      urlCounts.set(t.url, occ + 1);
+      return `${t.url}#${occ}`;
     });
-    const openAllBtn = makeActionBtn('Open all', () => csCb.onOpenDeviceTabs(tabs.map(({ title, url, subgroupTitle }) => ({ title, url, subgroupTitle })), catKey));
-    const rows = tabs.map((t, i) => csRow(itemKey(t, i), t.title, t.url, t.subgroupTitle, 'Open here', () => csCb.onOpenDeviceTabs([{ title: t.title, url: t.url, subgroupTitle: t.subgroupTitle }], catKey)));
-    renderCsGroup(container, first.deviceLabel, sel, rows, [openSelBtn, openAllBtn], (n) => {
-      openSelBtn.disabled = n === 0;
-      openSelBtn.style.opacity = n === 0 ? '0.45' : '';
+    const bulkBtn = makeActionBtn('Open all', () => {
+      const picked = tabs.filter((_, i) => sel.has(rowKeys[i]!)).map(({ title, url, subgroupTitle }) => ({ title, url, subgroupTitle }));
+      csCb.onOpenDeviceTabs(picked.length > 0 ? picked : tabs.map(({ title, url, subgroupTitle }) => ({ title, url, subgroupTitle })), catKey);
     });
+    const rows = tabs.map((t, i) => csRow(rowKeys[i]!, t.title, t.url, undefined, t.subgroupTitle, 'Open here', () => csCb.onOpenDeviceTabs([{ title: t.title, url: t.url, subgroupTitle: t.subgroupTitle }], catKey)));
+    renderCsGroup(container, first.deviceLabel, sel, rows, [bulkBtn], (n) => { bulkBtn.textContent = n > 0 ? `Open selected (${n})` : 'Open all'; });
   }
   for (const bundle of matches.savedBundles as SavedBookmarkBundle[]) {
-    const sel = getSelectionSet(options.selectedCheckboxes, `bm:${bundle.folderId}`);
+    const sel = getSelectionSet(options.selectedCheckboxes, `bm:${catKey}:${bundle.folderId}`);
     const bulkBtn = makeActionBtn('Restore and clear', () => {
       const ids = bundle.items.filter((i) => sel.has(i.bookmarkId)).map((i) => i.bookmarkId);
-      csCb.onRestoreAndClear(bundle.folderId, catKey, ids.length > 0 ? ids : undefined);
+      csCb.onRestoreAndClear(bundle.folderId, catKey, ids.length > 0 ? ids : bundle.items.map((i) => i.bookmarkId));
     });
-    const rows = bundle.items.map((item) => csRow(item.bookmarkId, item.title, item.url, null, 'Restore', () => csCb.onRestoreItem(item.bookmarkId, catKey, null)));
-    renderCsGroup(container, `Saved · ${bundle.title}`, sel, rows, [bulkBtn], () => {});
+    const rows = bundle.items.map((item) => csRow(item.bookmarkId, item.title, item.url, undefined, null, 'Restore', () => csCb.onRestoreItem(item.bookmarkId, catKey, null)));
+    renderCsGroup(container, `Saved · ${bundle.title}`, sel, rows, [bulkBtn], (n) => { bulkBtn.textContent = n > 0 ? `Restore selected (${n})` : 'Restore and clear'; });
   }
 }
 
@@ -368,18 +399,12 @@ function renderCategorySection(
   return section;
 }
 
-function renderUngroupedSection(tabs: PanelTabItem[], treeCb: TreeCallbacks): HTMLDivElement {
-  const section = createEl('div', 'group-section');
-  const header = createEl('div', 'group-header');
-  const swatch = createEl('span', 'group-swatch');
-  swatch.style.backgroundColor = TAB_GROUP_COLOR_HEX.grey;
-  header.append(swatch, createEl('span', 'group-title', 'Ungrouped'), createEl('span', 'group-count', String(tabs.length)));
-  wireHeaderDropTarget(header, null, null, treeCb);
-  wireHeaderDropTarget(section, null, null, treeCb);
-  const body = createEl('div', 'group-body');
-  for (const tab of tabs) body.appendChild(renderTabRow(tab, null, null, treeCb));
-  section.append(header, body);
-  return section;
+function renderLooseTabsZone(tabs: PanelTabItem[], treeCb: TreeCallbacks): HTMLDivElement {
+  const zone = createEl('div', 'loose-tabs-zone');
+  zone.dataset.dropZone = 'loose';
+  wireHeaderDropTarget(zone, null, null, treeCb);
+  for (const tab of tabs) zone.appendChild(renderTabRow(tab, null, null, treeCb));
+  return zone;
 }
 
 export function renderMainTree(
@@ -418,7 +443,8 @@ export function renderMainTree(
   }
 
   let visibleOpenTabs = ungroupedTabs.length;
-  if (ungroupedTabs.length > 0) container.appendChild(renderUngroupedSection(ungroupedTabs, treeCb));
+  const looseZone = renderLooseTabsZone(ungroupedTabs, treeCb);
+  if (ungroupedTabs.length > 0) container.appendChild(looseZone);
 
   const collapsedSet = new Set(winState?.collapsedCategories ?? []);
   for (const cat of data.taxonomy.categories) {
@@ -434,6 +460,7 @@ export function renderMainTree(
     };
     container.appendChild(renderCategorySection(bucket, filterCrossSourceMatches(raw, query, cat.label), query.length === 0 && collapsedSet.has(cat.categoryKey), options, treeCb, csCb));
   }
+  if (ungroupedTabs.length === 0 && visibleOpenTabs > 0) container.prepend(looseZone);
   emptyEl.hidden = visibleOpenTabs > 0;
   return visibleOpenTabs;
 }
