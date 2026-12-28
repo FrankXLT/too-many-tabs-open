@@ -1,7 +1,7 @@
 /**
  * Pure DOM renderer for the Side Panel Bookmarks tab: Saved and Unloaded Groups
  * (TMTO Saved Bundles + Recently Closed Windows) and the Chrome Bookmarks Tree
- * with inline folder actions and pinned "Always → Category" tags.
+ * with inline folder actions and pinned "→ Category" tags.
  */
 import { filterBookmarkRoots } from '../../src/bookmarks/bookmarkTree';
 import { CLOSED_WINDOWS_MAX } from '../../src/config/constants';
@@ -292,7 +292,7 @@ function renderBookmarkLeaf(leaf: ChromeBookmarkLeafNode, ctx: RenderContext): H
   if (match?.rule.pinned) {
     const targetCat = ctx.categories.byKey.get(match.rule.categoryKey);
     if (targetCat) {
-      const tag = createEl('span', 'bm-always-tag', `Always → ${targetCat.label}`);
+      const tag = createEl('span', 'bm-always-tag', `→ ${targetCat.label}`);
       tag.dataset.groupColor = targetCat.color; tag.title = `Always opens in ${targetCat.label}`;
       btn.appendChild(tag);
     }
@@ -319,17 +319,18 @@ function buildFolderActions(folder: ChromeBookmarkFolderNode, pickerOpen: boolea
   return actions;
 }
 
-function renderFolderNode(folder: ChromeBookmarkFolderNode, ctx: RenderContext): HTMLDivElement {
+function renderFolderNode(folder: ChromeBookmarkFolderNode, ctx: RenderContext, isSystemRoot = false): HTMLDivElement {
   const { state } = ctx.options;
   const folderTitle = folder.title || 'Untitled folder';
   const expanded = ctx.isSearching || !state.collapsedFolderIds.has(folder.id);
-  const hasDirect = folder.directBookmarkCount > 0;
-  const pickerOpen = hasDirect && state.expandedPickerFolderId === folder.id;
+  const isActionable = !isSystemRoot && folder.directBookmarkCount > 0;
+  const pickerOpen = isActionable && state.expandedPickerFolderId === folder.id;
 
   const wrapper = createEl('div', 'bm-folder');
   wrapper.dataset.folderId = folder.id;
   const row = createEl('div', 'bm-folder-row');
   row.dataset.folderId = folder.id; row.dataset.pickerOpen = String(pickerOpen);
+  if (isSystemRoot) row.dataset.systemRoot = 'true';
 
   const toggle = createEl('button', 'bm-folder-toggle');
   toggle.type = 'button'; toggle.setAttribute('aria-expanded', String(expanded));
@@ -349,7 +350,7 @@ function renderFolderNode(folder: ChromeBookmarkFolderNode, ctx: RenderContext):
   toggle.addEventListener('click', (e) => { e.stopPropagation(); toggleCollapse(); });
   row.addEventListener('click', (e) => { if (!(e.target instanceof Element && e.target.closest('.bm-folder-actions'))) toggleCollapse(); });
   row.append(toggle, createEl('span', 'bm-count-badge', String(folder.totalBookmarkCount)));
-  if (hasDirect) row.appendChild(buildFolderActions(folder, pickerOpen, ctx));
+  if (isActionable) row.appendChild(buildFolderActions(folder, pickerOpen, ctx));
   wrapper.appendChild(row);
   if (pickerOpen) wrapper.appendChild(renderCategoryPicker(folder, ctx));
   if (expanded && folder.children.length > 0) {
@@ -366,7 +367,8 @@ function renderBookmarksSection(ctx: RenderContext): HTMLElement {
   const rootFolders = filteredRoots.map(rootToFolderNode);
   const totalCount = filteredRoots.reduce((sum, root) => sum + root.totalBookmarkCount, 0);
   const expanded = isSearching || !options.state.bookmarksSectionCollapsed;
-  if (options.state.expandedPickerFolderId !== null && (!expanded || !findActionableFolder(rootFolders, options.state.expandedPickerFolderId))) {
+  const userFolders = rootFolders.flatMap((root) => root.children.filter((c): c is { kind: 'folder' } & ChromeBookmarkFolderNode => c.kind === 'folder'));
+  if (options.state.expandedPickerFolderId !== null && (!expanded || !findActionableFolder(userFolders, options.state.expandedPickerFolderId))) {
     options.state.expandedPickerFolderId = null;
   }
   const { section, body } = createCollapsibleSection('bookmarks', 'Chrome Bookmarks Tree', totalCount, expanded, () => {
@@ -380,7 +382,7 @@ function renderBookmarksSection(ctx: RenderContext): HTMLElement {
   }
   for (const rootFolder of rootFolders) {
     const rootWrap = createEl('div', 'bm-root');
-    rootWrap.appendChild(renderFolderNode(rootFolder, ctx));
+    rootWrap.appendChild(renderFolderNode(rootFolder, ctx, true));
     body.appendChild(rootWrap);
   }
   return section;

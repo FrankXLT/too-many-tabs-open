@@ -244,7 +244,9 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
     expect(html).toMatch(/id="view-bookmarks"[^>]*\bhidden\b/);
     expect(html).toMatch(/id="rollup-bar"[\s\S]*?<span class="rollup-title">Other Windows and Devices<\/span>[\s\S]*?<\/aside>/);
     expect(bookmarksCss).not.toContain('!important');
-    for (const token of ['.bm-cat-picker', '.bm-always-tag', '.bm-folder-actions', ':focus-within', '@media (hover: none)']) expect(bookmarksCss).toContain(token);
+    expect(bookmarksCss).not.toContain('@media (hover: none)');
+    expect(bookmarksCss).not.toMatch(/\.bm-always-tag[^{]*\{[^}]*max-width:/);
+    for (const token of ['.bm-cat-picker', '.bm-always-tag', '.bm-folder-actions', ':focus-within', ':has(> .bm-folder-actions)']) expect(bookmarksCss).toContain(token);
   });
 });
 

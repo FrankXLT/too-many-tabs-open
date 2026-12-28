@@ -119,12 +119,9 @@
 .bm-folder-row:hover .bm-folder-actions,
 .bm-folder-row:focus-within .bm-folder-actions,
 .bm-folder-row[data-picker-open='true'] .bm-folder-actions { display: inline-flex; }
-.bm-folder-row:hover .bm-count-badge,
-.bm-folder-row:focus-within .bm-count-badge,
+.bm-folder-row:has(> .bm-folder-actions):hover .bm-count-badge,
+.bm-folder-row:has(> .bm-folder-actions):focus-within .bm-count-badge,
 .bm-folder-row[data-picker-open='true'] .bm-count-badge { display: none; }
-.bm-folder-row:hover .bm-always-tag,
-.bm-folder-row:focus-within .bm-always-tag,
-.bm-folder-row[data-picker-open='true'] .bm-always-tag { max-width: 72px; }
 
 .bm-leaf-row {
   position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; height: 28px; min-width: 0;
@@ -145,9 +142,9 @@
   color: var(--text-muted); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 18px;
 }
 
-/* Calm Auto-Sort rule indicator chip ("Always -> Category") */
+/* Calm Auto-Sort rule indicator chip ("→ Category") */
 .bm-always-tag {
-  flex: 0 0 auto; min-width: 0; max-width: 176px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 0 auto; white-space: nowrap;
   padding: 1px 6px; border-radius: 999px; background: var(--sub-fill, var(--surface-hover));
   color: var(--cat-sub-ink, var(--text-secondary)); box-shadow: inset 0 0 0 1px var(--sub-ring, var(--border));
   font-size: 10.5px; font-weight: 500; line-height: 16px;
@@ -195,15 +192,6 @@
   font-size: 12px; text-align: center; overflow-wrap: anywhere;
 }
 
-/* Touch / no-hover devices always show row action controls */
-@media (hover: none) {
-  .bm-folder-actions,
-  .bm-bundle-actions,
-  .bm-leaf-actions { display: inline-flex; }
-  .bm-folder-row .bm-count-badge,
-  .bm-bundle-header .bm-bundle-count { display: none; }
-}
-
 /* Transitions only when user has not requested reduced motion */
 @media (prefers-reduced-motion: no-preference) {
   .bm-section-header,
@@ -222,7 +210,6 @@
   .bm-bundle-actions,
   .bm-folder-actions { gap: 2px; }
   .bm-chip-btn { padding: 0 5px; font-size: 10.5px; }
-  .bm-always-tag { max-width: 108px; }
   .bm-domain { flex: 0 1 18%; }
   .bm-leaf-row:hover .bm-domain,
   .bm-leaf-row:focus-within .bm-domain { display: none; }
