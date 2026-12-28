@@ -51,6 +51,8 @@ export interface TreeCallbacks {
   onMoveTab: (
     tabId: number, categoryKey: string | null, subgroupId: string | null, targetIndex?: number,
   ) => void;
+  onReorderCategories: (orderedCategoryKeys: string[]) => void;
+  onReorderSubgroup: (subgroupId: string, targetCategoryKey: string, targetIndex: number) => void;
 }
 
 /** UI interaction callbacks for cross-window, cross-device, and bookmark sources. */
@@ -78,6 +80,46 @@ export function formatActivityTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/** Formats an ISO timestamp string as a concise relative time label. */
+export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
+  const date = new Date(iso);
+  const ts = date.getTime();
+  if (Number.isNaN(ts)) return '';
+  const diffMs = nowMs - ts;
+  if (diffMs < -60_000) {
+    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+  const diffSec = Math.max(0, Math.floor(diffMs / 1000));
+  if (diffSec < 45) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${Math.max(1, diffMin)}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+/** Splits an activity message into a bold summary and muted detail line. */
+export function splitActivityMessage(message: string): { summary: string; detail: string } {
+  const cleaned = message.trim().replace(/^\[\d{1,2}:\d{2}(?::\d{2})?[^\]]*\]\s*/, '').trim();
+  let bestIdx = -1;
+  let bestLen = 0;
+  for (const sep of [' — ', ': '] as const) {
+    const idx = cleaned.indexOf(sep);
+    if (idx > 0 && (bestIdx === -1 || idx < bestIdx)) { bestIdx = idx; bestLen = sep.length; }
+  }
+  if (bestIdx > 0) {
+    return { summary: cleaned.slice(0, bestIdx).trim(), detail: cleaned.slice(bestIdx + bestLen).trim() };
+  }
+  const parenIdx = /\)\.?$/.test(cleaned) ? cleaned.lastIndexOf(' (') : cleaned.indexOf(' (');
+  if (parenIdx <= 0) return { summary: cleaned, detail: '' };
+  return {
+    summary: cleaned.slice(0, parenIdx).trim(),
+    detail: cleaned.slice(parenIdx + 2).trim().replace(/\)\.?$/, '').trim(),
+  };
 }
 
 /** Extracts a single uppercase fallback monogram from a URL hostname or tab title. */

@@ -13,6 +13,7 @@ import {
   loadPanelData, sendBg, type CrossSourceCallbacks, type PanelData, type TreeCallbacks,
 } from './panelState';
 import { createSettingsController, type SettingsController } from './settingsView';
+import { getActiveTreeDrag, setTreeDragEndCallback } from './treeDragDrop';
 import { renderMainTree, renderRollupBar, type RenderTreeOptions } from './treeView';
 
 type OrganizeScope = 'window' | 'all';
@@ -38,7 +39,8 @@ function queryElements() {
     organizeMenu: reqEl<HTMLDivElement>('organize-menu'), btnUndo: reqEl<HTMLButtonElement>('btn-undo'),
     btnNewTab: reqEl<HTMLButtonElement>('btn-new-tab'), btnSettings: reqEl<HTMLButtonElement>('btn-settings'),
     nativeGroupsBanner: reqEl<HTMLDivElement>('native-groups-banner'), btnUngroupNative: reqEl<HTMLButtonElement>('btn-ungroup-native'),
-    searchIcon, searchInput: reqEl<HTMLInputElement>('search-input'), btnSearchClear: reqEl<HTMLButtonElement>('btn-search-clear'),
+    btnSearchToggle: reqEl<HTMLButtonElement>('btn-search-toggle'), searchOverlay: reqEl<HTMLDivElement>('search-overlay'),
+    searchIcon, searchInput: reqEl<HTMLInputElement>('search-input'), btnSearchClose: reqEl<HTMLButtonElement>('btn-search-close'),
     undoToast: reqEl<HTMLDivElement>('undo-toast'), undoToastText: reqEl<HTMLSpanElement>('undo-toast-text'),
     btnToastUndo: reqEl<HTMLButtonElement>('btn-toast-undo'), btnToastDismiss: reqEl<HTMLButtonElement>('btn-toast-dismiss'),
     viewTree: reqEl('view-tree'), treeContainer: reqEl<HTMLDivElement>('tree-container'),
@@ -59,13 +61,13 @@ interface PanelCtx {
 }
 
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
-const scopeLabel = (scope: OrganizeScope): string => (scope === 'all' ? 'Organize All Windows' : 'Organize Window');
+const scopeLabel = (scope: OrganizeScope): string => (scope === 'all' ? 'Organize All' : 'Organize');
 
 function injectStaticIcons(el: PanelElements): void {
   const pairs: Array<[HTMLElement, SVGSVGElement]> = [
     [el.btnUndo, createUndoIcon()], [el.btnOrganizeCaret, createCaretDownIcon()], [el.btnNewTab, createPlusIcon()],
-    [el.btnSettings, createGearIcon()], [el.btnSearchClear, createCloseXIcon()], [el.btnToastDismiss, createCloseXIcon()],
-    [el.btnSettingsBack, createBackArrowIcon()], [el.searchIcon, createSearchIcon()],
+    [el.btnSettings, createGearIcon()], [el.btnSearchToggle, createSearchIcon()], [el.searchIcon, createSearchIcon()],
+    [el.btnSearchClose, createCloseXIcon()], [el.btnToastDismiss, createCloseXIcon()], [el.btnSettingsBack, createBackArrowIcon()],
   ];
   for (const [host, icon] of pairs) host.replaceChildren(icon);
 }
@@ -75,8 +77,9 @@ function hideToast(ctx: PanelCtx, restoreFocus: boolean): void {
   const inside = ctx.el.undoToast.contains(document.activeElement);
   ctx.el.undoToast.hidden = true;
   if (!restoreFocus || !inside) return;
+  const fallback = ctx.el.searchOverlay.hidden ? ctx.el.btnSearchToggle : ctx.el.searchInput;
   const target = ctx.lastToastTrigger?.isConnected && !ctx.lastToastTrigger.closest('[hidden]')
-    ? ctx.lastToastTrigger : ctx.el.searchInput;
+    ? ctx.lastToastTrigger : fallback;
   target.focus();
 }
 
@@ -109,7 +112,9 @@ function applyScopeUi(ctx: PanelCtx): void {
 }
 
 function renderTreeAndRollup(ctx: PanelCtx, data: PanelData): void {
-  if (ctx.el.treeContainer.querySelector('.rename-input')) { ctx.pendingRefresh = true; return; }
+  if (ctx.el.treeContainer.querySelector('.rename-input') || getActiveTreeDrag() !== null) {
+    ctx.pendingRefresh = true; return;
+  }
   ctx.pendingRefresh = false;
   renderMainTree(ctx.el.treeContainer, ctx.el.emptyWindowState, data, ctx.renderOptions, ctx.treeCb, ctx.csCb);
   renderRollupBar(ctx.el.rollupBar, ctx.el.rollupCount, ctx.el.rollupContainer, data, ctx.renderOptions, ctx.csCb);
@@ -237,6 +242,10 @@ function buildTreeCallbacks(ctx: PanelCtx): TreeCallbacks {
     onMoveTab: (tabId, categoryKey, subgroupId, targetIndex) => withWin(ctx, (windowId) => runBgAction(ctx, {
       type: 'tmto:moveTab', windowId, tabId, categoryKey, subgroupId, ...(targetIndex !== undefined ? { targetIndex } : {}),
     }, () => null)),
+    onReorderCategories: (orderedCategoryKeys) => withWin(ctx, (windowId) =>
+      runBgAction(ctx, { type: 'tmto:reorderCategories', windowId, orderedCategoryKeys }, () => null)),
+    onReorderSubgroup: (subgroupId, targetCategoryKey, targetIndex) => withWin(ctx, (windowId) =>
+      runBgAction(ctx, { type: 'tmto:reorderSubgroup', windowId, subgroupId, targetCategoryKey, targetIndex }, () => null)),
   };
 }
 
@@ -317,19 +326,74 @@ const isEditableTarget = (node: EventTarget | null): boolean =>
     node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.tagName === 'SELECT' || node.isContentEditable
   );
 
+export interface ExpandingSearchHost {
+  el: Pick<PanelElements, 'searchOverlay' | 'btnSearchToggle' | 'searchInput' | 'btnSearchClose' | 'viewSettings'>;
+  renderOptions: Pick<RenderTreeOptions, 'searchQuery'>;
+  onSearchChange: () => void;
+}
+
+export function bindExpandingSearch(ctx: ExpandingSearchHost): { open: () => void; close: (clear: boolean, restoreFocus: boolean) => void } {
+  const { el } = ctx;
+  const hostWin = typeof window !== 'undefined' ? window : globalThis;
+  let blurTimer: ReturnType<typeof setTimeout> | null = null;
+  const cancelBlur = (): void => {
+    if (blurTimer !== null) { hostWin.clearTimeout(blurTimer); blurTimer = null; }
+  };
+  const open = (): void => {
+    cancelBlur();
+    el.searchOverlay.hidden = false;
+    el.btnSearchToggle.setAttribute('aria-expanded', 'true');
+    el.searchInput.focus();
+  };
+  const close = (clear: boolean, restoreFocus: boolean): void => {
+    cancelBlur();
+    if (clear) {
+      el.searchInput.value = '';
+      ctx.renderOptions.searchQuery = '';
+      ctx.onSearchChange();
+    }
+    el.searchOverlay.hidden = true;
+    el.btnSearchToggle.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) el.btnSearchToggle.focus();
+  };
+  el.btnSearchToggle.addEventListener('click', open);
+  el.searchInput.addEventListener('input', () => {
+    ctx.renderOptions.searchQuery = el.searchInput.value;
+    ctx.onSearchChange();
+  });
+  el.searchInput.addEventListener('focus', cancelBlur);
+  el.searchInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') { ev.preventDefault(); close(true, true); }
+  });
+  el.searchInput.addEventListener('blur', () => {
+    cancelBlur();
+    blurTimer = hostWin.setTimeout(() => {
+      blurTimer = null;
+      if (el.searchOverlay.hidden || el.searchOverlay.contains?.(document.activeElement) || document.activeElement === el.searchInput || document.activeElement === el.btnSearchClose) return;
+      if (el.searchInput.value.trim().length === 0) close(el.searchInput.value.length > 0 || ctx.renderOptions.searchQuery.length > 0, false);
+    }, 140);
+  });
+  el.btnSearchClose.addEventListener('mousedown', (ev) => { ev.preventDefault(); cancelBlur(); });
+  el.btnSearchClose.addEventListener('click', () => close(true, true));
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && el.viewSettings.hidden) {
+      e.preventDefault();
+      open();
+    }
+  });
+  return { open, close };
+}
+
 function bindTopAndToastControls(ctx: PanelCtx): void {
   const { el } = ctx;
   const setSettingsOpen = (open: boolean) => {
     el.viewTree.hidden = open;
     el.viewSettings.hidden = !open;
     el.btnSettings.setAttribute('aria-pressed', String(open));
-    (open ? el.btnSettingsBack : el.btnSettings).focus();
-  };
-  const applySearch = (focusInput: boolean) => {
-    ctx.renderOptions.searchQuery = el.searchInput.value;
-    el.btnSearchClear.hidden = el.searchInput.value.length === 0;
-    if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
-    if (focusInput) el.searchInput.focus();
+    if (!open) ctx.settingsCtrl.hideApiKey?.();
+    if (open) el.btnSettingsBack.focus();
+    else if (!el.searchOverlay.hidden && ctx.renderOptions.searchQuery.length > 0) el.searchInput.focus();
+    else el.btnSettings.focus();
   };
   el.btnUndo.addEventListener('click', () => { void handleUndo(ctx); });
   el.btnNewTab.addEventListener('click', () => withWin(ctx, (windowId) => runBgAction(ctx, { type: 'tmto:openLooseTab', windowId }, () => null)));
@@ -338,26 +402,23 @@ function bindTopAndToastControls(ctx: PanelCtx): void {
   el.btnUngroupNative.addEventListener('click', () => withWin(ctx, (windowId) => runBgAction<{ ungroupedCount: number }>(
     ctx, { type: 'tmto:ungroupNativeStrip', windowId }, (d) => ({ message: `Ungrouped ${plural(d.ungroupedCount, 'tab')}` }),
   )));
-  el.btnSearchClear.hidden = el.searchInput.value.length === 0;
-  el.searchInput.addEventListener('input', () => applySearch(false));
-  el.searchInput.addEventListener('keydown', (ev) => {
-    if (ev.key !== 'Escape' || el.searchInput.value.length === 0) return;
-    ev.preventDefault();
-    el.searchInput.value = '';
-    applySearch(false);
+  bindExpandingSearch({
+    el,
+    renderOptions: ctx.renderOptions,
+    onSearchChange: () => { if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData); },
   });
-  el.btnSearchClear.addEventListener('click', () => { el.searchInput.value = ''; applySearch(true); });
   el.viewTree.addEventListener('scroll', () => {
     el.topBar.classList.toggle('is-scrolled', el.viewTree.scrollTop > 0);
   }, { passive: true });
+  const flushPendingRefresh = () => {
+    if (!ctx.pendingRefresh || el.treeContainer.querySelector('.rename-input') || getActiveTreeDrag() !== null) return;
+    ctx.pendingRefresh = false;
+    if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
+  };
   el.treeContainer.addEventListener('focusout', () => {
-    if (!ctx.pendingRefresh) return;
-    queueMicrotask(() => {
-      if (!ctx.pendingRefresh || el.treeContainer.querySelector('.rename-input')) return;
-      ctx.pendingRefresh = false;
-      if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
-    });
+    if (ctx.pendingRefresh) queueMicrotask(flushPendingRefresh);
   });
+  setTreeDragEndCallback(flushPendingRefresh);
 }
 
 function bindToastAndShortcuts(ctx: PanelCtx): void {
@@ -410,6 +471,7 @@ async function init(): Promise<void> {
     onSyncNow: async () => { await runBgAction(ctx, { type: 'tmto:syncNow' }, () => ({ message: 'Sync complete.' })); },
     onVerifyModels: async () => { await runBgAction(ctx, { type: 'tmto:verifyModels' }, () => ({ message: 'Verified Gemini 4 models.' })); },
     onStatus: (msg) => showToast(ctx, msg, false),
+    onReorderCategories: (orderedCategoryKeys) => ctx.treeCb.onReorderCategories(orderedCategoryKeys),
   });
   bindSplitOrganizeMenu(ctx);
   bindTopAndToastControls(ctx);
@@ -420,5 +482,7 @@ async function init(): Promise<void> {
   await refresh(ctx);
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { void init().catch(() => undefined); });
-else void init().catch(() => undefined);
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { void init().catch(() => undefined); });
+  else void init().catch(() => undefined);
+}

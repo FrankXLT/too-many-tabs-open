@@ -7,7 +7,14 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 type SvgPrimitive =
   | { readonly tag: 'path'; readonly d: string }
-  | { readonly tag: 'circle'; readonly cx: number; readonly cy: number; readonly r: number }
+  | {
+      readonly tag: 'circle';
+      readonly cx: number;
+      readonly cy: number;
+      readonly r: number;
+      readonly fill?: string;
+      readonly stroke?: string;
+    }
   | { readonly tag: 'ellipse'; readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number };
 
 const GEAR_OUTER_PATH =
@@ -48,6 +55,12 @@ function createIconSvg(primitives: readonly SvgPrimitive[], className?: string):
       node.setAttribute('cx', String(primitive.cx));
       node.setAttribute('cy', String(primitive.cy));
       node.setAttribute('r', String(primitive.r));
+      if (primitive.fill !== undefined) {
+        node.setAttribute('fill', primitive.fill);
+      }
+      if (primitive.stroke !== undefined) {
+        node.setAttribute('stroke', primitive.stroke);
+      }
     }
     svg.appendChild(node);
   }
@@ -196,4 +209,22 @@ export function createPencilIcon(className?: string): SVGSVGElement {
     [{ tag: 'path', d: 'M10.75 2.75l2.5 2.5-7.75 7.75H3v-2.5z' }],
     className,
   );
+}
+
+const DRAG_GRIP_XS = [5.5, 10.5] as const;
+const DRAG_GRIP_YS = [3.5, 8, 12.5] as const;
+
+/** Six-dot vertical drag grip icon (2 columns x 3 rows). */
+export function createDragGripIcon(className?: string): SVGSVGElement {
+  const dots: SvgPrimitive[] = DRAG_GRIP_YS.flatMap((cy) =>
+    DRAG_GRIP_XS.map((cx) => ({
+      tag: 'circle' as const,
+      cx,
+      cy,
+      r: 0.9,
+      fill: 'currentColor',
+      stroke: 'none',
+    })),
+  );
+  return createIconSvg(dots, className);
 }

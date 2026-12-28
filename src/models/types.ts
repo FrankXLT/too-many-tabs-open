@@ -368,6 +368,8 @@ export type BackgroundRequest =
   | { type: 'tmto:splitCategory'; windowId: number; categoryKey: string }
   | { type: 'tmto:dissolveSubgroup'; windowId: number; subgroupId: string }
   | { type: 'tmto:renameSubgroup'; windowId: number; subgroupId: string; title: string }
+  | { type: 'tmto:reorderCategories'; windowId: number; orderedCategoryKeys: string[] }
+  | { type: 'tmto:reorderSubgroup'; windowId: number; subgroupId: string; targetCategoryKey: string; targetIndex: number }
   | { type: 'tmto:moveTab'; windowId: number; tabId: number; categoryKey: string | null; subgroupId: string | null; targetIndex?: number }
   | { type: 'tmto:closeTab'; windowId: number; tabId: number }
   | { type: 'tmto:closeGroup'; windowId: number; categoryKey: string; subgroupId: string | null }

@@ -6,18 +6,22 @@ import { GROUP_TITLE_MIN_LEN, TAB_GROUP_COLOR_HEX } from '../../src/config/const
 import { filterCrossSourceMatches, matchesSearchQuery } from '../../src/grouping/crossSourceMatcher';
 import type {
   CategoryEntry, CrossSourceCategoryMatches,
-  PanelTabItem, SavedBookmarkBundle, TabGroupColor, VirtualSubgroup,
+  PanelTabItem, SavedBookmarkBundle, VirtualSubgroup,
 } from '../../src/models/types';
+import { compareSubgroups } from '../../src/storage/virtualTreeStore';
 import { resolveFaviconCandidates } from '../../src/ui/favicon';
 import {
-  createAudioIcon, createChevronIcon, createCloseXIcon,
-  createDissolveUpIcon, createGlobeIcon, createMutedAudioIcon,
+  createAudioIcon, createCaretDownIcon, createCloseXIcon,
+  createDissolveUpIcon, createDragGripIcon, createGlobeIcon, createMutedAudioIcon,
   createSaveCloseBookmarkIcon, createSplitForkIcon,
 } from '../../src/ui/icons';
 import {
   createEl,
   type CrossSourceCallbacks, type PanelData, type TreeCallbacks,
 } from './panelState';
+import {
+  wireCategoryDrag, wireHeaderDropTarget, wireSubgroupDrag, wireTabDragEvents,
+} from './treeDragDrop';
 
 export interface RenderTreeOptions {
   searchQuery: string;
@@ -26,7 +30,6 @@ export interface RenderTreeOptions {
   busyCategoryKey: string | null;
 }
 
-interface DragPayload { tabId: number; index: number; categoryKey: string | null; subgroupId: string | null }
 interface CategoryRenderBucket {
   category: CategoryEntry; directTabs: PanelTabItem[];
   subgroups: Array<{ subgroup: VirtualSubgroup; tabs: PanelTabItem[] }>;
@@ -36,8 +39,6 @@ interface CsRowItem {
   key: string; title: string; url: string; favIconUrl?: string;
   subtitle: string | null; tooltip: string; actionLabel: string; onAction: () => void;
 }
-
-let activeDrag: DragPayload | null = null;
 
 const getSafeHost = (url: string): string => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
@@ -68,52 +69,24 @@ function createIconBtn(
   return btn;
 }
 
+function createDragGrip(): HTMLSpanElement {
+  const grip = createEl('span', 'drag-grip');
+  grip.setAttribute('aria-hidden', 'true');
+  grip.appendChild(createDragGripIcon());
+  return grip;
+}
+
 function buildToggleButton(
-  toggleClass: string, titleClass: string, expanded: boolean, titleText: string, count: number, swatchColor?: TabGroupColor,
+  toggleClass: string, titleClass: string, expanded: boolean, titleText: string, count: number,
 ): { toggle: HTMLButtonElement; titleEl: HTMLSpanElement } {
   const toggle = createEl('button', toggleClass);
   toggle.type = 'button';
   toggle.setAttribute('aria-expanded', String(expanded));
-  Object.assign(toggle.style, {
-    display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 auto', minWidth: '0',
-    padding: '0', border: '0', background: 'transparent', textAlign: 'left', cursor: 'pointer',
-  });
-  const chevron = createEl('span', 'chevron');
-  chevron.appendChild(createChevronIcon());
-  toggle.appendChild(chevron);
-  if (swatchColor) {
-    const swatch = createEl('span', 'group-swatch');
-    swatch.style.backgroundColor = TAB_GROUP_COLOR_HEX[swatchColor];
-    toggle.appendChild(swatch);
-  }
+  const caret = createEl('span', 'caret-tab-icon');
+  caret.appendChild(createCaretDownIcon());
   const titleEl = createEl('span', titleClass, titleText);
-  toggle.append(titleEl, createEl('span', 'group-count', String(count)));
+  toggle.append(caret, titleEl, createEl('span', 'group-count', String(count)));
   return { toggle, titleEl };
-}
-
-function clearDragClasses(root: ParentNode | null): void {
-  if (!root) return;
-  for (const el of root.querySelectorAll('.dragging, .drag-over, .drop-before, .drop-after')) {
-    el.classList.remove('dragging', 'drag-over', 'drop-before', 'drop-after');
-  }
-}
-
-function wireHeaderDropTarget(el: HTMLElement, categoryKey: string | null, subgroupId: string | null, treeCb: TreeCallbacks): void {
-  el.addEventListener('dragover', (e) => {
-    if (!activeDrag) return;
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-    el.classList.add('drag-over');
-  });
-  el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove('drag-over'); });
-  el.addEventListener('drop', (e) => {
-    if (!activeDrag) return;
-    e.preventDefault(); e.stopPropagation();
-    const dragged = activeDrag;
-    activeDrag = null;
-    clearDragClasses(el.closest('.tree-container'));
-    treeCb.onMoveTab(dragged.tabId, categoryKey, subgroupId);
-  });
 }
 
 function createFaviconElement(
@@ -139,45 +112,14 @@ function createFaviconElement(
   return img;
 }
 
-function wireTabDragEvents(
-  row: HTMLDivElement, tab: PanelTabItem, categoryKey: string | null, subgroupId: string | null, treeCb: TreeCallbacks,
-): void {
-  row.addEventListener('dragstart', (e) => {
-    activeDrag = { tabId: tab.tabId, index: tab.index, categoryKey, subgroupId };
-    row.classList.add('dragging');
-    if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(tab.tabId)); }
-  });
-  row.addEventListener('dragend', () => { activeDrag = null; clearDragClasses(row.closest('.tree-container')); });
-  row.addEventListener('dragover', (e) => {
-    if (!activeDrag || activeDrag.tabId === tab.tabId) return;
-    e.preventDefault();
-    const rect = row.getBoundingClientRect();
-    const before = e.clientY < rect.top + rect.height / 2;
-    row.classList.toggle('drop-before', before);
-    row.classList.toggle('drop-after', !before);
-  });
-  row.addEventListener('dragleave', () => row.classList.remove('drop-before', 'drop-after'));
-  row.addEventListener('drop', (e) => {
-    if (!activeDrag || activeDrag.tabId === tab.tabId) return;
-    e.preventDefault(); e.stopPropagation();
-    const dragged = activeDrag;
-    const before = row.classList.contains('drop-before');
-    activeDrag = null;
-    clearDragClasses(row.closest('.tree-container'));
-    const rawIdx = before ? tab.index : tab.index + 1;
-    treeCb.onMoveTab(dragged.tabId, categoryKey, subgroupId, dragged.index < tab.index ? Math.max(0, rawIdx - 1) : rawIdx);
-  });
-}
-
 function renderTabRow(tab: PanelTabItem, categoryKey: string | null, subgroupId: string | null, treeCb: TreeCallbacks): HTMLDivElement {
   const row = createEl('div', tab.active ? 'tab-row is-active' : 'tab-row');
-  row.draggable = true;
   row.dataset.tabId = String(tab.tabId);
   const label = tab.title || tab.url;
   const host = getSafeHost(tab.url);
   const titleEl = createEl('span', 'tab-title', label);
   titleEl.title = host ? `${label} — ${host}` : label;
-  row.append(createFaviconElement(tab.url, tab.favIconUrl, 16), titleEl);
+  row.append(createFaviconElement(tab.url, tab.favIconUrl, 16), titleEl, createDragGrip());
   if (tab.audible || tab.muted) {
     const audioLabel = tab.muted ? 'Unmute tab' : 'Mute tab';
     row.appendChild(createIconBtn(
@@ -198,6 +140,8 @@ function renderTabRow(tab: PanelTabItem, categoryKey: string | null, subgroupId:
 }
 
 function startSubgroupRename(header: HTMLElement, toggleBtn: HTMLButtonElement, sub: VirtualSubgroup, treeCb: TreeCallbacks): void {
+  const prevDraggable = header.draggable;
+  header.draggable = false;
   const input = createEl('input', 'rename-input');
   input.type = 'text';
   input.value = sub.title;
@@ -214,6 +158,7 @@ function startSubgroupRename(header: HTMLElement, toggleBtn: HTMLButtonElement, 
     const next = input.value.trim();
     input.remove();
     toggleBtn.hidden = false;
+    header.draggable = prevDraggable;
     if (commit && next.length >= GROUP_TITLE_MIN_LEN && next !== sub.title) treeCb.onRenameSubgroup(sub.subgroupId, next);
   };
   input.addEventListener('keydown', (e) => {
@@ -232,7 +177,7 @@ function renderSubgroupSection(
   cat: CategoryEntry, sub: VirtualSubgroup, tabs: PanelTabItem[], isCollapsed: boolean, treeCb: TreeCallbacks,
 ): HTMLDivElement {
   const wrap = createEl('div', isCollapsed ? 'subgroup is-collapsed' : 'subgroup');
-  wrap.style.setProperty('--group-color', TAB_GROUP_COLOR_HEX[cat.color]);
+  wrap.dataset.groupColor = cat.color;
   const header = createEl('div', isCollapsed ? 'subgroup-header is-collapsed' : 'subgroup-header');
   header.dataset.subgroupId = sub.subgroupId;
   const { toggle, titleEl } = buildToggleButton('subgroup-toggle', 'subgroup-title', !isCollapsed, sub.title, tabs.length);
@@ -241,12 +186,14 @@ function renderSubgroupSection(
 
   const actions = createEl('div', 'header-actions');
   actions.append(
+    createDragGrip(),
     createIconBtn(createDissolveUpIcon(), 'header-action-btn', 'Dissolve Subgroup Up', `Dissolve ${sub.title} into ${cat.label}`, () => treeCb.onDissolveSubgroup(sub.subgroupId)),
     createIconBtn(createSaveCloseBookmarkIcon(), 'header-action-btn', 'Save and Close subgroup', `Save and Close ${sub.title}`, () => treeCb.onSaveCloseSubgroup(cat.categoryKey, sub.subgroupId)),
     createIconBtn(createCloseXIcon(), 'header-action-btn', 'Close subgroup', `Close ${sub.title} and its tabs`, () => treeCb.onCloseSubgroup(cat.categoryKey, sub.subgroupId)),
   );
   header.append(toggle, actions);
   wireHeaderDropTarget(header, cat.categoryKey, sub.subgroupId, treeCb);
+  wireSubgroupDrag(wrap, header, sub.subgroupId, cat.categoryKey, treeCb);
 
   const body = createEl('div', 'subgroup-body');
   body.hidden = isCollapsed;
@@ -363,19 +310,22 @@ function renderCategorySection(
 ): HTMLDivElement {
   const { category: cat, directTabs, subgroups, totalOpenCount } = bucket;
   const section = createEl('div', isCollapsed ? 'group-section is-collapsed' : 'group-section');
+  section.dataset.groupColor = cat.color;
   const header = createEl('div', isCollapsed ? 'group-header is-collapsed' : 'group-header');
   header.dataset.categoryKey = cat.categoryKey;
-  const { toggle } = buildToggleButton('group-toggle', 'group-title', !isCollapsed, cat.label, totalOpenCount, cat.color);
+  const { toggle } = buildToggleButton('group-toggle', 'group-title', !isCollapsed, cat.label, totalOpenCount);
   toggle.addEventListener('click', () => treeCb.onToggleCategory(cat.categoryKey));
 
   const actions = createEl('div', 'header-actions');
   actions.append(
+    createDragGrip(),
     createIconBtn(createSplitForkIcon(), 'header-action-btn', 'Split into Intents', `Split ${cat.label} into Intents`, () => treeCb.onSplitCategory(cat.categoryKey), options.busyCategoryKey === cat.categoryKey),
     createIconBtn(createSaveCloseBookmarkIcon(), 'header-action-btn', 'Save and Close', `Save and Close ${cat.label}`, () => treeCb.onSaveCloseCategory(cat.categoryKey)),
     createIconBtn(createCloseXIcon(), 'header-action-btn', 'Close category', `Close ${cat.label} and its tabs`, () => treeCb.onCloseCategory(cat.categoryKey)),
   );
   header.append(toggle, actions);
   wireHeaderDropTarget(header, cat.categoryKey, null, treeCb);
+  wireCategoryDrag(section, header, cat.categoryKey, treeCb);
 
   const body = createEl('div', 'group-body');
   body.hidden = isCollapsed;
@@ -454,6 +404,7 @@ export function renderMainTree(
       const sub = winState?.subgroups[subId];
       if (sub && tabs.length > 0) bucket.subgroups.push({ subgroup: sub, tabs });
     }
+    bucket.subgroups.sort((a, b) => compareSubgroups(a.subgroup, b.subgroup));
     visibleOpenTabs += bucket.visibleCount;
     const raw = data.crossSourceByCategory[cat.categoryKey] ?? {
       categoryKey: cat.categoryKey, otherWindowTabs: [], otherDeviceTabs: [], savedBundles: [], totalCount: 0,

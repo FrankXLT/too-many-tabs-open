@@ -8,7 +8,7 @@ import { defineConfig } from 'wxt';
  */
 export default defineConfig({
   manifest: {
-    name: 'Too Many Tabs Open (TMTO)',
+    name: 'TMTO - Tab Manager',
     short_name: 'TMTO',
     description:
       'Calm Left Side Panel tab & intent manager with a virtual two-level tree, Bookmark bundles, per-device sync, and optional Gemini 4 grouping.',
@@ -22,7 +22,7 @@ export default defineConfig({
       128: 'icon/128.png',
     },
     action: {
-      default_title: 'Too Many Tabs Open',
+      default_title: 'TMTO - Tab Manager',
       default_icon: {
         16: 'icon/16.png',
         32: 'icon/32.png',

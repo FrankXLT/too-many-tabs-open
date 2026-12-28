@@ -14,6 +14,7 @@ export interface VirtualSubgroup {
   purposeNote?: string;
   createdAt: string;
   origin: 'ai' | 'local' | 'bookmark' | 'user';
+  sortOrder?: number;
 }
 
 /** Per-tab assignment inside the virtual two-level tab tree. */
@@ -77,6 +78,7 @@ export interface UndoSnapshot {
   closedTabs?: ClosedTabUndoRecord[];
   createdBookmarkFolderIds?: string[];
   createdBookmarkTitle?: string;
+  previousCategoryOrder?: string[];
 }
 
 /** Single bookmark entry inside a saved bundle folder (`Other Bookmarks/TMTO Saved/<Category>/<Bundle>`). */

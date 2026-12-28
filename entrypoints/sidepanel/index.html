@@ -4,34 +4,37 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
-    <title>Too Many Tabs Open</title>
+    <title>TMTO - Tab Manager</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div class="panel-shell">
       <header class="top-bar">
-        <div class="split-btn">
-          <button id="btn-organize-primary" type="button" class="btn-tonal-pill split-main">Organize Window</button>
-          <button id="btn-organize-caret" type="button" class="btn-tonal-pill split-caret" popovertarget="organize-menu" aria-label="Organize scope" aria-haspopup="menu" aria-expanded="false"></button>
-          <div id="organize-menu" popover="auto" class="popover-menu" role="menu" aria-label="Organize options">
-            <button type="button" role="menuitem" class="menu-item" data-scope="window">Organize Window</button>
-            <button type="button" role="menuitem" class="menu-item" data-scope="all">Organize All Windows</button>
+        <div class="top-left">
+          <div class="split-btn">
+            <button id="btn-organize-primary" type="button" class="btn-tonal-pill split-main">Organize</button>
+            <button id="btn-organize-caret" type="button" class="btn-tonal-pill split-caret" popovertarget="organize-menu" aria-label="Organize scope" aria-haspopup="menu" aria-expanded="false"></button>
+            <div id="organize-menu" popover="auto" class="popover-menu" role="menu" aria-label="Organize options">
+              <button type="button" role="menuitem" class="menu-item" data-scope="window">Organize Window</button>
+              <button type="button" role="menuitem" class="menu-item" data-scope="all">Organize All Windows</button>
+            </div>
           </div>
+          <button id="btn-search-toggle" type="button" class="icon-btn" aria-label="Search tabs" title="Search (Ctrl+F)" aria-expanded="false" aria-controls="search-overlay"></button>
         </div>
         <div class="top-actions">
           <button id="btn-undo" type="button" class="icon-btn" aria-label="Undo last action" title="Undo"></button>
           <button id="btn-new-tab" type="button" class="icon-btn" aria-label="New ungrouped tab" title="New ungrouped tab"></button>
           <button id="btn-settings" type="button" class="icon-btn" aria-label="Settings and activity" title="Settings &amp; Activity" aria-pressed="false"></button>
         </div>
+        <div id="search-overlay" class="top-search-overlay" hidden>
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="search-input" type="search" class="search-input" placeholder="Search tabs, windows, devices, saved..." aria-label="Search tabs, windows, devices, and saved bundles" autocomplete="off" spellcheck="false" />
+          <button id="btn-search-close" type="button" class="search-clear-btn" aria-label="Close search" title="Clear and close search (Esc)"></button>
+        </div>
       </header>
       <div id="native-groups-banner" class="info-banner" role="note" hidden>
         <span class="banner-text">Native Chrome tab groups found in this window.</span>
         <button id="btn-ungroup-native" type="button" class="btn-pill">Ungroup Native Strip</button>
-      </div>
-      <div class="search-row">
-        <span class="search-icon" aria-hidden="true"></span>
-        <input id="search-input" type="search" class="search-input" placeholder="Search tabs and saved..." aria-label="Search tabs, windows, devices, and saved bundles" autocomplete="off" spellcheck="false" />
-        <button id="btn-search-clear" type="button" class="search-clear-btn" aria-label="Clear search" hidden></button>
       </div>
       <main id="view-tree" class="tree-view" aria-label="Window tabs">
         <div id="tree-container" class="tree-container"></div>
@@ -49,65 +52,82 @@
       <section id="view-settings" class="settings-view" aria-label="Settings and activity" hidden>
         <div class="settings-header">
           <button id="btn-settings-back" type="button" class="icon-btn" aria-label="Back to tabs"></button>
-          <h1 class="settings-title">Settings &amp; Activity</h1>
+          <div class="segmented-tabs" role="tablist" aria-label="Settings and activity">
+            <button id="tab-btn-settings" type="button" role="tab" class="seg-tab" aria-selected="true" aria-controls="tab-panel-settings" data-tab="settings">Settings</button>
+            <button id="tab-btn-activity" type="button" role="tab" class="seg-tab" aria-selected="false" aria-controls="tab-panel-activity" data-tab="activity">Activity</button>
+          </div>
         </div>
         <div class="settings-body">
-          <section class="settings-section" aria-labelledby="heading-device">
-            <h2 id="heading-device" class="section-title">Device Label</h2>
-            <div class="field-row">
-              <input id="input-device-label" type="text" class="text-input" placeholder="e.g. Work Laptop" aria-label="Device label" />
-              <button id="btn-save-device-label" type="button" class="btn-pill">Save</button>
-            </div>
-            <div class="status-action-row">
-              <p id="sync-status-line" class="status-line"></p>
-              <button id="btn-sync-now" type="button" class="btn-pill">Sync now</button>
-            </div>
-          </section>
-          <section class="settings-section" aria-labelledby="heading-gemini">
-            <h2 id="heading-gemini" class="section-title">Gemini 4</h2>
-            <input id="input-api-key" type="password" class="text-input" placeholder="Gemini API key" aria-label="Gemini API key" autocomplete="off" />
-            <div class="btn-row">
-              <button id="btn-verify-models" type="button" class="btn-pill">Verify models</button>
-              <button id="btn-clear-key" type="button" class="btn-pill btn-danger-outline">Clear key</button>
-            </div>
-            <label class="field-label" for="select-model">Model</label>
-            <select id="select-model" class="select-input"></select>
-            <p id="model-status-line" class="status-line"></p>
-          </section>
-          <section class="settings-section" aria-labelledby="heading-categories">
-            <h2 id="heading-categories" class="section-title">Categories</h2>
-            <div id="categories-list" class="settings-list"></div>
-            <div class="btn-row">
-              <button id="btn-add-category" type="button" class="btn-pill">Add category</button>
-              <button id="btn-reset-defaults" type="button" class="btn-pill">Reset defaults</button>
-            </div>
-            <div id="add-category-slot" class="inline-slot" hidden></div>
-            <div id="reset-confirm-bar" class="confirm-bar" role="alertdialog" aria-label="Confirm reset defaults" hidden>
-              <span class="confirm-text">Reset categories to defaults?</span>
-              <div class="confirm-actions">
-                <button id="btn-reset-cancel" type="button" class="btn-pill">Cancel</button>
-                <button id="btn-reset-confirm" type="button" class="btn-danger-pill">Reset</button>
+          <div id="tab-panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-settings">
+            <section class="settings-section" aria-labelledby="heading-device">
+              <div class="section-head-row">
+                <h2 id="heading-device" class="section-title">This Device &amp; Sync</h2>
+                <div class="section-head-actions">
+                  <span id="sync-status-line" class="status-line"></span>
+                  <button id="btn-sync-now" type="button" class="btn-pill btn-pill-sm">Sync now</button>
+                </div>
               </div>
-            </div>
-          </section>
-          <section class="settings-section" aria-labelledby="heading-protected">
-            <h2 id="heading-protected" class="section-title">Protected Domains</h2>
-            <label class="check-row"><input id="chk-ignore-pinned" type="checkbox" class="check-input" /><span>Ignore pinned tabs</span></label>
-            <label class="check-row"><input id="chk-ignore-audible" type="checkbox" class="check-input" /><span>Ignore audible tabs</span></label>
-            <div class="field-row">
-              <input id="input-protected-domain" type="text" class="text-input" placeholder="e.g. meet.google.com" aria-label="Protected domain" />
-              <button id="btn-add-domain" type="button" class="btn-pill">Add</button>
-            </div>
-            <ul id="protected-domains-list" class="chip-list"></ul>
-          </section>
-          <section class="settings-section" aria-labelledby="heading-activity">
-            <div class="section-head-row">
-              <h2 id="heading-activity" class="section-title">Activity</h2>
+              <div class="field-row">
+                <input id="input-device-label" type="text" class="text-input" placeholder="e.g. Work Laptop" aria-label="Device label" />
+                <span id="device-saved-badge" class="saved-badge" role="status" aria-live="polite" hidden>Saved</span>
+              </div>
+            </section>
+            <section class="settings-section" aria-labelledby="heading-gemini">
+              <div class="section-head-row">
+                <h2 id="heading-gemini" class="section-title">Gemini 4 Model &amp; API Key</h2>
+                <span id="model-status-line" class="status-badge"></span>
+              </div>
+              <div class="input-with-chips">
+                <input id="input-api-key" type="password" class="api-key-input" placeholder="Gemini API key" aria-label="Gemini API key" autocomplete="off" spellcheck="false" />
+                <div class="input-chips">
+                  <button id="btn-toggle-key" type="button" class="chip-btn" aria-pressed="false" aria-label="Show API key">Show</button>
+                  <button id="btn-verify-models" type="button" class="chip-btn chip-btn-primary">Verify</button>
+                  <button id="btn-clear-key" type="button" class="chip-btn chip-btn-danger">Clear</button>
+                </div>
+              </div>
+              <select id="select-model" class="select-input" aria-label="Gemini 4 model"></select>
+            </section>
+            <section class="settings-section" aria-labelledby="heading-categories">
+              <div class="section-head-row">
+                <div class="section-head-left">
+                  <h2 id="heading-categories" class="section-title">Categories</h2>
+                  <span id="categories-count-badge" class="count-pill"></span>
+                </div>
+                <div class="section-head-actions">
+                  <button id="btn-add-category" type="button" class="btn-text">+ Add</button>
+                  <button id="btn-reset-defaults" type="button" class="btn-text">Reset</button>
+                </div>
+              </div>
+              <div id="add-category-slot" class="inline-slot" hidden></div>
+              <div id="reset-confirm-bar" class="confirm-bar" role="alertdialog" aria-label="Confirm reset defaults" hidden>
+                <span class="confirm-text">Reset categories to defaults?</span>
+                <div class="confirm-actions">
+                  <button id="btn-reset-cancel" type="button" class="btn-pill">Cancel</button>
+                  <button id="btn-reset-confirm" type="button" class="btn-danger-pill">Reset</button>
+                </div>
+              </div>
+              <div id="categories-list" class="settings-list"></div>
+            </section>
+            <section class="settings-section" aria-labelledby="heading-protected">
+              <h2 id="heading-protected" class="section-title">Protected Tabs</h2>
+              <div class="check-pair">
+                <label class="check-row"><input id="chk-ignore-pinned" type="checkbox" class="check-input" /><span>Ignore pinned</span></label>
+                <label class="check-row"><input id="chk-ignore-audible" type="checkbox" class="check-input" /><span>Ignore audible</span></label>
+              </div>
+              <ul id="protected-domains-list" class="chip-list"></ul>
+              <div class="field-row">
+                <input id="input-protected-domain" type="text" class="text-input" placeholder="Add protected domain" aria-label="Protected domain" />
+                <button id="btn-add-domain" type="button" class="btn-pill btn-pill-sm">Add</button>
+              </div>
+            </section>
+          </div>
+          <div id="tab-panel-activity" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-activity" hidden>
+            <div class="activity-toolbar">
+              <div class="activity-status-row"><span id="activity-dot" class="activity-dot" aria-hidden="true"></span><span id="activity-state" class="activity-state">Idle</span></div>
               <button id="btn-clear-activity" type="button" class="btn-text">Clear</button>
             </div>
-            <div class="activity-status-row"><span id="activity-dot" class="activity-dot" aria-hidden="true"></span><span id="activity-state" class="activity-state">Idle</span></div>
             <ul id="activity-list" class="activity-list"></ul>
-          </section>
+          </div>
         </div>
       </section>
       <div id="undo-toast" class="undo-toast" role="status" aria-live="polite" aria-atomic="true" hidden>
@@ -115,6 +135,7 @@
         <button id="btn-toast-undo" type="button" class="undo-toast-action">Undo</button>
         <button id="btn-toast-dismiss" type="button" class="undo-toast-dismiss" aria-label="Dismiss notification"></button>
       </div>
+      <div id="tree-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     </div>
     <script type="module" src="./main.ts"></script>
   </body>

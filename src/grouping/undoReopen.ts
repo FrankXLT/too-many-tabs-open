@@ -3,12 +3,13 @@ import {
   acquireMutationLock, getProvenance, getTaxonomy, peekUndoStack, popUndoSnapshot, pushUndoSnapshot, releaseMutationLock, replaceProvenance, replaceTopUndoSnapshot,
 } from '../storage/localStore';
 import {
-  cloneVirtualTree, computeContiguousTabOrder, ensureWindowState, getVirtualTree, mutateVirtualTree, pruneEmptySubgroups,
+  cloneVirtualTree, ensureWindowState, getVirtualTree, mutateVirtualTree, pruneEmptySubgroups,
 } from '../storage/virtualTreeStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
 import { removeBookmarkFolders, saveCategoryWithSubgroups, saveTabsAsBundle, type SaveTabInput } from '../bookmarks/bookmarkStore';
 import { redactUrl } from '../utils/urlUtils';
 import { isTabProtected, undoLastGrouping } from './groupExecutor';
+import { restoreCategoryOrder, sortWindowTabsContiguously } from './reorderOps';
 
 const LOCK_BUSY_ERROR = 'Another tab operation is already in progress. Try again in a moment.';
 
@@ -22,31 +23,7 @@ interface CloseCandidates {
   assignmentsByTabId: Map<number, VirtualTabAssignment>; subgroupsById: Record<string, VirtualSubgroup>;
 }
 
-/** Sorts unpinned tabs in `windowId` contiguously by virtual category/subgroup order without `chrome.tabs.group`. */
-export async function sortWindowTabsContiguously(
-  windowId: number,
-  tree: VirtualTreeState,
-  categoryOrder: readonly string[],
-  protectedTabs?: ProtectedConfig,
-): Promise<void> {
-  const liveTabs = await chrome.tabs.query({ windowId });
-  const pinnedCount = liveTabs.filter((tab) => tab.pinned === true).length;
-  const protectedIds = protectedTabs
-    ? new Set(liveTabs.filter((t) => !t.pinned && typeof t.id === 'number' && isTabProtected(t, protectedTabs)).map((t) => t.id!))
-    : undefined;
-  const orderedIds = computeContiguousTabOrder(liveTabs, tree.windows[String(windowId)], categoryOrder, protectedIds);
-  if (orderedIds.length === 0) return;
-  try {
-    await chrome.tabs.move(orderedIds, { index: pinnedCount });
-  } catch {
-    for (let i = 0; i < orderedIds.length; i += 1) {
-      const tabId = orderedIds[i];
-      if (tabId !== undefined) {
-        try { await chrome.tabs.move(tabId, { index: pinnedCount + i }); } catch { /* ignore vanished tab */ }
-      }
-    }
-  }
-}
+export { sortWindowTabsContiguously };
 
 function collectCloseCandidates(
   windowId: number, categoryKey: string, subgroupId: string | null, tree: VirtualTreeState,
@@ -430,7 +407,11 @@ function reconcilePreviousTree(prevTree: VirtualTreeState, liveTabs: readonly ch
   return restored;
 }
 
-async function restoreTabIndices(records: UndoSnapshot['tabs'], liveTabs: readonly chrome.tabs.Tab[]): Promise<{ restoredTabs: number; skippedClosedTabs: number }> {
+async function restoreTabIndices(
+  records: UndoSnapshot['tabs'],
+  liveTabs: readonly chrome.tabs.Tab[],
+  protectedTabs?: ProtectedConfig,
+): Promise<{ restoredTabs: number; skippedClosedTabs: number }> {
   const liveById = new Map<number, chrome.tabs.Tab>();
   const pinnedByWin = new Map<number, number>();
   for (const tab of liveTabs) {
@@ -443,7 +424,7 @@ async function restoreTabIndices(records: UndoSnapshot['tabs'], liveTabs: readon
   for (const rec of records) {
     const live = liveById.get(rec.tabId);
     if (!live) { skippedClosedTabs += 1; continue; }
-    if (live.pinned) { restoredTabs += 1; continue; }
+    if (live.pinned || (protectedTabs && isTabProtected(live, protectedTabs))) { restoredTabs += 1; continue; }
     byWin.set(rec.windowId, [...(byWin.get(rec.windowId) ?? []), rec]);
   }
   for (const [winId, winRecs] of byWin.entries()) {
@@ -457,6 +438,10 @@ async function restoreTabIndices(records: UndoSnapshot['tabs'], liveTabs: readon
 
 async function undoVirtualTreeSnapshot(snapshot: UndoSnapshot): Promise<Omit<UndoActionResult, 'remainingSteps'>> {
   const liveTabs = await chrome.tabs.query({});
+  if (snapshot.previousCategoryOrder && snapshot.previousCategoryOrder.length > 0) {
+    await restoreCategoryOrder(snapshot.previousCategoryOrder);
+  }
+  const taxonomy = await getTaxonomy();
   if (snapshot.previousVirtualTree) {
     const prevTree = snapshot.previousVirtualTree;
     await mutateVirtualTree((latest) => {
@@ -466,7 +451,7 @@ async function undoVirtualTreeSnapshot(snapshot: UndoSnapshot): Promise<Omit<Und
       latest.detachedTabIds = reconciled.detachedTabIds;
     });
   }
-  const { restoredTabs, skippedClosedTabs } = await restoreTabIndices(snapshot.tabs, liveTabs);
+  const { restoredTabs, skippedClosedTabs } = await restoreTabIndices(snapshot.tabs, liveTabs, taxonomy.protectedTabs);
   await replaceProvenance(snapshot.previousProvenance);
   await popUndoSnapshot();
   await scheduleDeviceSync();

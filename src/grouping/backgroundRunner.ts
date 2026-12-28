@@ -9,6 +9,7 @@ import { commitVerifiedModelsIfKeyMatches, getSecrets, peekUndoStack } from '../
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, syncTaxonomyToCloud } from '../storage/syncStore';
 import { getVirtualTree } from '../storage/virtualTreeStore';
 import { closeSingleTab, closeVirtualGroup, saveAndCloseVirtualGroup, undoLastAction } from './undoReopen';
+import { reorderCategories, reorderSubgroup } from './reorderOps';
 import {
   dissolveSubgroupUp, moveTabToTarget, openLooseTab, openTabsFromOtherDevice, organizeVirtualWindows,
   pullTabsFromOtherWindow, renameSubgroup, restoreAndClearBookmarkBundle, restoreBookmarkItemToTree,
@@ -274,6 +275,35 @@ async function handleInstantTreeMessage(raw: Record<string, unknown>, type: stri
       return invalidReq('Invalid moveTab parameters.');
     }
     return runInstantOp(async () => { await moveTabToTarget(windowId, tabId, categoryKey, subgroupId, targetIndex); return { ok: true, data: { moved: true } }; });
+  }
+  if (type === 'tmto:reorderCategories') {
+    const windowId = parseWindowId(raw.windowId);
+    const rawKeys = parseStrArr(raw.orderedCategoryKeys);
+    const orderedCategoryKeys = rawKeys?.map((k) => k.trim());
+    if (
+      windowId === undefined || !orderedCategoryKeys || orderedCategoryKeys.length === 0
+      || orderedCategoryKeys.some((k) => k.length === 0)
+      || new Set(orderedCategoryKeys).size !== orderedCategoryKeys.length
+    ) {
+      return invalidReq('Invalid reorderCategories parameters.');
+    }
+    return runInstantOp(async () => {
+      const res = await reorderCategories(windowId, orderedCategoryKeys);
+      if (res.moved) await safeLog('Reordered categories.', 'info');
+      return { ok: true, data: res };
+    });
+  }
+  if (type === 'tmto:reorderSubgroup') {
+    const windowId = parseWindowId(raw.windowId), subgroupId = parseReqStr(raw.subgroupId);
+    const targetCategoryKey = parseReqStr(raw.targetCategoryKey), targetIndex = parseIntVal(raw.targetIndex);
+    if (windowId === undefined || !subgroupId || !targetCategoryKey || targetIndex === undefined || targetIndex < 0) {
+      return invalidReq('Invalid reorderSubgroup parameters.');
+    }
+    return runInstantOp(async () => {
+      const res = await reorderSubgroup(windowId, subgroupId, targetCategoryKey, targetIndex);
+      if (res.moved) await safeLog(`Moved subgroup to ${targetCategoryKey}.`, 'info');
+      return { ok: true, data: res };
+    });
   }
   if (type === 'tmto:closeTab') return executeCloseTab(raw);
   if (type === 'tmto:ungroupNativeStrip' || type === 'tmto:openLooseTab') {

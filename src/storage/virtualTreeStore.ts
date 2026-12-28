@@ -75,6 +75,7 @@ function normalizeSubgroups(raw: unknown): Record<string, VirtualSubgroup> {
       subgroupId, parentCategoryKey: e.parentCategoryKey, title: e.title,
       collapsed: e.collapsed, createdAt: e.createdAt, origin: e.origin as VirtualSubgroup['origin'],
       ...(typeof e.purposeNote === 'string' ? { purposeNote: e.purposeNote } : {}),
+      ...(typeof e.sortOrder === 'number' && Number.isInteger(e.sortOrder) && e.sortOrder >= 0 ? { sortOrder: e.sortOrder } : {}),
     };
   }
   return subgroups;
@@ -303,6 +304,13 @@ export async function reconcileTreeWithTabs(liveTabs: Array<{ id?: number; windo
   });
 }
 
+/** Deterministic comparator for sorting subgroups by explicit `sortOrder`, then `createdAt`, then `title`. */
+export function compareSubgroups(a: VirtualSubgroup, b: VirtualSubgroup): number {
+  const oa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+  const ob = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+  return oa - ob || a.createdAt.localeCompare(b.createdAt) || a.title.localeCompare(b.title);
+}
+
 /** Computes contiguous movable `tabId` strip order (excluding pinned and `protectedIds`): ungrouped first, then categories & subgroups. */
 export function computeContiguousTabOrder(
   liveTabs: Array<{ id?: number; pinned?: boolean; index: number }>,
@@ -334,8 +342,7 @@ export function computeContiguousTabOrder(
     if (!b) continue;
     result.push(...b.direct);
     const subIds = Array.from(b.bySub.keys()).sort((x, y) =>
-      winState.subgroups[x]!.createdAt.localeCompare(winState.subgroups[y]!.createdAt) ||
-      winState.subgroups[x]!.title.localeCompare(winState.subgroups[y]!.title));
+      compareSubgroups(winState.subgroups[x]!, winState.subgroups[y]!));
     for (const subId of subIds) result.push(...(b.bySub.get(subId) ?? []));
   }
   return result;
