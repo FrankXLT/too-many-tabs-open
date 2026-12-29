@@ -406,12 +406,8 @@ const VALID_UNDO_KINDS = new Set<string>([
 ]);
 
 const isStringArray = (v: unknown): boolean => Array.isArray(v) && v.every((s) => typeof s === 'string');
-const isRestoredBundleBackup = (v: unknown): boolean =>
-  isPlainObject(v) && typeof v.categoryKey === 'string' && typeof v.categoryLabel === 'string' &&
-  typeof v.bundleTitle === 'string' && (v.folderId === undefined || typeof v.folderId === 'string') &&
-  Array.isArray(v.tabs) && v.tabs.every((t) => isPlainObject(t) && typeof t.title === 'string' && typeof t.url === 'string');
-const isBookmarkUndo = (v: unknown): boolean =>
-  isPlainObject(v) && Array.isArray(v.rootNodes) && Array.isArray(v.createdFolderIds) && typeof v.reason === 'string';
+const isRestoredBundleBackup = (v: unknown): boolean => isPlainObject(v) && typeof v.categoryKey === 'string' && typeof v.categoryLabel === 'string' && typeof v.bundleTitle === 'string' && (v.folderId === undefined || typeof v.folderId === 'string') && Array.isArray(v.tabs) && v.tabs.every((t) => isPlainObject(t) && typeof t.title === 'string' && typeof t.url === 'string');
+const isBookmarkUndo = (v: unknown): boolean => isPlainObject(v) && typeof v.reason === 'string' && isStringArray(v.createdFolderIds) && (v.backupFolderId === undefined || typeof v.backupFolderId === 'string') && Array.isArray(v.rootNodes) && v.rootNodes.every((n) => isPlainObject(n) && typeof n.id === 'string' && typeof n.parentId === 'string' && typeof n.index === 'number' && Number.isFinite(n.index) && typeof n.title === 'string' && (n.url === undefined || typeof n.url === 'string'));
 
 function isUndoSnapshot(value: unknown): value is UndoSnapshot {
   return (

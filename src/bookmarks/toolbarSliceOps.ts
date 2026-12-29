@@ -344,8 +344,15 @@ async function moveSingleBookmark(api: BApi, req: ToolbarSliceRequest, roots: Ro
   const captureRoots = anc.rootId === roots.mobileId && roots.mobileId ? [roots.barId, roots.otherId, roots.mobileId] : [roots.barId, roots.otherId];
   const undo = await captureBookmarkSubtreeUndo(captureRoots, label);
   const createdIds: string[] = [];
-  await api.move(live.id, { parentId: await ensureFolderPath(api, targetRoot, anc.path, createdIds) });
-  await pruneEmptyAncestorFolders(api, live.parentId, stops);
+  let moved = false;
+  try {
+    await api.move(live.id, { parentId: await ensureFolderPath(api, targetRoot, anc.path, createdIds) });
+    moved = true;
+    await pruneEmptyAncestorFolders(api, live.parentId, stops);
+  } catch (err) {
+    if (moved || createdIds.length > 0) await commitUndoAndLog(label, undo, createdIds).catch(() => undefined);
+    throw err;
+  }
   await commitUndoAndLog(label, undo, createdIds);
   return { promoted: req.promote, affectedCount: 1, toolbarState, undoLabel: label };
 }

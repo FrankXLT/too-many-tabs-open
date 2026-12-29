@@ -111,6 +111,11 @@ async function runProposalPhase(
     ctx.renderChrome();
     return;
   }
+  if (donePhase === 'tweaked' && res.data.fallbackReason && (!res.data.tweaked || res.data.guidance === ctx.proposal?.guidance)) {
+    ctx.proposal = res.data; ctx.sheet.phase = 'error'; ctx.sheet.error = res.data.fallbackReason; ctx.sheet.elapsedMs = res.data.elapsedMs;
+    ctx.renderChrome();
+    return;
+  }
   ctx.proposal = res.data; ctx.sheet.phase = donePhase; ctx.sheet.elapsedMs = res.data.elapsedMs;
   ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = ''; ctx.sheet.error = null;
   if (closeSheetOnDone) ctx.sheet.open = false;

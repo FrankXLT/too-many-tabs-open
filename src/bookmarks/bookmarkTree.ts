@@ -10,6 +10,7 @@ import type {
   ChromeBookmarkTreeItem,
 } from '../models/types';
 import { findSavedRootId, getBookmarksApi, isFolderNode, isHttpUrl } from './bookmarkStore';
+import { normalizeFolderSegment } from './unifiedBookmarkTree';
 
 interface RootSpec {
   kind: BookmarkTreeRootKind;
@@ -47,10 +48,13 @@ function resolveRootNodes(topLevel: readonly BookmarkTreeNode[]): Map<BookmarkTr
   return matched;
 }
 
-/** Returns `true` when `title` (trimmed, case-insensitive) matches an internal TMTO root folder under `Other Bookmarks`. */
+/** Returns `true` when `title` (whitespace- and case-insensitive) matches an internal TMTO root folder under `Other Bookmarks`. */
 export function isExcludedTmtoFolderTitle(title: string): boolean {
-  const lower = title.trim().toLowerCase();
-  return lower === BOOKMARK_SAVED_ROOT_NAME.toLowerCase() || lower === BOOKMARK_BACKUPS_ROOT_NAME.toLowerCase();
+  const key = normalizeFolderSegment(title);
+  return (
+    key === normalizeFolderSegment(BOOKMARK_SAVED_ROOT_NAME) ||
+    key === normalizeFolderSegment(BOOKMARK_BACKUPS_ROOT_NAME)
+  );
 }
 
 function buildFolderChildren(

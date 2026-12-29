@@ -4,11 +4,12 @@
  */
 
 import { normalizeUrlForDedupe } from '../ai/bookmarkReorgSchema';
-import { BOOKMARK_BACKUPS_MAX, BOOKMARK_BACKUPS_ROOT_NAME, BOOKMARK_SAVED_ROOT_NAME } from '../config/constants';
+import { BOOKMARK_BACKUPS_MAX, BOOKMARK_BACKUPS_ROOT_NAME } from '../config/constants';
 import type { ReorgAcceptResult, ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder } from '../models/types';
 import { getBookmarksApi, isFolderNode, isHttpUrl } from '../bookmarks/bookmarkStore';
 import { isExcludedTmtoFolderTitle } from '../bookmarks/bookmarkTree';
 import { captureBookmarkSubtreeUndo, ensureFolderPath, pruneEmptyAncestorFolders, resolveRootIds } from '../bookmarks/toolbarSliceOps';
+import { normalizeFolderSegment } from '../bookmarks/unifiedBookmarkTree';
 import { appendActivity } from '../storage/activityLog';
 import { acquireMutationLock, getProvenance, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
 
@@ -24,13 +25,8 @@ interface ApplyContext {
 }
 
 const LOCK_BUSY_MSG = 'Another bookmark or tab operation is already in progress. Try again in a moment.';
-const BACKUPS_LOWER = BOOKMARK_BACKUPS_ROOT_NAME.trim().toLowerCase();
-const SAVED_LOWER = BOOKMARK_SAVED_ROOT_NAME.trim().toLowerCase();
-
-function isProtectedTmtoFolderTitle(title: string): boolean {
-  const lower = title.trim().toLowerCase();
-  return isExcludedTmtoFolderTitle(title) || lower === BACKUPS_LOWER || lower === SAVED_LOWER;
-}
+const BACKUPS_NORM = normalizeFolderSegment(BOOKMARK_BACKUPS_ROOT_NAME);
+const isProtectedTmtoFolderTitle = (title: string): boolean => isExcludedTmtoFolderTitle(title);
 
 function formatBackupTimestamp(date: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -112,24 +108,26 @@ export async function createRollingBookmarkBackup(
 ): Promise<{ backupFolderId: string; prunedCount: number }> {
   const otherChildren = await api.getChildren(otherId);
   const existingRoot = otherChildren.find((n) => isFolderNode(n) && n.title.trim() === BOOKMARK_BACKUPS_ROOT_NAME)
-    ?? otherChildren.find((n) => isFolderNode(n) && n.title.trim().toLowerCase() === BACKUPS_LOWER);
+    ?? otherChildren.find((n) => isFolderNode(n) && normalizeFolderSegment(n.title) === BACKUPS_NORM);
+  const nodeMap = new Map<string, BookmarkTreeNode>();
+  indexTreeNodes(await api.getTree(), nodeMap);
+  const rootsWithContent = Array.from(new Set(sourceRootIds)).flatMap((rootId) => {
+    if (existingRoot && rootId === existingRoot.id) return [];
+    const rootNode = nodeMap.get(rootId);
+    if (!rootNode || !isFolderNode(rootNode)) return [];
+    const isOther = rootId === otherId;
+    const children = rootNode.children ?? [];
+    return children.some((c) => hasValidHttpDescendant(c, existingRoot?.id ?? '', isOther)) ? [{ rootNode, isOther, children }] : [];
+  });
+  if (rootsWithContent.length === 0) return { backupFolderId: '', prunedCount: 0 };
+
   const backupsRootId = existingRoot
     ? existingRoot.id
     : (await api.create({ parentId: otherId, title: BOOKMARK_BACKUPS_ROOT_NAME })).id;
-
   const existingBackups = await api.getChildren(backupsRootId);
   const backupTitle = uniqueChildFolderTitle(existingBackups, `${formatBackupTimestamp()} (${labelSuffix.trim() || 'reorg'})`);
   const backupFolder = await api.create({ parentId: backupsRootId, title: backupTitle });
-
-  const nodeMap = new Map<string, BookmarkTreeNode>();
-  indexTreeNodes(await api.getTree(), nodeMap);
-  for (const rootId of new Set(sourceRootIds)) {
-    if (rootId === backupsRootId) continue;
-    const rootNode = nodeMap.get(rootId);
-    if (!rootNode || !isFolderNode(rootNode)) continue;
-    const isOther = rootId === otherId;
-    const children = rootNode.children ?? [];
-    if (!children.some((c) => hasValidHttpDescendant(c, backupsRootId, isOther))) continue;
+  for (const { rootNode, isOther, children } of rootsWithContent) {
     const rootCopy = await api.create({ parentId: backupFolder.id, title: rootNode.title.trim() || 'Bookmarks' });
     await copyBookmarkChildren(api, children, rootCopy.id, backupsRootId, isOther);
   }
@@ -207,7 +205,12 @@ async function moveProposalBookmark(
     live.rootId = destRootId;
     ctx.appliedMoves += 1;
     if (destRootId === ctx.barId && !wasOnBar) ctx.promotedCount += 1;
-  } catch { /* Bookmark may have been removed concurrently. */ }
+  } catch {
+    try {
+      const [stillThere] = await ctx.api.get(leaf.bookmarkId);
+      if (!stillThere || isFolderNode(stillThere) || !isHttpUrl(stillThere.url)) ctx.liveBookmarks.delete(leaf.bookmarkId);
+    } catch { ctx.liveBookmarks.delete(leaf.bookmarkId); }
+  }
 }
 
 async function applyProposalFolder(folder: ReorgProposalFolder, parentPath: readonly string[], ctx: ApplyContext): Promise<void> {
@@ -224,17 +227,23 @@ async function removeVerifiedDuplicates(proposal: ReorgProposal, keptIds: Readon
   const keptUrls = new Set<string>();
   for (const id of keptIds) {
     const keeper = ctx.liveBookmarks.get(id);
-    if (keeper && !isFolderNode(keeper.node) && keeper.node.url) {
-      keptUrls.add(normalizeUrlForDedupe(keeper.node.url));
-    }
+    if (!keeper || isFolderNode(keeper.node) || !keeper.node.url) continue;
+    try {
+      const [liveKeeper] = await ctx.api.get(id);
+      if (liveKeeper && !isFolderNode(liveKeeper) && isHttpUrl(liveKeeper.url)) {
+        keptUrls.add(normalizeUrlForDedupe(liveKeeper.url));
+      } else ctx.liveBookmarks.delete(id);
+    } catch { ctx.liveBookmarks.delete(id); }
   }
   for (const dupId of new Set(proposal.removedDuplicateIds)) {
     if (!dupId || keptIds.has(dupId)) continue;
     const live = ctx.liveBookmarks.get(dupId);
-    if (!live || isFolderNode(live.node) || !live.node.url || !keptUrls.has(normalizeUrlForDedupe(live.node.url))) continue;
+    if (!live || isFolderNode(live.node) || !live.node.url) continue;
     try {
+      const [liveDup] = await ctx.api.get(dupId);
+      if (!liveDup || isFolderNode(liveDup) || !isHttpUrl(liveDup.url) || !keptUrls.has(normalizeUrlForDedupe(liveDup.url))) continue;
       await ctx.api.remove(dupId);
-      ctx.emptiedParentIds.add(live.parentId);
+      ctx.emptiedParentIds.add(liveDup.parentId ?? live.parentId);
       ctx.liveBookmarks.delete(dupId);
       ctx.removedDuplicates += 1;
     } catch { /* Bookmark may already have been deleted by the user. */ }
@@ -262,7 +271,8 @@ export async function acceptBookmarkReorganization(proposal: ReorgProposal): Pro
 
     let backupFolderId: string | undefined;
     if (proposal.mode === 'category' || proposal.mode === 'category_purpose') {
-      backupFolderId = (await createRollingBookmarkBackup(api, otherId, participatingRootIds, proposal.mode)).backupFolderId;
+      const backup = await createRollingBookmarkBackup(api, otherId, participatingRootIds, proposal.mode);
+      backupFolderId = backup.backupFolderId || undefined;
     }
 
     const { liveBookmarks, protectedFolderIds } = indexLiveBookmarks(await api.getTree(), otherId, participatingRootSet);

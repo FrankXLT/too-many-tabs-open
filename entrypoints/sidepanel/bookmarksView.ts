@@ -229,8 +229,10 @@ function focusFolderAction(container: HTMLElement, folderId: string, selector: s
   }
 }
 
-const getPrimaryFolderId = (folder: UnifiedBookmarkFolderNode): string =>
-  folder.barFolderIds[0] ?? folder.otherFolderIds[0] ?? folder.id;
+const getPrimaryFolderId = (folder: UnifiedBookmarkFolderNode): string => {
+  const directLeaf = folder.children.find((c): c is UnifiedBookmarkLeafNode => c.kind === 'bookmark');
+  return directLeaf?.parentId ?? folder.barFolderIds[0] ?? folder.otherFolderIds[0] ?? folder.id;
+};
 
 const folderSubtreeContainsId = (folder: UnifiedBookmarkFolderNode, targetId: string): boolean =>
   folder.id === targetId || folder.children.some((c) => c.kind === 'folder' && folderSubtreeContainsId(c, targetId));
