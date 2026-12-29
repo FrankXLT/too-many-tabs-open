@@ -5,6 +5,7 @@ import {
   findOtherBookmarksRootId,
   listSavedBundles,
   removeBookmarkFolders,
+  restoreBundleItemsToFolder,
   saveCategoryWithSubgroups,
   saveTabsAsBundle,
 } from '../src/bookmarks/bookmarkStore';
@@ -208,7 +209,7 @@ describe('bookmarkStore', () => {
       bundleTitle: 'Internal',
       tabs: [{ title: 'Flags', url: 'chrome://flags' }],
     });
-    expect(empty).toEqual({ folderId: '', title: 'Internal', savedCount: 0, savedUrls: [] });
+    expect(empty).toEqual({ folderId: '', title: 'Internal', savedCount: 0, savedUrls: [], failedTabs: [] });
     expect((await mockEnv.api.getChildren('2')).map((n) => n.title)).toEqual([BOOKMARK_SAVED_ROOT_NAME]);
 
     mockEnv.setFailUrlCreate(true);
@@ -217,7 +218,13 @@ describe('bookmarkStore', () => {
       bundleTitle: 'WriteFail',
       tabs: [{ title: 'Valid', url: 'https://example.com' }],
     });
-    expect(failedWrites).toEqual({ folderId: '', title: 'WriteFail', savedCount: 0, savedUrls: [] });
+    expect(failedWrites).toEqual({
+      folderId: '',
+      title: 'WriteFail',
+      savedCount: 0,
+      savedUrls: [],
+      failedTabs: [{ title: 'Valid', url: 'https://example.com' }],
+    });
     const emptyCatId = await ensureSavedCategoryFolder('Empty');
     expect(await mockEnv.api.getChildren(emptyCatId)).toHaveLength(0);
   });
@@ -287,5 +294,30 @@ describe('bookmarkStore', () => {
 
     await expect(removeBookmarkFolders([bundle.folderId, 'missing-id', bundle.folderId])).resolves.toBeUndefined();
     await expect(mockEnv.api.get(bundle.folderId)).rejects.toThrow();
+  });
+
+  it('restoreBundleItemsToFolder reports failedTabs on partial failure in an existing folder', async () => {
+    const bundle = await saveTabsAsBundle({
+      categoryLabel: 'Reading',
+      bundleTitle: 'Articles',
+      tabs: [{ title: 'Existing', url: 'https://example.com/existing' }],
+    });
+    vi.mocked(mockEnv.api.create).mockRejectedValueOnce(new Error('Simulated write failure'));
+
+    const res = await restoreBundleItemsToFolder({
+      folderId: bundle.folderId,
+      categoryLabel: 'Reading',
+      bundleTitle: 'Articles',
+      tabs: [
+        { title: 'Existing', url: 'https://example.com/existing' },
+        { title: 'Fail', url: 'https://example.com/fail' },
+        { title: 'Ok', url: 'https://example.com/ok' },
+      ],
+    });
+    expect(res).toEqual({
+      folderId: bundle.folderId,
+      restoredCount: 1,
+      failedTabs: [{ title: 'Fail', url: 'https://example.com/fail' }],
+    });
   });
 });

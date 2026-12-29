@@ -94,7 +94,14 @@ export function bindExternalLinkDropZone(
   const onZoneDrop = (event: DragEvent): void => {
     zone.classList.remove(EXTERNAL_DROP_OVER_CLASS);
     const link = parseExternalDropData(event.dataTransfer);
-    if (!link) return;
+    if (!link) {
+      const types = Array.from(event.dataTransfer?.types ?? []);
+      if (getActiveTreeDrag() === null && types.includes('text/uri-list')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     onDrop(link, target);

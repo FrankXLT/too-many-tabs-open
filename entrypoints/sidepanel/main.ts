@@ -239,9 +239,9 @@ function buildCrossSourceCallbacks(ctx: PanelCtx, crossSourceFocus: Wave3Callbac
     onRestoreItem: (bookmarkId, categoryKey, subgroupTitle) => winBg<RestoreBookmarkResult>(ctx, (windowId) => ({
       type: 'tmto:restoreBookmarkItem', bookmarkId, windowId, categoryKey, ...(subgroupTitle !== undefined ? { subgroupTitle } : {}),
     }), (d) => ({ message: d.openedCount > 0 ? 'Restored 1 tab' : 'Unable to restore tab' })),
-    onRestoreAndClear: (folderId, categoryKey, selectedBookmarkIds) => winBg<RestoreBookmarkResult>(ctx, (windowId) => ({
+    onRestoreAndClear: (folderId, categoryKey, selectedBookmarkIds) => winBg<OpenBookmarksResult>(ctx, (windowId) => ({
       type: 'tmto:restoreAndClearBundle', folderId, windowId, categoryKey, ...(selectedBookmarkIds ? { selectedBookmarkIds } : {}),
-    }), (d) => ({ message: `Restored ${plural(d.openedCount, 'tab')}` }), () => {
+    }), (d) => fmtOpened(d, 'Restored'), () => {
       ctx.renderOptions.selectedCheckboxes.delete(`bm:${categoryKey}:${folderId}`); ctx.renderOptions.selectedCheckboxes.delete(`bm:${folderId}`);
     }),
   };

@@ -2,7 +2,7 @@ import { DEFAULT_GEMINI_MODEL, GROUP_TITLE_MIN_LEN } from '../config/constants';
 import type {
   ActiveRunKind, ActiveRunPhase, ActiveRunState, CategoryEntry, CombinedGroupingPlan, DomainRule, EligibleTabInfo,
   FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan, OrganizeRunResult, OrganizeTimingMetrics,
-  ProtectedConfig, ScopeMode, TaxonomyEnvelope, UndoTabRecord, VirtualTreeState, VirtualTreeWindowState,
+  ProtectedConfig, ScopeMode, TaxonomyEnvelope, UndoSnapshotKind, UndoTabRecord, VirtualTreeState, VirtualTreeWindowState,
 } from '../models/types';
 import { extractUrlSignals, isGroupableUrl, slugifyCategoryKey } from '../utils/urlUtils';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
@@ -27,6 +27,7 @@ export interface OrganizePipelineOptions {
   activeWindowId?: number;
   tabIds?: readonly number[];
   skipUndoPush?: boolean;
+  undoOverride?: { kind: UndoSnapshotKind; label: string; openedTabIds: number[] };
   withIntents?: boolean;
   activeRunKind?: ActiveRunKind;
   onPhase?: (phase: ActiveRunPhase, detail?: string) => void;
@@ -138,9 +139,7 @@ function classifyRulesForTabs(
       if (match.confidence === 'pinned') pinnedByTabId.set(tab.tabId, match.rule.categoryKey);
       localCategoryByTabId.set(tab.tabId, match.rule.categoryKey);
       bucketCounts.set(match.rule.categoryKey, (bucketCounts.get(match.rule.categoryKey) ?? 0) + 1);
-    } else {
-      unmatchedTabs.push(tab);
-    }
+    } else unmatchedTabs.push(tab);
   }
   return { pinnedByTabId, localCategoryByTabId, unmatchedTabs, hasLargeLocalBucket: Array.from(bucketCounts.values()).some((n) => n >= INTENT_SPLIT_MIN_TABS) };
 }
@@ -175,9 +174,7 @@ async function resolveStandardOrganize(
   };
   const { apiKey, modelId } = await readGeminiCreds();
   const fallbackLocal = (reason: string, geminiMs: number): PipelineResolution => {
-    for (const [id, entry] of mapStandardPlanAssignments(buildLocalGroupPlan(input, [...unmatchedTabs], enabledCats), unmatchedTabs, enabledCats, 'rule').entries()) {
-      standardAssignments.set(id, entry);
-    }
+    for (const [id, entry] of mapStandardPlanAssignments(buildLocalGroupPlan(input, [...unmatchedTabs], enabledCats), unmatchedTabs, enabledCats, 'rule').entries()) standardAssignments.set(id, entry);
     return { engine: 'local', modelId: 'local-rules', localCount: standardAssignments.size, aiCount: 0, geminiMs, fallbackReason: reason, standardAssignments };
   };
   if (!apiKey) return fallbackLocal('No Gemini API key saved — used local rules.', 0);
@@ -185,9 +182,7 @@ async function resolveStandardOrganize(
   const tG0 = performance.now();
   let thinkingLevel: GeminiThinkingLevel | undefined;
   try {
-    const rawPlan = await requestGroupingPlan(apiKey, modelId, input, undefined, {
-      tabWindowIds: unmatchedTabs.map((t) => t.windowId), onPhase: onNetPhase, onComplete: (meta) => { thinkingLevel = meta.thinkingLevel; },
-    });
+    const rawPlan = await requestGroupingPlan(apiKey, modelId, input, undefined, { tabWindowIds: unmatchedTabs.map((t) => t.windowId), onPhase: onNetPhase, onComplete: (meta) => { thinkingLevel = meta.thinkingLevel; } });
     const geminiMs = Math.max(0, Math.round(performance.now() - tG0));
     const aiMatched = mapStandardPlanAssignments(applyCurrentGroupGravity([...unmatchedTabs], rawPlan, options.scopeMode, enabledCats), unmatchedTabs, enabledCats, 'ai');
     for (const [id, entry] of aiMatched.entries()) standardAssignments.set(id, entry);
@@ -217,9 +212,7 @@ async function resolveCombinedOrganize(
 
   const tG0 = performance.now();
   try {
-    const res = await requestCombinedGroupingPlan({
-      apiKey, modelId, eligibleTabs, stripNeighbors, taxonomy, pinnedByTabId: classification.pinnedByTabId, onPhase: onNetPhase,
-    });
+    const res = await requestCombinedGroupingPlan({ apiKey, modelId, eligibleTabs, stripNeighbors, taxonomy, pinnedByTabId: classification.pinnedByTabId, onPhase: onNetPhase });
     const localCount = classification.localCategoryByTabId.size;
     return {
       engine: 'ai', modelId: res.modelId, localCount, aiCount: Math.max(0, eligibleTabs.length - localCount),
@@ -323,10 +316,7 @@ async function commitUnderLock(
       const live = liveById.get(t.tabId);
       if (!live || live.windowId !== t.windowId) continue;
       if (isTabProtected(live, freshTaxonomy.protectedTabs)) newlyProtected += 1;
-      else {
-        const tabUrl = isGroupableUrl(live.url) ? (live.url ?? '') : (live.pendingUrl ?? '');
-        if (isGroupableUrl(tabUrl)) verifiedTabWin.set(t.tabId, live.windowId);
-      }
+      else { const tabUrl = isGroupableUrl(live.url) ? (live.url ?? '') : (live.pendingUrl ?? ''); if (isGroupableUrl(tabUrl)) verifiedTabWin.set(t.tabId, live.windowId); }
     }
     const nowIso = new Date().toISOString();
     let groupedCount = 0, newGroupsCreated = 0, subgroupsCreated = 0, touchedWins = new Set<number>();
@@ -341,7 +331,14 @@ async function commitUnderLock(
       for (const winId of touchedWins) pruneEmptySubgroups(ensureWindowState(latest, winId));
       return { prevTree, savedTree: cloneVirtualTree(latest) };
     });
-    if (!options.skipUndoPush && (groupedCount > 0 || subgroupsCreated > 0)) {
+    if (options.undoOverride) {
+      const openedSet = new Set(options.undoOverride.openedTabIds);
+      const undoTabs = freshAllTabs.filter((t) => (touchedWins.has(t.windowId) || t.windowId === options.activeWindowId) && !(typeof t.id === 'number' && openedSet.has(t.id)));
+      await pushUndoSnapshot({
+        kind: options.undoOverride.kind, label: options.undoOverride.label, createdAt: nowIso,
+        tabs: toUndoRecords(undoTabs), previousProvenance, previousVirtualTree: prevTree, openedTabIds: options.undoOverride.openedTabIds,
+      });
+    } else if (!options.skipUndoPush && (groupedCount > 0 || subgroupsCreated > 0)) {
       const label = options.withIntents ? 'Organize + Intents' : (options.scopeMode === 'clean_all_windows' ? 'Organize all windows' : 'Organize window');
       await pushUndoSnapshot({
         kind: 'wave2-organize', label, createdAt: nowIso,
@@ -453,10 +450,7 @@ export async function organizeWithPipeline(options: OrganizePipelineOptions): Pr
  * respecting protected/pinned/detached tabs and manual `user` drags unless URL changed.
  */
 export async function maybeAutoRoutePinnedTab(tab: chrome.tabs.Tab, options?: { urlChanged?: boolean }): Promise<boolean> {
-  if (
-    typeof tab.id !== 'number' || tab.id <= 0 || typeof tab.windowId !== 'number' ||
-    tab.pinned || !isHttpOrHttpsUrl(tab.url) || isReopenInProgress(tab.windowId)
-  ) return false;
+  if (typeof tab.id !== 'number' || tab.id <= 0 || typeof tab.windowId !== 'number' || tab.pinned || !isHttpOrHttpsUrl(tab.url) || isReopenInProgress(tab.windowId)) return false;
   const tabId = tab.id, windowId = tab.windowId;
   const [taxonomy, tree] = await Promise.all([getTaxonomy(), getVirtualTree()]);
   if (isTabProtected(tab, taxonomy.protectedTabs) || tree.detachedTabIds.includes(tabId)) return false;
@@ -490,9 +484,7 @@ export async function maybeAutoRoutePinnedTab(tab: chrome.tabs.Tab, options?: { 
     });
     if (!applied) return false;
     await sortWindowTabsContiguously(windowId, savedTree, freshTaxonomy.categories.map((c) => c.categoryKey), freshTaxonomy.protectedTabs);
-  } finally {
-    await releaseMutationLock(lockToken);
-  }
+  } finally { await releaseMutationLock(lockToken); }
   scheduleWindowFingerprintSave(windowId);
   try { await scheduleDeviceSync(); } catch { /* best-effort */ }
   return true;

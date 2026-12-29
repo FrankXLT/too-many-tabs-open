@@ -40,7 +40,12 @@ export interface ViewRouter {
   handleEscape: (event: KeyboardEvent) => boolean;
 }
 
-function syncViewElements(el: ViewRouterElements, next: PanelViewMode, query: string): void {
+function syncViewElements(
+  el: ViewRouterElements,
+  next: PanelViewMode,
+  query: string,
+  searchOverlayVisible?: boolean,
+): void {
   el.shell.dataset.view = next;
   el.btnBookmarks.setAttribute('aria-pressed', String(next === 'bookmarks'));
   el.btnBookmarksBack.hidden = next !== 'bookmarks';
@@ -50,6 +55,10 @@ function syncViewElements(el: ViewRouterElements, next: PanelViewMode, query: st
   el.searchInput.placeholder =
     next === 'bookmarks' ? 'Filter saved groups or bookmarks…' : 'Filter tabs or categories…';
   el.searchInput.value = query;
+  if (searchOverlayVisible !== undefined) {
+    el.searchOverlay.hidden = !searchOverlayVisible;
+    el.btnSearchToggle.setAttribute('aria-expanded', String(searchOverlayVisible));
+  }
 }
 
 /**
@@ -61,6 +70,7 @@ export function createViewRouter(el: ViewRouterElements, cb: ViewRouterCallbacks
   let previousNonSettingsMode: 'tabs' | 'bookmarks' = 'tabs';
   let tabsSearchQuery = '';
   let bookmarksSearchQuery = '';
+  let searchOverlayWasOpen = false;
 
   const getSearchQuery = (): string => {
     if (mode === 'bookmarks') return bookmarksSearchQuery;
@@ -73,20 +83,31 @@ export function createViewRouter(el: ViewRouterElements, cb: ViewRouterCallbacks
     else if (mode === 'tabs') tabsSearchQuery = query;
   };
 
-  const applyMode = (next: PanelViewMode): void => {
+  const applyMode = (next: PanelViewMode, wasSettings: boolean): void => {
     const query = getSearchQuery();
-    syncViewElements(el, next, query);
+    let searchOverlayVisible: boolean | undefined;
+    if (next === 'settings') {
+      searchOverlayVisible = false;
+    } else if (wasSettings) {
+      searchOverlayVisible = searchOverlayWasOpen || query.length > 0;
+      searchOverlayWasOpen = false;
+    }
+    syncViewElements(el, next, query, searchOverlayVisible);
     cb.onViewChange(next, query);
   };
 
   const setMode = (next: PanelViewMode): void => {
+    const wasSettings = mode === 'settings';
     if (next === 'settings') {
-      if (mode !== 'settings') previousNonSettingsMode = mode;
+      if (mode !== 'settings') {
+        previousNonSettingsMode = mode;
+        searchOverlayWasOpen = !el.searchOverlay.hidden;
+      }
     } else {
       previousNonSettingsMode = next;
     }
     mode = next;
-    applyMode(next);
+    applyMode(next, wasSettings);
   };
 
   const toggleBookmarks = (): void => setMode(mode === 'bookmarks' ? 'tabs' : 'bookmarks');
@@ -104,7 +125,12 @@ export function createViewRouter(el: ViewRouterElements, cb: ViewRouterCallbacks
       cb.closeBookmarkPicker();
       return true;
     }
-    if (!el.searchOverlay.hidden) { event.preventDefault(); cb.onCloseSearch(); el.btnSearchToggle.focus(); return true; }
+    if (mode !== 'settings' && !el.searchOverlay.hidden) {
+      event.preventDefault();
+      cb.onCloseSearch();
+      el.btnSearchToggle.focus();
+      return true;
+    }
     if (mode === 'settings') { event.preventDefault(); closeSettings(); el.btnSettings.focus(); return true; }
     if (mode === 'bookmarks') { event.preventDefault(); returnToTabs(); el.btnBookmarks.focus(); return true; }
     return false;

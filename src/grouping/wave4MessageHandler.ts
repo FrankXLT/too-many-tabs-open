@@ -107,7 +107,9 @@ async function handleAutoSortMessage(
   const execute = async (): Promise<BackgroundResponse<unknown>> => {
     const data = await openBookmarkFolderAutoSort({ folderId, windowId, withIntents });
     const summary = data.message ?? `Opened ${data.openedTabIds.length} bookmark tab(s) with Auto-Sort.`;
-    await safeLog(summary, data.openedTabIds.length > 0 ? 'success' : 'info');
+    const isFallback = Boolean(data.message && /fell back|with fallback|already in progress/i.test(data.message));
+    const tone = isFallback ? 'warning' : (data.openedTabIds.length > 0 ? 'success' : 'info');
+    await safeLog(summary, tone);
     return { ok: true, data };
   };
   return deps?.runWithActive

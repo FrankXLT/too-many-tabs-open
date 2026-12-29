@@ -8,7 +8,7 @@ import { getBookmarkFolderItems, getSingleBookmarkItem } from '../bookmarks/book
 import { listDomainRules, matchDomainRuleSync } from '../storage/domainRuleStore';
 import {
   acquireMutationLock, generateUuid, getPreferences, getProvenance, getTaxonomy,
-  pushUndoSnapshot, releaseMutationLock,
+  popUndoSnapshot, pushUndoSnapshot, releaseMutationLock,
 } from '../storage/localStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
 import {
@@ -188,7 +188,7 @@ interface BatchAsSubgroupParams<T extends { title: string; url: string }> {
   subgroupRawTitle: string;
   undoLabel: string;
   resolveCategoryKey: (ctx: Awaited<ReturnType<typeof capturePreOpenState>>) => Promise<string>;
-  buildBackup?: (ctx: Awaited<ReturnType<typeof capturePreOpenState>>) => SavedBundleUndoBackup | undefined;
+  buildBackup?: (ctx: Awaited<ReturnType<typeof capturePreOpenState>>, opened: Array<{ item: T; tabId: number }>) => SavedBundleUndoBackup | undefined;
   afterOpen?: (opened: Array<{ item: T; tabId: number }>) => Promise<void>;
 }
 
@@ -197,21 +197,28 @@ async function runBatchAsSubgroupUnlocked<T extends { title: string; url: string
 ): Promise<OpenBookmarksResult> {
   const ctx = await capturePreOpenState(params.windowId);
   const categoryKey = await params.resolveCategoryKey(ctx);
-  const restoredBundleBackup = params.buildBackup?.(ctx);
   const opened = await createBookmarkTabs(params.itemsToOpen, params.windowId, false);
   if (opened.length === 0) throw new Error('Could not open any bookmark tabs.');
+  const restoredBundleBackup = params.buildBackup?.(ctx, opened);
   const openedTabIds = opened.map((o) => o.tabId);
   const parentLabel = ctx.taxonomy.categories.find((c) => c.categoryKey === categoryKey)?.label;
   const { subgroupTitle } = await assignTabsAndSortWindow({
     windowId: params.windowId, tabIds: openedTabIds, categoryKey, subgroupTitle: params.subgroupRawTitle,
     assignedBy: 'bookmark', categoryOrder: ctx.taxonomy.categories.map((c) => c.categoryKey), protectedTabs: ctx.taxonomy.protectedTabs, parentLabel,
   });
-  if (params.afterOpen) await params.afterOpen(opened);
   await pushUndoSnapshot({
     kind: 'wave4-open-bookmarks', label: params.undoLabel, createdAt: new Date().toISOString(),
     tabs: ctx.preUndoTabs, previousProvenance: ctx.previousProvenance, previousVirtualTree: ctx.prevTree,
     openedTabIds, ...(restoredBundleBackup ? { restoredBundleBackup } : {}),
   });
+  if (params.afterOpen) {
+    try {
+      await params.afterOpen(opened);
+    } catch (err) {
+      await popUndoSnapshot().catch(() => undefined);
+      throw err;
+    }
+  }
   await scheduleDeviceSync().catch(() => undefined);
   const message = buildCapMessage(openedTabIds.length, params.capped, params.skippedCount);
   return {
@@ -247,17 +254,17 @@ async function openSavedBundleInternal(
     if (selectedIdSet && targetItems.length === 0) {
       throw new Error('No matching bookmarks found in saved bundle.');
     }
-    const { validItems, itemsToOpen, capped, skippedCount } = prepareBookmarkBatch(targetItems);
+    const { itemsToOpen, capped, skippedCount } = prepareBookmarkBatch(targetItems);
     if (itemsToOpen.length === 0) throw new Error('Saved bookmark bundle has no valid http(s) bookmarks.');
 
     return runBatchAsSubgroupUnlocked({
       windowId: params.windowId, itemsToOpen, capped, skippedCount, subgroupRawTitle: bundle.title,
       undoLabel: `${clearAfterOpen ? 'Open & Clear' : 'Open'} ${bundle.title}`,
       resolveCategoryKey: async () => params.categoryKey,
-      buildBackup: clearAfterOpen ? (ctx) => ({
+      buildBackup: clearAfterOpen ? (ctx, opened) => ({
         folderId: params.folderId, categoryKey: params.categoryKey,
         categoryLabel: ctx.taxonomy.categories.find((c) => c.categoryKey === params.categoryKey)?.label ?? params.categoryKey,
-        bundleTitle: bundle.title, tabs: validItems.map(({ title, url }) => ({ title, url })),
+        bundleTitle: bundle.title, tabs: opened.map(({ item: { title, url } }) => ({ title, url })),
       }) : undefined,
       afterOpen: clearAfterOpen ? async (opened) => {
         await consumeBookmarkItems(params.folderId, opened.map((o) => o.item.bookmarkId), true);
@@ -355,39 +362,43 @@ export async function openBookmarkFolderAutoSort(params: {
   const { itemsToOpen, capped, skippedCount } = prepareBookmarkBatch(folder.items, folder.skippedCount);
   if (itemsToOpen.length === 0) throw new Error('Bookmark folder has no valid http(s) bookmarks.');
 
-  const [prefs, prevTreeRaw, previousProvenance, preTabs] = await Promise.all([
-    getPreferences(), getVirtualTree(), getProvenance(), chrome.tabs.query({ windowId: params.windowId }),
-  ]);
-  const prevTree = cloneVirtualTree(prevTreeRaw);
-  const preUndoTabs = toUndoRecords(preTabs);
-
-  const opened = await createBookmarkTabs(itemsToOpen, params.windowId, false);
+  const prefs = await getPreferences();
+  const opened = await withLockOrThrow(() => createBookmarkTabs(itemsToOpen, params.windowId, false));
   if (opened.length === 0) throw new Error('Could not open any tabs from bookmark folder.');
   const openedTabIds = opened.map((o) => o.tabId);
+  const undoLabel = `Open & Auto-Sort ${folder.folderTitle || 'Bookmarks'}`;
 
-  const pushOpenedUndo = () => pushUndoSnapshot({
-    kind: 'wave4-open-bookmarks', label: `Open & Auto-Sort ${folder.folderTitle || 'Bookmarks'}`,
-    createdAt: new Date().toISOString(), tabs: preUndoTabs, previousProvenance, previousVirtualTree: prevTree, openedTabIds,
-  });
+  const pushFallbackUndo = () => {
+    const snapshot = {
+      kind: 'wave4-open-bookmarks' as const, label: undoLabel, createdAt: new Date().toISOString(),
+      tabs: [], previousProvenance: {}, openedTabIds,
+    };
+    return withLockOrThrow(() => pushUndoSnapshot(snapshot))
+      .catch(() => pushUndoSnapshot(snapshot))
+      .catch(() => undefined);
+  };
 
   let pipelineResult: Awaited<ReturnType<typeof organizeWithPipeline>>;
   try {
     pipelineResult = await organizeWithPipeline({
       scopeMode: 'clean_window', freedomMode: prefs.freedomMode, activeWindowId: params.windowId,
       tabIds: openedTabIds, withIntents: Boolean(params.withIntents), skipUndoPush: true,
+      undoOverride: { kind: 'wave4-open-bookmarks', label: undoLabel, openedTabIds },
       activeRunKind: 'bookmark_autosort',
     });
   } catch (error) {
-    await pushOpenedUndo().catch(() => undefined);
+    await pushFallbackUndo();
     throw error;
   }
 
-  await pushOpenedUndo();
+  const fallbackReason = pipelineResult.fallbackReason?.trim();
+  if (fallbackReason?.toLowerCase().includes('already in progress') || pipelineResult.emptyReason) {
+    await pushFallbackUndo();
+  }
 
   const ruleMatches = pipelineResult.metrics?.localCount ?? (pipelineResult.engine === 'local' ? pipelineResult.groupedCount : 0);
   const aiCalls = pipelineResult.metrics?.aiCount ?? (pipelineResult.engine === 'ai' ? pipelineResult.groupedCount : 0);
   const capNote = buildCapMessage(openedTabIds.length, capped, skippedCount);
-  const fallbackReason = pipelineResult.fallbackReason?.trim();
   const summary = fallbackReason
     ? (pipelineResult.groupedCount > 0
       ? `Opened ${openedTabIds.length} bookmark tab(s) with fallback (${ruleMatches} rule, ${aiCalls} AI): ${fallbackReason}`

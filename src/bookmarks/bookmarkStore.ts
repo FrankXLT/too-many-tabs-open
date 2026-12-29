@@ -189,30 +189,33 @@ export async function ensureSavedCategoryFolder(categoryLabel: string): Promise<
 /** Saves groupable tabs into a unique bundle subfolder, removing the folder if 0 tabs save. */
 export async function saveTabsAsBundle(
   options: SaveTabsBundleOptions,
-): Promise<{ folderId: string; title: string; savedCount: number; savedUrls: string[] }> {
+): Promise<{ folderId: string; title: string; savedCount: number; savedUrls: string[]; failedTabs: SaveTabInput[] }> {
   const api = requireBookmarksApi();
   const eligibleTabs = options.tabs.filter((tab) => isGroupableUrl(tab.url));
   const fallbackTitle = truncateWithSuffix(normalizeFolderTitle(options.bundleTitle, 'Saved Tabs'), '', GROUP_TITLE_MAX_LEN);
-  if (eligibleTabs.length === 0) return { folderId: '', title: fallbackTitle, savedCount: 0, savedUrls: [] };
+  if (eligibleTabs.length === 0) {
+    return { folderId: '', title: fallbackTitle, savedCount: 0, savedUrls: [], failedTabs: [] };
+  }
 
   const categoryFolderId = await ensureSavedCategoryFolder(options.categoryLabel);
   const { folderId, title } = await createUniqueBundleFolder(api, categoryFolderId, options.bundleTitle);
 
   const savedUrls: string[] = [];
+  const failedTabs: SaveTabInput[] = [];
   for (const tab of eligibleTabs) {
     try {
       await api.create({ parentId: folderId, title: tab.title.trim() || tab.url, url: tab.url });
       savedUrls.push(tab.url);
     } catch {
-      // Ignore individual bookmark creation failures so remaining tabs still save.
+      failedTabs.push({ title: tab.title, url: tab.url });
     }
   }
 
   if (savedUrls.length === 0) {
     await removeBookmarkFolders([folderId]);
-    return { folderId: '', title, savedCount: 0, savedUrls: [] };
+    return { folderId: '', title, savedCount: 0, savedUrls: [], failedTabs };
   }
-  return { folderId, title, savedCount: savedUrls.length, savedUrls };
+  return { folderId, title, savedCount: savedUrls.length, savedUrls, failedTabs };
 }
 
 /** Saves direct category tabs as `<CategoryLabel> (YYYY-MM-DD)` plus each non-empty subgroup bundle. */
@@ -397,7 +400,7 @@ async function restoreIntoExistingSavedFolder(
   api: BookmarksApi,
   folderId: string,
   validTabs: Array<{ title: string; url: string }>,
-): Promise<number | null> {
+): Promise<{ restoredCount: number; failedTabs: Array<{ title: string; url: string }> } | null> {
   if (!(await isUnderSavedRoot(api, folderId))) return null;
   try {
     const [folderNode] = await api.get(folderId);
@@ -411,6 +414,7 @@ async function restoreIntoExistingSavedFolder(
     }
 
     let restoredCount = 0;
+    const failedTabs: Array<{ title: string; url: string }> = [];
     for (const tab of validTabs) {
       const normalized = normalizeHttpHref(tab.url);
       if (!normalized) continue;
@@ -423,10 +427,10 @@ async function restoreIntoExistingSavedFolder(
         await api.create({ parentId: folderId, title: tab.title.trim() || tab.url, url: tab.url });
         restoredCount += 1;
       } catch {
-        // Ignore individual bookmark creation failures so remaining tabs still restore.
+        failedTabs.push({ title: tab.title, url: tab.url });
       }
     }
-    return restoredCount;
+    return { restoredCount, failedTabs };
   } catch {
     return null;
   }
@@ -435,15 +439,15 @@ async function restoreIntoExistingSavedFolder(
 /** Restores valid `http(s)` bundle items into an existing saved folder (skipping duplicates) or creates a new bundle. */
 export async function restoreBundleItemsToFolder(
   options: RestoreBundleItemsOptions,
-): Promise<{ folderId: string; restoredCount: number }> {
+): Promise<{ folderId: string; restoredCount: number; failedTabs: Array<{ title: string; url: string }> }> {
   const api = getBookmarksApi();
   const validTabs = options.tabs.filter((tab) => isHttpUrl(tab.url));
-  if (!api || validTabs.length === 0) return { folderId: '', restoredCount: 0 };
+  if (!api || validTabs.length === 0) return { folderId: '', restoredCount: 0, failedTabs: [] };
 
   if (options.folderId) {
-    const restoredCount = await restoreIntoExistingSavedFolder(api, options.folderId, validTabs);
-    if (restoredCount !== null) {
-      return { folderId: options.folderId, restoredCount };
+    const existingRes = await restoreIntoExistingSavedFolder(api, options.folderId, validTabs);
+    if (existingRes !== null) {
+      return { folderId: options.folderId, ...existingRes };
     }
   }
 
@@ -452,5 +456,5 @@ export async function restoreBundleItemsToFolder(
     bundleTitle: options.bundleTitle,
     tabs: validTabs,
   });
-  return { folderId: saved.folderId, restoredCount: saved.savedCount };
+  return { folderId: saved.folderId, restoredCount: saved.savedCount, failedTabs: saved.failedTabs };
 }
