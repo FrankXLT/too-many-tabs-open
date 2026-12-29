@@ -32,6 +32,7 @@ import {
   splitCategoryIntoIntents, ungroupNativeStrip,
 } from './virtualTreeOps';
 import { handleWave4Message } from './wave4MessageHandler';
+import { handleWave5Message } from './wave5MessageHandler';
 
 const STALE_RUN_MS = 150_000;
 const IDLE_RUN: ActiveRunState = { running: false, kind: null, startedAt: null };
@@ -410,6 +411,7 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
     return { ok: true, data: { activeRun, undoCount: undoStack.length, undoTopLabel: undoStack.at(-1)?.label ?? null, activityLog } };
   }
   return (await handleWave4Message(raw, { runWithActive: runWithActiveState }))
+    ?? (await handleWave5Message(raw, { runWithActive: runWithActiveState }))
     ?? (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))

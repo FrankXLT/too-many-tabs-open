@@ -1,0 +1,434 @@
+/* Reorganize Bookmarks collapsible scope sheet & docked dry-run proposal bar */
+
+/* Menu-only Reorganize trigger pill inside #bookmarks-org-slot (no split divider) */
+#bookmarks-org-slot .bm-reorg-btn,
+.bm-reorg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 0;
+  padding: 0 9px 0 12px;
+  border: 0;
+  border-left: 0;
+  border-radius: 999px;
+  background: var(--tonal-bg, var(--active-bg));
+  color: var(--tonal-text, var(--active-text));
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#bookmarks-org-slot .bm-reorg-btn:hover,
+.bm-reorg-btn:hover {
+  background: var(--tonal-hover, color-mix(in srgb, var(--accent) 22%, var(--active-bg)));
+}
+#bookmarks-org-slot .bm-reorg-btn[aria-expanded='true'],
+.bm-reorg-btn[aria-expanded='true'] {
+  background: var(--active-bg);
+  color: var(--active-text);
+}
+.bm-reorg-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.bm-reorg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.bm-reorg-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  transform: rotate(0deg);
+}
+.bm-reorg-caret svg {
+  width: 14px;
+  height: 14px;
+}
+.bm-reorg-btn[aria-expanded='true'] .bm-reorg-caret {
+  transform: rotate(180deg);
+}
+
+/* Collapsible CR2023 scope sheet directly beneath .top-bar */
+.reorg-sheet {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-height: 55vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 10px 9px;
+  background: var(--header-bg);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  scrollbar-color: light-dark(#c4c7c5, #5f6368) transparent;
+  scrollbar-width: thin;
+}
+
+.reorg-sheet-label {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+}
+
+/* 3-button segmented mode selector: Existing | Category | Category + Purpose */
+.reorg-mode-group {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-hover);
+}
+.reorg-mode-btn,
+.reorg-mode-group > button {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.reorg-mode-btn:hover:not([aria-checked='true']):not([aria-pressed='true']),
+.reorg-mode-group > button:hover:not([aria-checked='true']):not([aria-pressed='true']) {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text);
+}
+.reorg-mode-btn.is-active,
+.reorg-mode-btn[aria-checked='true'],
+.reorg-mode-btn[aria-pressed='true'],
+.reorg-mode-group > button[aria-checked='true'],
+.reorg-mode-group > button[aria-pressed='true'] {
+  background: var(--active-bg);
+  color: var(--active-text);
+  font-weight: 600;
+}
+.reorg-mode-btn:disabled,
+.reorg-mode-group > button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.reorg-mode-btn:focus-visible,
+.reorg-mode-group > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 2-column native checkbox grid (light/dark via color-scheme + accent-color) */
+.reorg-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  min-width: 0;
+}
+.reorg-check,
+.reorg-checks > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 22px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.reorg-checkbox,
+.reorg-check input[type='checkbox'],
+.reorg-checks > label input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.reorg-check span,
+.reorg-checks > label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reorg-check.is-disabled,
+.reorg-check[data-disabled='true'],
+.reorg-checks > label[data-disabled='true'],
+.reorg-check:has(input:disabled),
+.reorg-checks > label:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.reorg-checkbox:disabled,
+.reorg-check input[type='checkbox']:disabled,
+.reorg-checks > label input[type='checkbox']:disabled {
+  cursor: not-allowed;
+}
+
+/* Single-line optional guidance input + Preview button */
+.reorg-guidance-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.reorg-guidance-input,
+.reorg-guidance-row input[type='text'] {
+  flex: 1 1 0%;
+  width: auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+}
+.reorg-guidance-input::placeholder,
+.reorg-guidance-row input[type='text']::placeholder {
+  color: var(--text-muted);
+}
+.reorg-guidance-input:focus-visible,
+.reorg-guidance-row input[type='text']:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  outline-offset: 0;
+}
+.reorg-guidance-input:disabled,
+.reorg-guidance-row input[type='text']:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.reorg-preview-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--active-bg);
+  color: var(--active-text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reorg-preview-btn:hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--active-bg));
+}
+.reorg-preview-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.reorg-preview-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.reorg-exclusion-note {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.reorg-error {
+  margin: 0; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  color: var(--danger); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere;
+}
+
+/* Docked bottom proposal review footer */
+.proposal-bar {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  padding: 7px 10px 9px; background: var(--header-bg); border-top: 1px solid var(--border); color: var(--text);
+}
+
+.proposal-tweak-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.proposal-tweak-input,
+.proposal-tweak-row input[type='text'] {
+  flex: 1 1 0%; width: auto; min-width: 0; height: 26px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 7px;
+  background: var(--bg); color: var(--text); font-size: 11.5px;
+}
+.proposal-tweak-input::placeholder,
+.proposal-tweak-row input[type='text']::placeholder { color: var(--text-muted); }
+.proposal-tweak-input:focus-visible,
+.proposal-tweak-row input[type='text']:focus-visible {
+  border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 32%, transparent); outline-offset: 0;
+}
+.proposal-tweak-input:disabled,
+.proposal-tweak-row input[type='text']:disabled { opacity: 0.6; cursor: not-allowed; }
+
+.proposal-footer-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; min-width: 0;
+}
+.proposal-status {
+  display: inline-flex; align-items: center; gap: 6px; flex: 1 1 130px; min-width: 0;
+  font-size: 11.5px; color: var(--text-secondary);
+}
+.proposal-status-dot { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 999px; background: var(--text-muted); }
+.proposal-bar[data-state='running'] .proposal-status-dot,
+.proposal-bar[data-state='waiting'] .proposal-status-dot,
+.proposal-bar[data-phase='local_rules'] .proposal-status-dot,
+.proposal-bar[data-phase='sending'] .proposal-status-dot,
+.proposal-bar[data-phase='waiting'] .proposal-status-dot,
+.proposal-status-dot[data-phase='local_rules'],
+.proposal-status-dot[data-phase='sending'],
+.proposal-status-dot[data-phase='waiting'],
+.proposal-status-dot.is-active { background: var(--accent); }
+.proposal-bar[data-state='ready'] .proposal-status-dot,
+.proposal-bar[data-phase='proposed'] .proposal-status-dot,
+.proposal-bar[data-phase='tweaked'] .proposal-status-dot,
+.proposal-status-dot[data-phase='proposed'],
+.proposal-status-dot[data-phase='tweaked'],
+.proposal-status-dot.is-ready { background: light-dark(#188038, #81c995); }
+.proposal-bar[data-state='error'] .proposal-status-dot,
+.proposal-bar[data-phase='error'] .proposal-status-dot,
+.proposal-status-dot[data-phase='error'],
+.proposal-status-dot.is-error { background: light-dark(#d93025, #f28b82); }
+.proposal-status-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-timer {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.proposal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.proposal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.proposal-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.proposal-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+.proposal-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.proposal-btn.is-accept {
+  border-color: transparent;
+  background: var(--active-bg);
+  color: var(--active-text);
+}
+.proposal-btn.is-accept:hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--active-bg));
+  color: var(--active-text);
+}
+
+/* Dry-run proposal preview header, engine badge, fallback note & tree */
+.proposal-preview-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border)); border-radius: 7px;
+  background: color-mix(in srgb, var(--active-bg) 34%, var(--bg));
+}
+.proposal-preview-title { font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
+.proposal-preview-summary {
+  flex: 1 1 auto; min-width: 0; font-size: 11px; font-variant-numeric: tabular-nums;
+  color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.proposal-engine-badge {
+  flex: 0 0 auto; display: inline-flex; align-items: center; height: 18px; padding: 0 7px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--text-secondary);
+  font-size: 10px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap;
+}
+.proposal-engine-badge[data-engine='ai'] {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--active-bg); color: var(--active-text);
+}
+.proposal-fallback-note {
+  margin: 0; padding: 5px 8px; border-radius: 6px; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, light-dark(#e37400, #fdd663) 34%, var(--border));
+  background: color-mix(in srgb, light-dark(#e37400, #fdd663) 10%, var(--bg)); color: var(--text-secondary);
+}
+.proposal-preview-tree { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+/* Transitions & pulse strictly guarded by prefers-reduced-motion */
+@media (prefers-reduced-motion: no-preference) {
+  .bm-reorg-btn,
+  .reorg-mode-btn,
+  .reorg-mode-group > button,
+  .reorg-preview-btn,
+  .reorg-guidance-input,
+  .reorg-guidance-row input[type='text'],
+  .proposal-tweak-input,
+  .proposal-tweak-row input[type='text'],
+  .proposal-btn { transition: background 120ms ease, color 120ms ease, border-color 120ms ease; }
+  .bm-reorg-caret { transition: transform 160ms ease; }
+  .proposal-bar[data-state='running'] .proposal-status-dot,
+  .proposal-bar[data-state='waiting'] .proposal-status-dot,
+  .proposal-bar[data-phase='local_rules'] .proposal-status-dot,
+  .proposal-bar[data-phase='sending'] .proposal-status-dot,
+  .proposal-bar[data-phase='waiting'] .proposal-status-dot,
+  .proposal-status-dot[data-phase='local_rules'],
+  .proposal-status-dot[data-phase='sending'],
+  .proposal-status-dot[data-phase='waiting'],
+  .proposal-status-dot.is-active { animation: reorg-status-pulse 1.4s ease-in-out infinite; }
+  @keyframes reorg-status-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+}
+
+/* Narrow <= 340px (320px sidepanel) responsiveness: zero horizontal overflow */
+@media (max-width: 340px) {
+  .reorg-checks { grid-template-columns: minmax(0, 1fr); }
+  .reorg-mode-btn, .reorg-mode-group > button { padding: 0 6px; font-size: 10.5px; }
+  .proposal-btn { padding: 0 8px; font-size: 11px; }
+}
+
+/* Hidden guards & Settings view isolation */
+.reorg-sheet[hidden],
+.proposal-bar[hidden],
+.proposal-tweak-row[hidden],
+.panel-shell:has(#view-settings:not([hidden])) .reorg-sheet,
+.panel-shell:has(#view-settings:not([hidden])) .proposal-bar {
+  display: none;
+}

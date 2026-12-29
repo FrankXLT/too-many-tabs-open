@@ -23,6 +23,7 @@ import { getActiveTreeDrag, setTreeDragEndCallback } from './treeDragDrop';
 import { renderMainTree, renderRollupBar, type RenderTreeOptions } from './treeView';
 import { createViewRouter, type ViewRouter } from './viewRouter';
 import { buildWave3Callbacks, wireOrganizeMenu, type OrganizeSelection, type Wave3Callbacks } from './wave3Menu';
+import { createWave5Controller, type Wave5Controller } from './wave5Wiring';
 
 const TOAST_DISMISS_MS = 6_000;
 const LIVE_DEBOUNCE_MS = 120;
@@ -52,6 +53,7 @@ function queryElements() {
     rollupContainer: div('rollup-container'), statusFooter: reqEl('status-footer'), statusFooterDot: reqEl('status-footer-dot'),
     statusFooterLabel: reqEl('status-footer-label'), statusFooterTimer: reqEl('status-footer-timer'),
     viewSettings: reqEl('view-settings'), btnSettingsBack: btn('btn-settings-back'),
+    bookmarksOrgSlot: sel('#bookmarks-org-slot'), btnBmReorg: btn('btn-bm-reorg'), reorgSheet: reqEl('reorg-sheet'), proposalBar: div('proposal-bar'),
   };
 }
 
@@ -64,7 +66,7 @@ interface PanelCtx {
   refreshInFlight: boolean; refreshQueued: boolean; pendingRefresh: boolean; renderOptions: RenderTreeOptions;
   bookmarksViewState: BookmarksViewState; viewRouter: ViewRouter;
   searchCtrl: { open: () => void; close: (clear: boolean, restoreFocus: boolean) => void };
-  treeCb: TreeCallbacks; csCb: CrossSourceCallbacks; bmCb: BookmarksViewCallbacks; wave3: Wave3Callbacks;
+  treeCb: TreeCallbacks; csCb: CrossSourceCallbacks; bmCb: BookmarksViewCallbacks; wave3: Wave3Callbacks; wave5: Wave5Controller;
 }
 
 function injectStaticIcons(el: PanelElements): void {
@@ -102,7 +104,8 @@ function showToast(ctx: PanelCtx, message: string, showUndoButton: boolean): voi
 const updateRollupOffset = (el: PanelElements): void => {
   const rollupH = el.rollupBar.hidden ? 0 : Math.ceil(el.rollupBar.getBoundingClientRect().height);
   const footerH = el.statusFooter.hidden ? 0 : Math.ceil(el.statusFooter.getBoundingClientRect().height);
-  el.panelShell.style.setProperty('--rollup-offset', `${rollupH + footerH}px`);
+  const proposalH = el.proposalBar.hidden ? 0 : Math.ceil(el.proposalBar.getBoundingClientRect().height);
+  el.panelShell.style.setProperty('--rollup-offset', `${rollupH + footerH + proposalH}px`);
 };
 
 function applyScopeUi(ctx: PanelCtx): void {
@@ -125,6 +128,7 @@ function renderBookmarksPanel(ctx: PanelCtx, data: PanelData): void {
     categories: data.taxonomy.categories, savedBundlesByCategory: data.savedBundlesByCategory,
     closedWindows: data.closedWindows, bookmarkRoots: data.bookmarkRoots, domainRules: data.domainRules?.rules ?? [],
     searchQuery: ctx.viewRouter.getMode() === 'bookmarks' ? ctx.viewRouter.getSearchQuery() : '', state: ctx.bookmarksViewState, callbacks: ctx.bmCb,
+    proposal: ctx.wave5.getActiveProposal(), proposalRenderer: ctx.wave5.renderProposalInto,
   });
 }
 
@@ -282,6 +286,8 @@ function buildBookmarksCallbacks(ctx: PanelCtx): BookmarksViewCallbacks {
       else handleExternalDrop(ctx, { url }, { categoryKey });
     },
     onDismissClosedWindow: (snapshotId) => ctx.wave3.closedWindows.onDismissWindow(snapshotId),
+    onToggleViewMode: (m) => ctx.wave5.onToggleViewMode(m),
+    onToggleToolbar: (r) => ctx.wave5.onToggleToolbar(r),
   };
 }
 
@@ -418,7 +424,7 @@ async function init(): Promise<void> {
   const el = queryElements();
   injectStaticIcons(el);
   const statusFooter = createStatusFooterController({ root: el.statusFooter, dot: el.statusFooterDot, label: el.statusFooterLabel, timer: el.statusFooterTimer });
-  window.addEventListener('beforeunload', () => statusFooter.dispose());
+  window.addEventListener('beforeunload', () => { statusFooter.dispose(); ctx.wave5.dispose(); });
   const ctx: PanelCtx = {
     el, settingsCtrl: createSettingsController(), statusFooter, latestData: null,
     organizeSel: { scope: 'window', withIntents: false }, isOrganizing: false, organizeMenu: { applyLabel: () => undefined },
@@ -426,21 +432,22 @@ async function init(): Promise<void> {
     refreshInFlight: false, refreshQueued: false, pendingRefresh: false,
     renderOptions: { searchQuery: '', expandedCrossSource: new Set(), selectedCheckboxes: new Map(), busyCategoryKey: null },
     bookmarksViewState: createBookmarksViewState(), viewRouter: {} as ViewRouter, searchCtrl: { open: () => undefined, close: () => undefined },
-    treeCb: {} as TreeCallbacks, csCb: {} as CrossSourceCallbacks, bmCb: {} as BookmarksViewCallbacks, wave3: {} as Wave3Callbacks,
+    treeCb: {} as TreeCallbacks, csCb: {} as CrossSourceCallbacks, bmCb: {} as BookmarksViewCallbacks, wave3: {} as Wave3Callbacks, wave5: {} as Wave5Controller,
   };
   ctx.viewRouter = createViewRouter({
     shell: el.panelShell, btnBookmarks: el.btnBookmarks, btnBookmarksBack: el.btnBookmarksBack, btnSettings: el.btnSettings,
     viewTree: el.viewTree, viewBookmarks: el.viewBookmarks, viewSettings: el.viewSettings,
-    searchOverlay: el.searchOverlay, searchInput: el.searchInput, btnSearchToggle: el.btnSearchToggle,
+    searchOverlay: el.searchOverlay, searchInput: el.searchInput, btnSearchToggle: el.btnSearchToggle, bookmarksOrgSlot: el.bookmarksOrgSlot,
   }, {
     onViewChange: (mode, q) => {
       el.btnSettings.setAttribute('aria-pressed', String(mode === 'settings'));
       if (mode !== 'settings') ctx.settingsCtrl.hideApiKey?.();
       ctx.renderOptions.searchQuery = q;
       if (mode === 'settings') el.btnSettingsBack.focus();
-      renderActiveView(ctx, mode); syncTopShadow(ctx, mode);
+      ctx.wave5.syncVisibility(mode); renderActiveView(ctx, mode); syncTopShadow(ctx, mode);
     },
     onCloseSearch: () => ctx.searchCtrl.close(true, false),
+    hasOpenReorgSheet: () => ctx.wave5.isSheetOrTweakOpen(), closeReorgSheet: () => ctx.wave5.handleEscape(),
     hasOpenBookmarkPicker: () => hasOpenBookmarkPicker(ctx.bookmarksViewState),
     closeBookmarkPicker: () => { if (closeBookmarkPicker(ctx.bookmarksViewState) && ctx.latestData) renderBookmarksPanel(ctx, ctx.latestData); },
     hasOpenOrganizeMenu: () => Boolean(el.organizeMenu.matches?.(':popover-open')),
@@ -450,6 +457,15 @@ async function init(): Promise<void> {
     runBgAction: (req, fmt, onOk) => runBgAction(ctx, req, fmt, onOk),
     withWindow: (fn) => withWin(ctx, fn), onInvalidDomain: (msg) => showToast(ctx, msg, false),
   });
+  ctx.wave5 = createWave5Controller({
+    btnReorg: el.btnBmReorg, reorgSheet: el.reorgSheet, proposalBar: el.proposalBar, statusFooter: el.statusFooter,
+    bookmarksViewState: ctx.bookmarksViewState, getLatestData: () => ctx.latestData,
+    isBookmarksView: () => ctx.viewRouter.getMode() === 'bookmarks',
+    onRerenderBookmarks: () => { if (ctx.latestData) renderBookmarksPanel(ctx, ctx.latestData); },
+    onRefresh: () => refresh(ctx), onToast: (msg, undo) => showToast(ctx, msg, Boolean(undo)),
+    onUpdateOffsets: () => updateRollupOffset(el),
+  });
+  ctx.wave5.injectIcons();
   ctx.treeCb = buildTreeCallbacks(ctx, ctx.wave3.treeWave3);
   ctx.csCb = buildCrossSourceCallbacks(ctx, ctx.wave3.crossSourceFocus);
   ctx.bmCb = buildBookmarksCallbacks(ctx);
@@ -466,7 +482,7 @@ async function init(): Promise<void> {
   });
   bindControlsAndShortcuts(ctx);
   registerLiveListeners(ctx);
-  if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(() => updateRollupOffset(el)); ro.observe(el.rollupBar); ro.observe(el.statusFooter); }
+  if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(() => updateRollupOffset(el)); ro.observe(el.rollupBar); ro.observe(el.statusFooter); ro.observe(el.proposalBar); }
   updateRollupOffset(el);
   await refresh(ctx);
 }

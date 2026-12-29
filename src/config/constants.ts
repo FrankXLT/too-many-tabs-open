@@ -82,6 +82,12 @@ export const ALARM_NAMES = {
 
 /** Chrome Bookmarks hierarchy root under "Other Bookmarks". */
 export const BOOKMARK_SAVED_ROOT_NAME = 'TMTO Saved';
+/** Chrome Bookmarks backup root under "Other Bookmarks" (hidden from UI tree & AI reorg). */
+export const BOOKMARK_BACKUPS_ROOT_NAME = 'TMTO Backups';
+/** Maximum rolling backup folders retained under TMTO Backups. */
+export const BOOKMARK_BACKUPS_MAX = 2;
+/** Minimum links sharing a durable purpose before creating a Level-2 Purpose subfolder. */
+export const BOOKMARK_REORG_PURPOSE_MIN = 3;
 
 /** Chrome `chrome.storage.sync` hard limits and safe per-device budgets. */
 export const SYNC_QUOTA_BYTES = 102_400;

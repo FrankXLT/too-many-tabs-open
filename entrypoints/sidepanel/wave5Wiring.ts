@@ -1,0 +1,267 @@
+/**
+ * Side Panel Wave 5 controller: Reorganize scope sheet, live 0.1s timer,
+ * proposal preview/tweak/accept/reject lifecycle, toolbar slicing, and view mode persistence.
+ */
+import {
+  DEFAULT_REORG_SCOPE, type ActiveRunState, type BackgroundRequest, type BackgroundResponse,
+  type BookmarkReorgMode, type BookmarkReorgScopeOptions, type BookmarksViewMode, type CategoryEntry,
+  type ReorgAcceptResult, type ReorgProgressPhase, type ReorgProposal, type ToolbarSliceRequest,
+  type ToolbarSliceResult,
+} from '../../src/models/types';
+import { createCaretDownIcon } from '../../src/ui/icons';
+import type { BookmarksViewState } from './bookmarksView';
+import { sendBg, type PanelData } from './panelState';
+import {
+  renderProposalBar, renderProposalPreviewTree, renderReorgSheet,
+  type ReorgSheetCallbacks, type ReorgSheetState,
+} from './reorgSheetView';
+
+const VIEW_MODE_KEY = 'tmto:bmViewMode';
+const ACTIVE_RUN_KEY = 'tmto:activeRun';
+const TIMER_TICK_MS = 100;
+
+/** Host dependencies injected from Side Panel `main.ts` into the Wave 5 controller. */
+export interface Wave5Host {
+  btnReorg: HTMLButtonElement;
+  reorgSheet: HTMLElement;
+  proposalBar: HTMLElement;
+  statusFooter: HTMLElement;
+  bookmarksViewState: BookmarksViewState;
+  getLatestData: () => PanelData | null;
+  isBookmarksView: () => boolean;
+  onRerenderBookmarks: () => void;
+  onRefresh: () => Promise<void>;
+  onToast: (message: string, undo?: boolean) => void;
+  onUpdateOffsets: () => void;
+}
+
+/** Public API exposed to `main.ts` and `viewRouter.ts` for Wave 5 bookmark controls. */
+export interface Wave5Controller {
+  injectIcons: () => void;
+  getActiveProposal: () => ReorgProposal | null;
+  isSheetOpen: () => boolean;
+  isSheetOrTweakOpen: () => boolean;
+  hasOpenProposalOrSheet: () => boolean;
+  closeSheet: () => boolean;
+  handleEscape: () => boolean;
+  syncVisibility: (mode: 'tabs' | 'bookmarks' | 'settings') => void;
+  renderProposalInto: (container: HTMLElement, proposal: ReorgProposal, categories: readonly CategoryEntry[]) => void;
+  onToggleViewMode: (mode: BookmarksViewMode) => void;
+  onToggleToolbar: (req: ToolbarSliceRequest) => void;
+  renderChrome: () => void;
+  dispose: () => void;
+}
+
+interface Wave5SheetState extends ReorgSheetState {
+  accepting: boolean;
+}
+
+interface Wave5Ctx {
+  host: Wave5Host;
+  sheet: Wave5SheetState;
+  proposal: ReorgProposal | null;
+  lastMode: 'tabs' | 'bookmarks' | 'settings';
+  timerId: number | null;
+  runStartedMs: number;
+  runSeq: number;
+  hidStatusFooter: boolean;
+  disposed: boolean;
+  renderChrome: () => void;
+}
+
+const readViewMode = (): BookmarksViewMode => {
+  try { return localStorage.getItem(VIEW_MODE_KEY) === 'roots' ? 'roots' : 'unified'; } catch { return 'unified'; }
+};
+const writeViewMode = (mode: BookmarksViewMode): void => {
+  try { localStorage.setItem(VIEW_MODE_KEY, mode); } catch { /* ignore unavailable localStorage */ }
+};
+const formatTenths = (ms: number): string => `${((Number.isFinite(ms) && ms > 0 ? ms : 0) / 1000).toFixed(1)}s`;
+
+function stopTimer(ctx: Wave5Ctx): void {
+  if (ctx.timerId !== null) { window.clearInterval(ctx.timerId); ctx.timerId = null; }
+}
+
+function startTimer(ctx: Wave5Ctx): void {
+  stopTimer(ctx);
+  ctx.runStartedMs = Date.now();
+  ctx.sheet.elapsedMs = 0;
+  ctx.timerId = window.setInterval(() => {
+    if (ctx.disposed || !ctx.sheet.busy) { stopTimer(ctx); return; }
+    ctx.sheet.elapsedMs = Math.max(0, Date.now() - ctx.runStartedMs);
+    const text = formatTenths(ctx.sheet.elapsedMs);
+    for (const el of ctx.host.proposalBar.querySelectorAll<HTMLElement>('.proposal-timer, .status-footer-timer')) {
+      if (el.textContent !== text) el.textContent = text;
+    }
+  }, TIMER_TICK_MS);
+}
+
+async function runProposalPhase(
+  ctx: Wave5Ctx, initialPhase: ReorgProgressPhase, request: BackgroundRequest,
+  donePhase: 'proposed' | 'tweaked', closeSheetOnDone: boolean,
+): Promise<void> {
+  const seq = ++ctx.runSeq;
+  ctx.sheet.busy = true; ctx.sheet.phase = initialPhase; ctx.sheet.error = null;
+  startTimer(ctx); ctx.renderChrome();
+  const res = await sendBg<ReorgProposal>(request);
+  if (ctx.disposed || seq !== ctx.runSeq) return;
+  stopTimer(ctx); ctx.sheet.busy = false;
+  if (!res.ok) {
+    ctx.sheet.phase = 'error'; ctx.sheet.error = res.error;
+    ctx.sheet.elapsedMs = Math.max(0, Date.now() - ctx.runStartedMs);
+    ctx.renderChrome();
+    return;
+  }
+  ctx.proposal = res.data; ctx.sheet.phase = donePhase; ctx.sheet.elapsedMs = res.data.elapsedMs;
+  ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = ''; ctx.sheet.error = null;
+  if (closeSheetOnDone) ctx.sheet.open = false;
+  ctx.renderChrome(); ctx.host.onRerenderBookmarks();
+}
+
+async function acceptProposal(ctx: Wave5Ctx): Promise<void> {
+  if (ctx.sheet.busy || ctx.sheet.accepting || !ctx.proposal) return;
+  const seq = ++ctx.runSeq;
+  ctx.sheet.busy = true; ctx.sheet.accepting = true; ctx.sheet.error = null; ctx.renderChrome();
+  let res: BackgroundResponse<ReorgAcceptResult>;
+  try {
+    res = await sendBg<ReorgAcceptResult>({ type: 'tmto:acceptBookmarkReorg', proposal: ctx.proposal });
+  } finally {
+    ctx.sheet.accepting = false;
+  }
+  if (ctx.disposed) return;
+  if (seq !== ctx.runSeq) {
+    if (res.ok) await ctx.host.onRefresh();
+    return;
+  }
+  ctx.sheet.busy = false;
+  if (!res.ok) { ctx.sheet.phase = 'error'; ctx.sheet.error = res.error; ctx.renderChrome(); return; }
+  stopTimer(ctx);
+  ctx.proposal = null; ctx.sheet.phase = 'idle'; ctx.sheet.open = false;
+  ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = ''; ctx.sheet.elapsedMs = 0; ctx.sheet.error = null;
+  ctx.renderChrome();
+  await ctx.host.onRefresh();
+  if (!ctx.disposed) ctx.host.onToast(`${res.data.undoLabel} (${res.data.appliedMoves} moved)`, true);
+}
+
+function buildSheetCallbacks(ctx: Wave5Ctx): ReorgSheetCallbacks {
+  return {
+    onModeChange: (mode: BookmarkReorgMode) => { if (!ctx.sheet.busy) { ctx.sheet.mode = mode; ctx.renderChrome(); } },
+    onScopeToggle: (key: keyof BookmarkReorgScopeOptions, checked: boolean) => {
+      if (!ctx.sheet.busy) { ctx.sheet.scope = { ...ctx.sheet.scope, [key]: checked }; ctx.renderChrome(); }
+    },
+    onGuidanceInput: (value: string) => { ctx.sheet.guidance = value; },
+    onPreview: () => {
+      if (ctx.sheet.busy) return;
+      const scope: BookmarkReorgScopeOptions = {
+        ...ctx.sheet.scope,
+        purposeSubfolders: ctx.sheet.mode === 'category_purpose' && ctx.sheet.scope.purposeSubfolders,
+      };
+      void runProposalPhase(ctx, 'local_rules', { type: 'tmto:previewBookmarkReorg', mode: ctx.sheet.mode, scope, guidance: ctx.sheet.guidance }, 'proposed', true);
+    },
+    onAccept: () => { void acceptProposal(ctx); },
+    onToggleTweak: () => { if (!ctx.sheet.busy && ctx.proposal) { ctx.sheet.tweakOpen = !ctx.sheet.tweakOpen; ctx.renderChrome(); } },
+    onTweakInput: (value: string) => { ctx.sheet.tweakText = value; },
+    onSubmitTweak: () => {
+      const instruction = ctx.sheet.tweakText.trim();
+      if (!ctx.sheet.busy && ctx.proposal && instruction) {
+        void runProposalPhase(ctx, 'sending', { type: 'tmto:tweakBookmarkReorg', proposal: ctx.proposal, instruction }, 'tweaked', false);
+      }
+    },
+    onReject: () => {
+      if (ctx.sheet.accepting) return;
+      ctx.runSeq += 1; stopTimer(ctx); ctx.proposal = null; ctx.sheet.busy = false;
+      ctx.sheet.phase = 'idle'; ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = '';
+      ctx.sheet.error = null; ctx.sheet.elapsedMs = 0;
+      ctx.renderChrome(); ctx.host.onRerenderBookmarks();
+    },
+  };
+}
+
+function handleControllerEscape(ctx: Wave5Ctx): boolean {
+  if (ctx.sheet.tweakOpen) {
+    const inside = ctx.host.proposalBar.contains(document.activeElement);
+    ctx.sheet.tweakOpen = false;
+    ctx.renderChrome();
+    if (inside) ctx.host.proposalBar.querySelector<HTMLButtonElement>('.proposal-tweak-btn')?.focus();
+    return true;
+  }
+  if (ctx.sheet.open) { ctx.sheet.open = false; ctx.renderChrome(); ctx.host.btnReorg.focus(); return true; }
+  return false;
+}
+
+/** Creates the Side Panel Wave 5 controller managing Reorganize sheet, proposal bar, and toolbar state. */
+export function createWave5Controller(host: Wave5Host): Wave5Controller {
+  host.bookmarksViewState.viewMode = readViewMode();
+  const ctx: Wave5Ctx = {
+    host, proposal: null, lastMode: host.isBookmarksView() ? 'bookmarks' : 'tabs',
+    timerId: null, runStartedMs: 0, runSeq: 0, hidStatusFooter: false, disposed: false,
+    sheet: {
+      open: false, mode: 'category_purpose', scope: { ...DEFAULT_REORG_SCOPE }, guidance: '',
+      busy: false, accepting: false, tweakOpen: false, tweakText: '', phase: 'idle', elapsedMs: 0, error: null,
+    },
+    renderChrome: () => undefined,
+  };
+  const sheetCb = buildSheetCallbacks(ctx);
+
+  const restoreStatusFooter = (): void => {
+    if (!ctx.hidStatusFooter) return;
+    ctx.hidStatusFooter = false;
+    if (host.statusFooter.dataset.phase && host.statusFooter.dataset.phase !== 'idle') host.statusFooter.hidden = false;
+  };
+  const syncVisibility = (mode: 'tabs' | 'bookmarks' | 'settings'): void => {
+    ctx.lastMode = mode;
+    if (mode !== 'bookmarks') { host.reorgSheet.hidden = true; host.proposalBar.hidden = true; restoreStatusFooter(); }
+    else {
+      renderReorgSheet(host.reorgSheet, ctx.sheet, sheetCb);
+      renderProposalBar(host.proposalBar, ctx.sheet, ctx.proposal, sheetCb);
+      if (!host.proposalBar.hidden) { host.statusFooter.hidden = true; ctx.hidStatusFooter = true; }
+      else restoreStatusFooter();
+    }
+    host.onUpdateOffsets();
+  };
+  ctx.renderChrome = () => {
+    host.btnReorg.setAttribute('aria-expanded', String(ctx.sheet.open));
+    syncVisibility(host.isBookmarksView() ? 'bookmarks' : ctx.lastMode === 'bookmarks' ? 'tabs' : ctx.lastMode);
+  };
+
+  const onBtnReorgClick = (): void => { if (!ctx.disposed) { ctx.sheet.open = !ctx.sheet.open; ctx.renderChrome(); } };
+  const onStorageChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string): void => {
+    if (ctx.disposed || !ctx.sheet.busy || area !== 'session') return;
+    const next = changes[ACTIVE_RUN_KEY]?.newValue as ActiveRunState | undefined;
+    if (!next?.running || (next.kind && next.kind !== 'bookmark_reorg')) return;
+    if ((next.phase === 'local_rules' || next.phase === 'sending' || next.phase === 'waiting') && ctx.sheet.phase !== next.phase) {
+      ctx.sheet.phase = next.phase; ctx.renderChrome();
+    }
+  };
+  host.btnReorg.addEventListener('click', onBtnReorgClick);
+  try { chrome.storage?.onChanged?.addListener?.(onStorageChanged); } catch { /* ignore unavailable chrome.storage */ }
+
+  return {
+    injectIcons: () => {
+      const caret = host.btnReorg.querySelector<HTMLElement>('.bm-reorg-caret');
+      if (caret && !caret.querySelector('svg')) caret.appendChild(createCaretDownIcon());
+    },
+    getActiveProposal: () => ctx.proposal,
+    isSheetOpen: () => ctx.sheet.open,
+    isSheetOrTweakOpen: () => ctx.sheet.open || ctx.sheet.tweakOpen,
+    hasOpenProposalOrSheet: () => ctx.sheet.open || ctx.sheet.tweakOpen || ctx.proposal !== null,
+    closeSheet: () => { if (!ctx.sheet.open) return false; ctx.sheet.open = false; ctx.renderChrome(); return true; },
+    handleEscape: () => handleControllerEscape(ctx),
+    syncVisibility,
+    renderProposalInto: (container, proposal, categories) => renderProposalPreviewTree(container, proposal, categories),
+    onToggleViewMode: (mode) => { host.bookmarksViewState.viewMode = mode; writeViewMode(mode); host.onRerenderBookmarks(); },
+    onToggleToolbar: (req) => {
+      void sendBg<ToolbarSliceResult>({ type: 'tmto:setBookmarkToolbarState', ...req }).then(async (res) => {
+        if (ctx.disposed) return;
+        if (!res.ok) { host.onToast(res.error, false); return; }
+        await host.onRefresh();
+        if (!ctx.disposed && res.data.affectedCount > 0 && res.data.undoLabel) host.onToast(res.data.undoLabel, true);
+      });
+    },
+    renderChrome: ctx.renderChrome,
+    dispose: () => {
+      ctx.disposed = true; ctx.runSeq += 1; stopTimer(ctx);
+      host.btnReorg.removeEventListener('click', onBtnReorgClick);
+      try { chrome.storage?.onChanged?.removeListener?.(onStorageChanged); } catch { /* ignore unavailable chrome.storage */ }
+    },
+  };
+}

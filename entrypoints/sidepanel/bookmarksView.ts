@@ -1,18 +1,20 @@
 /**
  * Pure DOM renderer for the Side Panel Bookmarks tab: Saved and Unloaded Groups
- * (TMTO Saved Bundles + Recently Closed Windows) and the Chrome Bookmarks Tree
- * with inline folder actions and pinned "→ Category" tags.
+ * (TMTO Saved Bundles + Recently Closed Windows), unified/roots Chrome Bookmarks
+ * with CR2023 right-edge toolbar controls, pinned category dots, and reorg preview.
  */
 import { filterBookmarkRoots } from '../../src/bookmarks/bookmarkTree';
+import { buildUnifiedBookmarkTree, filterUnifiedBookmarkTree } from '../../src/bookmarks/unifiedBookmarkTree';
 import { CLOSED_WINDOWS_MAX } from '../../src/config/constants';
 import type {
-  CategoryEntry, ChromeBookmarkFolderNode, ChromeBookmarkLeafNode, ChromeBookmarkRoot,
-  ClosedWindowSnapshot, DomainRule, SavedBookmarkBundle, SavedBookmarkItem,
-  TabGroupColor, TaxonomyEnvelope,
+  BookmarksViewMode, CategoryEntry, ChromeBookmarkLeafNode, ChromeBookmarkRoot,
+  ClosedWindowSnapshot, DomainRule, ReorgProposal, SavedBookmarkBundle, SavedBookmarkItem,
+  TabGroupColor, TaxonomyEnvelope, ToolbarPresence, ToolbarSliceRequest,
+  UnifiedBookmarkFolderNode, UnifiedBookmarkLeafNode, UnifiedBookmarkTreeItem,
 } from '../../src/models/types';
 import { matchDomainRuleSync } from '../../src/storage/domainRuleStore';
 import { createFaviconElement } from '../../src/ui/favicon';
-import { createCaretDownIcon, createFolderIcon } from '../../src/ui/icons';
+import { createCaretDownIcon, createFolderIcon, createToolbarWindowIcon } from '../../src/ui/icons';
 import { renderRecentlyClosedSection } from './closedWindowsView';
 import { createEl } from './panelState';
 
@@ -26,6 +28,8 @@ export interface BookmarksViewCallbacks {
   onReopenClosedWindow: (snapshotId: string) => void;
   onOpenClosedWindowTab: (snapshotId: string, url: string, categoryKey: string | null) => void;
   onDismissClosedWindow: (snapshotId: string) => void;
+  onToggleViewMode?: (mode: BookmarksViewMode) => void;
+  onToggleToolbar?: (req: ToolbarSliceRequest) => void;
 }
 
 export interface BookmarksViewState {
@@ -33,6 +37,7 @@ export interface BookmarksViewState {
   bookmarksSectionCollapsed: boolean;
   collapsedFolderIds: Set<string>;
   expandedPickerFolderId: string | null;
+  viewMode?: BookmarksViewMode;
 }
 
 export interface BookmarksViewOptions {
@@ -44,6 +49,8 @@ export interface BookmarksViewOptions {
   searchQuery: string;
   state: BookmarksViewState;
   callbacks: BookmarksViewCallbacks;
+  proposal?: ReorgProposal | null;
+  proposalRenderer?: (container: HTMLElement, proposal: ReorgProposal, categories: readonly CategoryEntry[]) => void;
 }
 
 interface CategoryLookup { byKey: Map<string, CategoryEntry>; enabledCategories: CategoryEntry[]; enabledKeys: Set<string>; }
@@ -51,7 +58,10 @@ interface RenderContext { container: HTMLElement; options: BookmarksViewOptions;
 
 /** Creates default expanded UI state for the Bookmarks view. */
 export function createBookmarksViewState(): BookmarksViewState {
-  return { savedSectionCollapsed: false, bookmarksSectionCollapsed: false, collapsedFolderIds: new Set<string>(), expandedPickerFolderId: null };
+  return {
+    savedSectionCollapsed: false, bookmarksSectionCollapsed: false,
+    collapsedFolderIds: new Set<string>(), expandedPickerFolderId: null, viewMode: 'unified',
+  };
 }
 
 /** Returns `true` when an inline "Open in" category picker strip is currently open. */
@@ -64,6 +74,7 @@ export function closeBookmarkPicker(state: BookmarksViewState): boolean {
   return true;
 }
 
+const getViewMode = (state: BookmarksViewState): BookmarksViewMode => state.viewMode ?? 'unified';
 const getSafeHostname = (rawUrl: string): string => { try { return new URL(rawUrl).hostname.replace(/^www\./i, ''); } catch { return ''; } };
 const matchesUrlQuery = (title: string, url: string, q: string): boolean =>
   title.toLowerCase().includes(q) || url.toLowerCase().includes(q) || getSafeHostname(url).toLowerCase().includes(q);
@@ -106,17 +117,67 @@ function createBookmarkFavicon(url: string): HTMLElement {
   return el;
 }
 
+function createToolbarBtn(state: ToolbarPresence, onClick: () => void): HTMLButtonElement {
+  const label = state === 'full' ? 'Remove from Bookmarks Bar' : 'Show on Bookmarks Bar';
+  const btn = createEl('button', 'bm-toolbar-btn');
+  btn.type = 'button'; btn.dataset.toolbar = state; btn.title = label; btn.setAttribute('aria-label', label);
+  btn.appendChild(createToolbarWindowIcon(state));
+  btn.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+  return btn;
+}
+
+function createCategoryDotSlot(label: string, color: TabGroupColor): HTMLSpanElement {
+  const slot = createEl('span', 'bm-cat-dot-slot');
+  slot.dataset.groupColor = color; slot.title = `Always opens in ${label}`;
+  const pill = createEl('span', 'bm-cat-pill'); pill.dataset.groupColor = color;
+  const dot = createEl('span', 'bm-cat-dot'); dot.setAttribute('aria-hidden', 'true');
+  pill.append(dot, createEl('span', 'bm-cat-label', label));
+  slot.appendChild(pill);
+  return slot;
+}
+
+function createViewModeToggle(ctx: RenderContext): HTMLDivElement {
+  const { state, callbacks } = ctx.options;
+  const current = getViewMode(state);
+  const group = createEl('div', 'bm-view-toggle');
+  group.setAttribute('role', 'group'); group.setAttribute('aria-label', 'Bookmark view mode');
+  for (const [mode, label] of [['unified', 'Unified'], ['roots', 'Roots']] as const) {
+    const active = current === mode;
+    const btn = createEl('button', active ? 'bm-view-toggle-btn is-active' : 'bm-view-toggle-btn', label);
+    btn.type = 'button'; btn.dataset.viewMode = mode; btn.setAttribute('aria-pressed', String(active));
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (getViewMode(state) === mode) return;
+      state.viewMode = mode; state.expandedPickerFolderId = null;
+      rerenderPreservingScroll(ctx, () => ctx.container.querySelector<HTMLElement>(`.bm-view-toggle-btn[data-view-mode="${mode}"]`)?.focus());
+      callbacks.onToggleViewMode?.(mode);
+    });
+    group.appendChild(btn);
+  }
+  return group;
+}
+
 function createCollapsibleSection(
-  sectionKey: 'saved' | 'bookmarks', title: string, count: number, expanded: boolean, onToggle: () => void,
+  sectionKey: 'saved' | 'bookmarks', title: string, count: number, expanded: boolean, onToggle: () => void, controls?: HTMLElement,
 ): { section: HTMLElement; body: HTMLDivElement } {
   const section = createEl('section', expanded ? 'bm-section' : 'bm-section is-collapsed');
   section.dataset.section = sectionKey;
-  const header = createEl('button', 'bm-section-header');
-  header.type = 'button'; header.setAttribute('aria-expanded', String(expanded));
-  header.append(createCaretSpan(), createEl('span', 'bm-section-title', title), createEl('span', 'bm-section-count', String(count)));
-  header.addEventListener('click', onToggle);
-  const body = createEl('div', 'bm-section-body');
-  body.hidden = !expanded;
+  const countEl = createEl('span', 'bm-section-count', String(count));
+  const titleEl = createEl('span', 'bm-section-title', title);
+  const header = createEl(controls ? 'div' : 'button', 'bm-section-header');
+  if (controls) {
+    const toggle = createEl('button', 'bm-section-header-toggle');
+    toggle.type = 'button'; toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.append(createCaretSpan(), titleEl);
+    toggle.addEventListener('click', onToggle);
+    header.append(toggle, controls, countEl);
+  } else {
+    (header as HTMLButtonElement).type = 'button';
+    header.setAttribute('aria-expanded', String(expanded));
+    header.append(createCaretSpan(), titleEl, countEl);
+    header.addEventListener('click', onToggle);
+  }
+  const body = createEl('div', 'bm-section-body'); body.hidden = !expanded;
   section.append(header, body);
   return { section, body };
 }
@@ -168,23 +229,50 @@ function focusFolderAction(container: HTMLElement, folderId: string, selector: s
   }
 }
 
-const folderSubtreeContainsId = (folder: ChromeBookmarkFolderNode, targetId: string): boolean =>
+const getPrimaryFolderId = (folder: UnifiedBookmarkFolderNode): string =>
+  folder.barFolderIds[0] ?? folder.otherFolderIds[0] ?? folder.id;
+
+const folderSubtreeContainsId = (folder: UnifiedBookmarkFolderNode, targetId: string): boolean =>
   folder.id === targetId || folder.children.some((c) => c.kind === 'folder' && folderSubtreeContainsId(c, targetId));
 
-function findActionableFolder(nodes: readonly ChromeBookmarkFolderNode[], folderId: string): ChromeBookmarkFolderNode | null {
+function findActionableFolder(nodes: readonly UnifiedBookmarkFolderNode[], folderId: string): UnifiedBookmarkFolderNode | null {
   for (const folder of nodes) {
     if (folder.id === folderId) return folder.directBookmarkCount > 0 ? folder : null;
-    const nested = findActionableFolder(folder.children.filter((c): c is { kind: 'folder' } & ChromeBookmarkFolderNode => c.kind === 'folder'), folderId);
+    const nested = findActionableFolder(folder.children.filter((c): c is UnifiedBookmarkFolderNode => c.kind === 'folder'), folderId);
     if (nested) return nested;
   }
   return null;
 }
 
-const rootToFolderNode = (root: ChromeBookmarkRoot): ChromeBookmarkFolderNode => ({
-  id: root.id, parentId: '', title: root.title,
-  directBookmarkCount: root.children.reduce((n, c) => n + (c.kind === 'bookmark' ? 1 : 0), 0),
-  totalBookmarkCount: root.totalBookmarkCount, children: root.children,
+const toDisplayLeaf = (leaf: ChromeBookmarkLeafNode, sourceRoot: ChromeBookmarkRoot['kind'], folderPath: string[]): UnifiedBookmarkLeafNode => ({
+  kind: 'bookmark', id: leaf.id, parentId: leaf.parentId, title: leaf.title, url: leaf.url,
+  ...(leaf.dateAdded !== undefined ? { dateAdded: leaf.dateAdded } : {}),
+  sourceRoot, toolbarState: sourceRoot === 'bookmarks-bar' ? 'full' : 'none', folderPath,
 });
+
+function buildDisplayFolder(
+  id: string, parentId: string, title: string, rawChildren: readonly ChromeBookmarkRoot['children'][number][],
+  sourceRoot: ChromeBookmarkRoot['kind'], parentPath: string[], totalBookmarkCount: number, isRoot: boolean, dateAdded?: number,
+): UnifiedBookmarkFolderNode {
+  const path = isRoot ? [] : [...parentPath, title];
+  const isBar = sourceRoot === 'bookmarks-bar';
+  const children: UnifiedBookmarkTreeItem[] = rawChildren.map((c) =>
+    c.kind === 'folder' ? buildDisplayFolder(c.id, c.parentId, c.title, c.children, sourceRoot, path, c.totalBookmarkCount, false, c.dateAdded) : toDisplayLeaf(c, sourceRoot, path),
+  );
+  const directIds = children.filter((c): c is UnifiedBookmarkLeafNode => c.kind === 'bookmark').map((c) => c.id);
+  const subs = children.filter((c): c is UnifiedBookmarkFolderNode => c.kind === 'folder');
+  const bookmarkIds = [...directIds, ...subs.flatMap((f) => (isBar ? f.barBookmarkIds : f.otherBookmarkIds))];
+  const folderIds = [...(isRoot ? [] : [id]), ...subs.flatMap((f) => (isBar ? f.barFolderIds : f.otherFolderIds))];
+  return {
+    kind: 'folder', id, parentId, title, path, ...(dateAdded !== undefined ? { dateAdded } : {}),
+    directBookmarkCount: directIds.length, totalBookmarkCount, toolbarState: isBar ? 'full' : 'none',
+    barBookmarkIds: isBar ? bookmarkIds : [], otherBookmarkIds: isBar ? [] : bookmarkIds,
+    barFolderIds: isBar ? folderIds : [], otherFolderIds: isBar ? [] : folderIds, children,
+  };
+}
+
+const rootToDisplayFolder = (root: ChromeBookmarkRoot): UnifiedBookmarkFolderNode =>
+  buildDisplayFolder(root.id, '', root.title, root.children, root.kind, [], root.totalBookmarkCount, true);
 
 function renderBundleItemRow(bundle: SavedBookmarkBundle, item: SavedBookmarkItem, ctx: RenderContext): HTMLDivElement {
   const row = createEl('div', 'bm-leaf-row');
@@ -257,88 +345,76 @@ function renderSavedSection(ctx: RenderContext): HTMLElement {
   return section;
 }
 
-function renderCategoryPicker(folder: ChromeBookmarkFolderNode, ctx: RenderContext): HTMLDivElement {
+function renderCategoryPicker(folder: UnifiedBookmarkFolderNode, ctx: RenderContext): HTMLDivElement {
   const folderTitle = folder.title || 'Untitled folder';
   const strip = createEl('div', 'bm-cat-picker');
-  strip.setAttribute('role', 'group');
-  strip.setAttribute('aria-label', `Open ${folderTitle} bookmarks in category`);
+  strip.setAttribute('role', 'group'); strip.setAttribute('aria-label', `Open ${folderTitle} bookmarks in category`);
   if (ctx.categories.enabledCategories.length === 0) { strip.appendChild(createEl('span', 'bm-empty', 'No enabled categories')); return strip; }
   for (const cat of ctx.categories.enabledCategories) {
     const chip = createEl('button', 'bm-cat-pick-chip', cat.label);
     chip.type = 'button'; chip.dataset.groupColor = cat.color;
     chip.title = `Open ${folderTitle} in ${cat.label}`; chip.setAttribute('aria-label', `Open ${folderTitle} in ${cat.label}`);
     chip.addEventListener('click', (e) => {
-      e.stopPropagation();
-      ctx.options.state.expandedPickerFolderId = null;
-      rerenderPreservingScroll(ctx);
-      ctx.options.callbacks.onOpenFolderAsSubgroup(folder.id, cat.categoryKey);
+      e.stopPropagation(); ctx.options.state.expandedPickerFolderId = null; rerenderPreservingScroll(ctx);
+      ctx.options.callbacks.onOpenFolderAsSubgroup(getPrimaryFolderId(folder), cat.categoryKey);
     });
     strip.appendChild(chip);
   }
   return strip;
 }
 
-function renderBookmarkLeaf(leaf: ChromeBookmarkLeafNode, ctx: RenderContext): HTMLButtonElement {
-  const btn = createEl('button', 'bm-leaf-row');
-  btn.type = 'button'; btn.dataset.bookmarkId = leaf.id;
+function renderBookmarkLeaf(leaf: UnifiedBookmarkLeafNode, ctx: RenderContext, isMobileSubtree = false): HTMLDivElement {
+  const row = createEl('div', 'bm-leaf-row'); row.dataset.bookmarkId = leaf.id;
   const host = getSafeHostname(leaf.url);
   const label = leaf.title || host || leaf.url;
-  const titleEl = createEl('span', 'bm-title', label);
-  titleEl.title = host ? `${label} — ${host}` : label;
-  btn.setAttribute('aria-label', host ? `Open bookmark ${label} (${host})` : `Open bookmark ${label}`);
-  btn.append(createBookmarkFavicon(leaf.url), titleEl);
-  if (host) btn.appendChild(createEl('span', 'bm-domain', host));
+  const main = createEl('button', 'bm-leaf-main'); main.type = 'button';
+  main.setAttribute('aria-label', host ? `Open bookmark ${label} (${host})` : `Open bookmark ${label}`);
+  const titleEl = createEl('span', 'bm-title', label); titleEl.title = host ? `${label} — ${host}` : label;
+  main.append(createBookmarkFavicon(leaf.url), titleEl);
+  if (host) main.appendChild(createEl('span', 'bm-domain', host));
   const match = matchDomainRuleSync(leaf.url, ctx.options.domainRules, ctx.categories.enabledKeys);
-  if (match?.rule.pinned) {
-    const targetCat = ctx.categories.byKey.get(match.rule.categoryKey);
-    if (targetCat) {
-      const tag = createEl('span', 'bm-always-tag', `→ ${targetCat.label}`);
-      tag.dataset.groupColor = targetCat.color; tag.title = `Always opens in ${targetCat.label}`;
-      btn.appendChild(tag);
-    }
-  }
-  btn.addEventListener('click', () => ctx.options.callbacks.onOpenSingleBookmark(leaf.id));
-  return btn;
+  const targetCat = match?.rule.pinned ? ctx.categories.byKey.get(match.rule.categoryKey) : undefined;
+  if (targetCat) main.appendChild(createCategoryDotSlot(targetCat.label, targetCat.color));
+  main.addEventListener('click', () => ctx.options.callbacks.onOpenSingleBookmark(leaf.id));
+  row.appendChild(main);
+  if (!isMobileSubtree) row.appendChild(createToolbarBtn(leaf.toolbarState, () => ctx.options.callbacks.onToggleToolbar?.({
+    targetKind: 'bookmark', bookmarkId: leaf.id, promote: leaf.toolbarState !== 'full', title: leaf.title,
+  })));
+  return row;
 }
 
-function buildFolderActions(folder: ChromeBookmarkFolderNode, pickerOpen: boolean, ctx: RenderContext): HTMLDivElement {
+function buildFolderActions(folder: UnifiedBookmarkFolderNode, pickerOpen: boolean, ctx: RenderContext): HTMLDivElement {
   const { state, callbacks } = ctx.options;
   const folderTitle = folder.title || 'Untitled folder';
+  const primaryId = getPrimaryFolderId(folder);
   const actions = createEl('div', 'bm-folder-actions');
   const openInBtn = createChipBtn('Open in', `Choose a category for ${folderTitle}`, `Open ${folderTitle} in a category`, () => {
     state.expandedPickerFolderId = pickerOpen ? null : folder.id;
     rerenderPreservingScroll(ctx, () => focusFolderAction(ctx.container, folder.id, '.bm-chip-open-in'));
   });
-  openInBtn.classList.add('bm-chip-open-in');
-  openInBtn.setAttribute('aria-expanded', String(pickerOpen));
+  openInBtn.classList.add('bm-chip-open-in'); openInBtn.setAttribute('aria-expanded', String(pickerOpen));
   actions.append(
-    createChipBtn('Subgroup', `Open ${folderTitle} as a subgroup`, `Open ${folderTitle} as a subgroup`, () => callbacks.onOpenFolderAsSubgroup(folder.id, null)),
+    createChipBtn('Subgroup', `Open ${folderTitle} as a subgroup`, `Open ${folderTitle} as a subgroup`, () => callbacks.onOpenFolderAsSubgroup(primaryId, null)),
     openInBtn,
-    createChipBtn('Auto-Sort', `Open and auto-sort ${folderTitle}`, `Open and auto-sort ${folderTitle}`, () => callbacks.onOpenFolderAutoSort(folder.id)),
+    createChipBtn('Auto-Sort', `Open and auto-sort ${folderTitle}`, `Open and auto-sort ${folderTitle}`, () => callbacks.onOpenFolderAutoSort(primaryId)),
   );
   return actions;
 }
 
-function renderFolderNode(folder: ChromeBookmarkFolderNode, ctx: RenderContext, isSystemRoot = false): HTMLDivElement {
-  const { state } = ctx.options;
+function renderFolderNode(folder: UnifiedBookmarkFolderNode, ctx: RenderContext, isSystemRoot = false, isMobileSubtree = false): HTMLDivElement {
+  const { state, callbacks } = ctx.options;
   const folderTitle = folder.title || 'Untitled folder';
   const expanded = ctx.isSearching || !state.collapsedFolderIds.has(folder.id);
   const isActionable = !isSystemRoot && folder.directBookmarkCount > 0;
   const pickerOpen = isActionable && state.expandedPickerFolderId === folder.id;
-
-  const wrapper = createEl('div', 'bm-folder');
-  wrapper.dataset.folderId = folder.id;
-  const row = createEl('div', 'bm-folder-row');
-  row.dataset.folderId = folder.id; row.dataset.pickerOpen = String(pickerOpen);
+  const wrapper = createEl('div', 'bm-folder'); wrapper.dataset.folderId = folder.id;
+  const row = createEl('div', 'bm-folder-row'); row.dataset.folderId = folder.id; row.dataset.pickerOpen = String(pickerOpen);
   if (isSystemRoot) row.dataset.systemRoot = 'true';
-
-  const toggle = createEl('button', 'bm-folder-toggle');
-  toggle.type = 'button'; toggle.setAttribute('aria-expanded', String(expanded));
-  toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${folderTitle}`);
+  const toggle = createEl('button', 'bm-folder-toggle'); toggle.type = 'button';
+  toggle.setAttribute('aria-expanded', String(expanded)); toggle.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} ${folderTitle}`);
   const folderIcon = createFolderIcon(); folderIcon.setAttribute('aria-hidden', 'true');
   const titleEl = createEl('span', 'bm-title', folderTitle); titleEl.title = folderTitle;
   toggle.append(createCaretSpan(!expanded), folderIcon, titleEl);
-
   const toggleCollapse = () => {
     if (state.collapsedFolderIds.has(folder.id)) state.collapsedFolderIds.delete(folder.id);
     else {
@@ -348,14 +424,19 @@ function renderFolderNode(folder: ChromeBookmarkFolderNode, ctx: RenderContext, 
     rerenderPreservingScroll(ctx, () => focusFolderAction(ctx.container, folder.id, '.bm-folder-toggle'));
   };
   toggle.addEventListener('click', (e) => { e.stopPropagation(); toggleCollapse(); });
-  row.addEventListener('click', (e) => { if (!(e.target instanceof Element && e.target.closest('.bm-folder-actions'))) toggleCollapse(); });
+  row.addEventListener('click', (e) => { if (!(e.target instanceof Element && e.target.closest('.bm-folder-actions, .bm-toolbar-btn'))) toggleCollapse(); });
   row.append(toggle, createEl('span', 'bm-count-badge', String(folder.totalBookmarkCount)));
   if (isActionable) row.appendChild(buildFolderActions(folder, pickerOpen, ctx));
+  if (!isSystemRoot && !isMobileSubtree && folder.totalBookmarkCount > 0) row.appendChild(createToolbarBtn(folder.toolbarState, () => callbacks.onToggleToolbar?.({
+    targetKind: 'folder', barBookmarkIds: folder.barBookmarkIds, otherBookmarkIds: folder.otherBookmarkIds,
+    barFolderIds: folder.barFolderIds, otherFolderIds: folder.otherFolderIds, path: folder.path, title: folder.title,
+    promote: folder.toolbarState !== 'full',
+  })));
   wrapper.appendChild(row);
   if (pickerOpen) wrapper.appendChild(renderCategoryPicker(folder, ctx));
   if (expanded && folder.children.length > 0) {
     const childrenWrap = createEl('div', 'bm-trunk-children');
-    for (const child of folder.children) childrenWrap.appendChild(child.kind === 'folder' ? renderFolderNode(child, ctx) : renderBookmarkLeaf(child, ctx));
+    for (const child of folder.children) childrenWrap.appendChild(child.kind === 'folder' ? renderFolderNode(child, ctx, false, isMobileSubtree) : renderBookmarkLeaf(child, ctx, isMobileSubtree));
     wrapper.appendChild(childrenWrap);
   }
   return wrapper;
@@ -363,36 +444,46 @@ function renderFolderNode(folder: ChromeBookmarkFolderNode, ctx: RenderContext, 
 
 function renderBookmarksSection(ctx: RenderContext): HTMLElement {
   const { options, isSearching } = ctx;
-  const filteredRoots = filterBookmarkRoots(options.bookmarkRoots, options.searchQuery);
-  const rootFolders = filteredRoots.map(rootToFolderNode);
-  const totalCount = filteredRoots.reduce((sum, root) => sum + root.totalBookmarkCount, 0);
+  const mode = getViewMode(options.state);
   const expanded = isSearching || !options.state.bookmarksSectionCollapsed;
-  const userFolders = rootFolders.flatMap((root) => root.children.filter((c): c is { kind: 'folder' } & ChromeBookmarkFolderNode => c.kind === 'folder'));
+  const unified = mode === 'unified' ? filterUnifiedBookmarkTree(buildUnifiedBookmarkTree(options.bookmarkRoots), options.searchQuery) : null;
+  const filteredRoots = mode === 'roots' ? filterBookmarkRoots(options.bookmarkRoots, options.searchQuery) : [];
+  const rootFolders = filteredRoots.map(rootToDisplayFolder);
+  const totalCount = unified ? unified.totalBookmarkCount : rootFolders.reduce((sum, r) => sum + r.totalBookmarkCount, 0);
+  const userFolders = (unified ? [...unified.items, ...(unified.mobileRoot?.children ?? [])] : rootFolders.flatMap((r) => r.children))
+    .filter((c): c is UnifiedBookmarkFolderNode => c.kind === 'folder');
   if (options.state.expandedPickerFolderId !== null && (!expanded || !findActionableFolder(userFolders, options.state.expandedPickerFolderId))) {
     options.state.expandedPickerFolderId = null;
   }
-  const { section, body } = createCollapsibleSection('bookmarks', 'Chrome Bookmarks Tree', totalCount, expanded, () => {
+  const { section, body } = createCollapsibleSection('bookmarks', 'Chrome Bookmarks', totalCount, expanded, () => {
     options.state.bookmarksSectionCollapsed = !options.state.bookmarksSectionCollapsed;
     if (options.state.bookmarksSectionCollapsed) options.state.expandedPickerFolderId = null;
-    rerenderPreservingScroll(ctx, () => ctx.container.querySelector<HTMLElement>('[data-section="bookmarks"] > .bm-section-header')?.focus());
-  });
-  if (rootFolders.length === 0) {
+    rerenderPreservingScroll(ctx, () => ctx.container.querySelector<HTMLElement>('[data-section="bookmarks"] .bm-section-header-toggle')?.focus());
+  }, createViewModeToggle(ctx));
+  if (!(unified ? unified.items.length > 0 || unified.mobileRoot !== null : rootFolders.length > 0)) {
     body.appendChild(createEl('p', 'bm-empty', isSearching ? 'No bookmarks match your search.' : 'No Chrome bookmarks found.'));
     return section;
   }
-  for (const rootFolder of rootFolders) {
-    const rootWrap = createEl('div', 'bm-root');
-    rootWrap.appendChild(renderFolderNode(rootFolder, ctx, true));
-    body.appendChild(rootWrap);
+  if (unified) {
+    for (const item of unified.items) body.appendChild(item.kind === 'folder' ? renderFolderNode(item, ctx) : renderBookmarkLeaf(item, ctx));
+    if (unified.mobileRoot) { const w = createEl('div', 'bm-root'); w.appendChild(renderFolderNode(unified.mobileRoot, ctx, true, true)); body.appendChild(w); }
+  } else {
+    for (const [i, rf] of rootFolders.entries()) { const w = createEl('div', 'bm-root'); w.appendChild(renderFolderNode(rf, ctx, true, filteredRoots[i]?.kind === 'mobile')); body.appendChild(w); }
   }
   return section;
 }
 
 /**
- * Renders both the Saved and Unloaded Groups section and the Chrome Bookmarks Tree
- * section into `container`. Re-renders preserve scroll position on in-place toggles.
+ * Renders the proposal preview when `options.proposal` is active, otherwise renders
+ * Saved and Unloaded Groups plus the Unified/Roots Chrome Bookmarks section.
  */
 export function renderBookmarksView(container: HTMLElement, options: BookmarksViewOptions): void {
+  if (options.proposal) {
+    container.replaceChildren();
+    if (options.proposalRenderer) options.proposalRenderer(container, options.proposal, options.categories);
+    else container.appendChild(createEl('p', 'bm-empty', 'Proposed structure ready.'));
+    return;
+  }
   const lowerQuery = options.searchQuery.trim().toLowerCase();
   const ctx: RenderContext = { container, options, categories: buildCategoryLookup(options.categories), lowerQuery, isSearching: lowerQuery.length > 0 };
   container.replaceChildren(renderSavedSection(ctx), renderBookmarksSection(ctx));

@@ -4,6 +4,12 @@
  */
 
 import type { ActiveRunPhase, OrganizeTimingMetrics } from './wave3Types';
+import type {
+  BookmarkReorgMode,
+  BookmarkReorgScopeOptions,
+  ReorgProposal,
+  ToolbarSliceRequest,
+} from './wave5Types';
 
 /** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
 export type TabGroupColor =
@@ -213,6 +219,7 @@ export type {
 } from './treeTypes';
 
 export * from './wave3Types';
+export * from './wave5Types';
 
 /** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
 export interface MutationLock {
@@ -372,7 +379,8 @@ export type ActiveRunKind =
   | 'sync'
   | 'mobile'
   | 'rehydrate'
-  | 'bookmark_autosort';
+  | 'bookmark_autosort'
+  | 'bookmark_reorg';
 
 /** Live background execution state stored in `chrome.storage.session` (`tmto:activeRun`). */
 export type ActiveRunState = {
@@ -422,7 +430,11 @@ export type BackgroundRequest =
   | { type: 'tmto:syncNow' }
   | { type: 'tmto:undo' }
   | { type: 'tmto:verifyModels' }
-  | { type: 'tmto:getStatus' };
+  | { type: 'tmto:getStatus' }
+  | ({ type: 'tmto:setBookmarkToolbarState' } & ToolbarSliceRequest)
+  | { type: 'tmto:previewBookmarkReorg'; mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance: string }
+  | { type: 'tmto:tweakBookmarkReorg'; proposal: ReorgProposal; instruction: string }
+  | { type: 'tmto:acceptBookmarkReorg'; proposal: ReorgProposal };
 
 /** Standard response envelope returned by the background service worker. */
 export type BackgroundResponse<T = unknown> =

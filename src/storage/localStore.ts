@@ -402,7 +402,7 @@ export async function replaceProvenance(next: Record<string, ProvenanceEntry>): 
 
 const VALID_UNDO_KINDS = new Set<string>([
   'wave1-group', 'wave2-organize', 'wave2-split', 'wave2-dissolve',
-  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split', 'wave4-open-bookmarks',
+  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split', 'wave4-open-bookmarks', 'wave5-bookmark-edit',
 ]);
 
 const isStringArray = (v: unknown): boolean => Array.isArray(v) && v.every((s) => typeof s === 'string');
@@ -410,6 +410,8 @@ const isRestoredBundleBackup = (v: unknown): boolean =>
   isPlainObject(v) && typeof v.categoryKey === 'string' && typeof v.categoryLabel === 'string' &&
   typeof v.bundleTitle === 'string' && (v.folderId === undefined || typeof v.folderId === 'string') &&
   Array.isArray(v.tabs) && v.tabs.every((t) => isPlainObject(t) && typeof t.title === 'string' && typeof t.url === 'string');
+const isBookmarkUndo = (v: unknown): boolean =>
+  isPlainObject(v) && Array.isArray(v.rootNodes) && Array.isArray(v.createdFolderIds) && typeof v.reason === 'string';
 
 function isUndoSnapshot(value: unknown): value is UndoSnapshot {
   return (
@@ -420,7 +422,8 @@ function isUndoSnapshot(value: unknown): value is UndoSnapshot {
     (value.previousVirtualTree === undefined || (isPlainObject(value.previousVirtualTree) && isPlainObject(value.previousVirtualTree.windows))) &&
     (value.previousCategoryOrder === undefined || isStringArray(value.previousCategoryOrder)) &&
     (value.openedTabIds === undefined || (Array.isArray(value.openedTabIds) && value.openedTabIds.every((n) => typeof n === 'number' && Number.isFinite(n)))) &&
-    (value.restoredBundleBackup === undefined || isRestoredBundleBackup(value.restoredBundleBackup))
+    (value.restoredBundleBackup === undefined || isRestoredBundleBackup(value.restoredBundleBackup)) &&
+    (value.bookmarkUndo === undefined || isBookmarkUndo(value.bookmarkUndo))
   );
 }
 

@@ -7,13 +7,16 @@
     <title>TMTO - Tab Manager</title>
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./bookmarks.css" />
+    <link rel="stylesheet" href="./reorgSheet.css" />
   </head>
   <body>
     <div class="panel-shell">
       <header class="top-bar" role="toolbar" aria-label="Tab manager toolbar">
         <div class="top-left">
           <button type="button" id="btn-bookmarks-back" class="icon-btn" aria-label="Return to Live Tabs" title="Return to Live Tabs" hidden></button>
-          <span id="bookmarks-org-slot" class="bookmarks-org-slot" data-reserved="wave5" hidden></span>
+          <span id="bookmarks-org-slot" class="bookmarks-org-slot" hidden>
+            <button type="button" id="btn-bm-reorg" class="btn-tonal-pill bm-reorg-btn" aria-expanded="false" aria-controls="reorg-sheet" aria-haspopup="region">Reorganize <span class="bm-reorg-caret" aria-hidden="true"></span></button>
+          </span>
           <div class="split-btn">
             <button id="btn-organize-primary" type="button" class="btn-tonal-pill split-main">Organize</button>
             <button id="btn-organize-caret" type="button" class="btn-tonal-pill split-caret" popovertarget="organize-menu" aria-label="Organize scope" aria-haspopup="menu" aria-expanded="false"></button>
@@ -39,6 +42,7 @@
           <button id="btn-search-close" type="button" class="search-clear-btn" aria-label="Close search" title="Clear and close search (Esc)"></button>
         </div>
       </header>
+      <section id="reorg-sheet" class="reorg-sheet" aria-label="Reorganize bookmarks scope" hidden></section>
       <div id="native-groups-banner" class="info-banner" role="note" hidden>
         <span class="banner-text">Native Chrome tab groups found in this window.</span>
         <button id="btn-ungroup-native" type="button" class="btn-pill">Ungroup Native Strip</button>
@@ -51,6 +55,7 @@
         </div>
       </main>
       <main id="view-bookmarks" class="bookmarks-view" aria-label="Bookmarks and saved groups" hidden></main>
+      <div id="proposal-bar" class="proposal-bar" aria-label="Bookmark proposal actions" hidden></div>
       <div id="status-footer" class="status-footer" data-phase="idle" hidden>
         <span id="status-footer-dot" class="status-footer-dot" aria-hidden="true"></span>
         <span id="status-footer-label" class="status-footer-label" role="status" aria-live="polite" aria-atomic="true"></span>

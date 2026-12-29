@@ -1,0 +1,183 @@
+/**
+ * Wave 5 domain types for Unified Bookmarks Tree, Toolbar slicing,
+ * AI Bookmark Reorganization proposals, and undo/backup records.
+ */
+
+/** Display mode for the Bookmarks panel. */
+export type BookmarksViewMode = 'unified' | 'roots';
+
+/** Whether a folder or bookmark is mirrored/present on the Bookmarks Bar. */
+export type ToolbarPresence = 'full' | 'partial' | 'none';
+
+/** Reorganization strategy mode. */
+export type BookmarkReorgMode = 'existing' | 'category' | 'category_purpose';
+
+/** User-configurable scope toggles for bookmark reorganization. */
+export interface BookmarkReorgScopeOptions {
+  drainLoose: boolean;
+  mergeDuplicates: boolean;
+  purposeSubfolders: boolean;
+  renameExisting: boolean;
+  includeBookmarksBar: boolean;
+  includeMobile: boolean;
+}
+
+/** Snapshot of a bookmark or folder location for undo restoration. */
+export interface BookmarkUndoNode {
+  id: string;
+  parentId: string;
+  index: number;
+  title: string;
+  url?: string;
+}
+
+/** Record required to revert a Wave 5 bookmark mutation. */
+export interface BookmarkUndoRecord {
+  rootNodes: BookmarkUndoNode[];
+  createdFolderIds: string[];
+  backupFolderId?: string;
+  reason: string;
+}
+
+/** Leaf bookmark item in the unified bookmarks tree. */
+export interface UnifiedBookmarkLeafNode {
+  kind: 'bookmark';
+  id: string;
+  parentId: string;
+  title: string;
+  url: string;
+  dateAdded?: number;
+  sourceRoot: 'bookmarks-bar' | 'other' | 'mobile';
+  toolbarState: 'full' | 'none';
+  folderPath: string[];
+}
+
+/** Merged folder node in the unified bookmarks tree. */
+export interface UnifiedBookmarkFolderNode {
+  kind: 'folder';
+  id: string;
+  parentId: string;
+  title: string;
+  path: string[];
+  dateAdded?: number;
+  directBookmarkCount: number;
+  totalBookmarkCount: number;
+  toolbarState: ToolbarPresence;
+  barBookmarkIds: string[];
+  otherBookmarkIds: string[];
+  barFolderIds: string[];
+  otherFolderIds: string[];
+  children: UnifiedBookmarkTreeItem[];
+}
+
+/** Union of nodes inside a unified bookmark tree. */
+export type UnifiedBookmarkTreeItem = UnifiedBookmarkLeafNode | UnifiedBookmarkFolderNode;
+
+/** Complete unified bookmarks tree model. */
+export interface UnifiedBookmarkTree {
+  items: UnifiedBookmarkTreeItem[];
+  mobileRoot: UnifiedBookmarkFolderNode | null;
+  totalBookmarkCount: number;
+}
+
+/** Proposed bookmark placement within a reorganization preview. */
+export interface ReorgProposalBookmark {
+  kind: 'bookmark';
+  bookmarkId: string;
+  title: string;
+  url: string;
+  categoryKey: string | null;
+  toolbarPromoted: boolean;
+  sourceRoot: 'bookmarks-bar' | 'other' | 'mobile';
+  action: 'keep' | 'move';
+}
+
+/** Proposed folder structure within a reorganization preview. */
+export interface ReorgProposalFolder {
+  kind: 'folder';
+  title: string;
+  originalTitle?: string;
+  categoryKey: string | null;
+  toolbarState: ToolbarPresence;
+  isPurposeSubfolder?: boolean;
+  action: 'keep' | 'create' | 'rename';
+  children: Array<ReorgProposalFolder | ReorgProposalBookmark>;
+}
+
+/** Summary counts for a reorganization proposal. */
+export interface ReorgProposalStats {
+  movedCount: number;
+  createdFolders: number;
+  dedupedCount: number;
+  promotedCount: number;
+  renamedFolders: number;
+}
+
+/** Complete AI/local bookmark reorganization proposal. */
+export interface ReorgProposal {
+  proposalId: string;
+  mode: BookmarkReorgMode;
+  scope: BookmarkReorgScopeOptions;
+  guidance: string;
+  engine: 'local' | 'ai';
+  modelId: string;
+  tweaked: boolean;
+  stats: ReorgProposalStats;
+  rootFolders: ReorgProposalFolder[];
+  removedDuplicateIds: string[];
+  excludedCount: number;
+  elapsedMs: number;
+  fallbackReason?: string;
+  createdAt: string;
+}
+
+/** Progress phase for the reorganization workflow UI. */
+export type ReorgProgressPhase =
+  | 'idle'
+  | 'local_rules'
+  | 'sending'
+  | 'waiting'
+  | 'proposed'
+  | 'tweaked'
+  | 'error';
+
+/** Request payload to promote/demote a folder or bookmark on the Bookmarks Bar. */
+export interface ToolbarSliceRequest {
+  targetKind: 'folder' | 'bookmark';
+  bookmarkId?: string;
+  barBookmarkIds?: string[];
+  otherBookmarkIds?: string[];
+  barFolderIds?: string[];
+  otherFolderIds?: string[];
+  path?: string[];
+  title?: string;
+  promote: boolean;
+}
+
+/** Result of a toolbar promotion/demotion slice operation. */
+export interface ToolbarSliceResult {
+  promoted: boolean;
+  affectedCount: number;
+  toolbarState: ToolbarPresence;
+  undoLabel: string;
+}
+
+/** Result of applying a reorganization proposal. */
+export interface ReorgAcceptResult {
+  appliedMoves: number;
+  createdFolders: number;
+  removedDuplicates: number;
+  promotedCount: number;
+  backupFolderId?: string;
+  undoLabel: string;
+}
+
+/** Default scope toggles for bookmark reorganization. */
+export const DEFAULT_REORG_SCOPE: BookmarkReorgScopeOptions = {
+  drainLoose: true,
+  mergeDuplicates: true,
+  purposeSubfolders: true,
+  renameExisting: false,
+  includeBookmarksBar: false,
+  includeMobile: false,
+};

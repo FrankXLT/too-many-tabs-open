@@ -17,6 +17,7 @@ export interface ViewRouterElements {
   searchOverlay: HTMLElement;
   searchInput: HTMLInputElement;
   btnSearchToggle: HTMLButtonElement;
+  bookmarksOrgSlot?: HTMLElement;
 }
 
 export interface ViewRouterCallbacks {
@@ -26,6 +27,8 @@ export interface ViewRouterCallbacks {
   closeBookmarkPicker: () => void;
   hasOpenOrganizeMenu: () => boolean;
   closeOrganizeMenu: () => void;
+  hasOpenReorgSheet?: () => boolean;
+  closeReorgSheet?: () => void;
 }
 
 export interface ViewRouter {
@@ -49,6 +52,7 @@ function syncViewElements(
   el.shell.dataset.view = next;
   el.btnBookmarks.setAttribute('aria-pressed', String(next === 'bookmarks'));
   el.btnBookmarksBack.hidden = next !== 'bookmarks';
+  if (el.bookmarksOrgSlot) el.bookmarksOrgSlot.hidden = next !== 'bookmarks';
   el.viewTree.hidden = next !== 'tabs';
   el.viewBookmarks.hidden = next !== 'bookmarks';
   el.viewSettings.hidden = next !== 'settings';
@@ -120,6 +124,7 @@ export function createViewRouter(el: ViewRouterElements, cb: ViewRouterCallbacks
       return false;
     }
     if (cb.hasOpenOrganizeMenu()) { event.preventDefault(); cb.closeOrganizeMenu(); return true; }
+    if (mode === 'bookmarks' && cb.hasOpenReorgSheet?.()) { event.preventDefault(); cb.closeReorgSheet?.(); return true; }
     if (mode === 'bookmarks' && cb.hasOpenBookmarkPicker()) {
       event.preventDefault();
       cb.closeBookmarkPicker();

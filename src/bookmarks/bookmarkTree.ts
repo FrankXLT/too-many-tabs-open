@@ -1,9 +1,9 @@
 /**
- * Chrome bookmark tree reader, TMTO-Saved exclusion, item extraction,
+ * Chrome bookmark tree reader, TMTO-managed root exclusion, item extraction,
  * and search filtering for the Side Panel Bookmark Explorer.
  */
 
-import { BOOKMARK_SAVED_ROOT_NAME } from '../config/constants';
+import { BOOKMARK_BACKUPS_ROOT_NAME, BOOKMARK_SAVED_ROOT_NAME } from '../config/constants';
 import type {
   BookmarkTreeRootKind,
   ChromeBookmarkRoot,
@@ -47,6 +47,12 @@ function resolveRootNodes(topLevel: readonly BookmarkTreeNode[]): Map<BookmarkTr
   return matched;
 }
 
+/** Returns `true` when `title` (trimmed, case-insensitive) matches an internal TMTO root folder under `Other Bookmarks`. */
+export function isExcludedTmtoFolderTitle(title: string): boolean {
+  const lower = title.trim().toLowerCase();
+  return lower === BOOKMARK_SAVED_ROOT_NAME.toLowerCase() || lower === BOOKMARK_BACKUPS_ROOT_NAME.toLowerCase();
+}
+
 function buildFolderChildren(
   nodes: readonly BookmarkTreeNode[],
   parentId: string,
@@ -61,7 +67,7 @@ function buildFolderChildren(
     if (isFolderNode(node)) {
       const isExcluded =
         (excludedFolderId !== null && node.id === excludedFolderId) ||
-        (excludeSavedTitle && node.title.trim() === BOOKMARK_SAVED_ROOT_NAME);
+        (excludeSavedTitle && isExcludedTmtoFolderTitle(node.title));
       if (isExcluded) continue;
 
       const sub = buildFolderChildren(node.children ?? [], node.id, null, false);
@@ -97,7 +103,8 @@ function buildFolderChildren(
 
 /**
  * Lists Chrome's native bookmark roots (`bookmarks-bar`, `mobile`, `other`),
- * excluding `Other Bookmarks / TMTO Saved` and non-`http(s)` leaf bookmarks.
+ * excluding `Other Bookmarks / TMTO Saved`, `Other Bookmarks / TMTO Backups`,
+ * and non-`http(s)` leaf bookmarks.
  */
 export async function listChromeBookmarkRootsExcludingSaved(): Promise<ChromeBookmarkRoot[]> {
   const api = getBookmarksApi();

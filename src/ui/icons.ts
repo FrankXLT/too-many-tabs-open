@@ -6,7 +6,12 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 type SvgPrimitive =
-  | { readonly tag: 'path'; readonly d: string }
+  | {
+      readonly tag: 'path';
+      readonly d: string;
+      readonly strokeOpacity?: number;
+      readonly strokeDasharray?: string;
+    }
   | {
       readonly tag: 'circle';
       readonly cx: number;
@@ -15,7 +20,17 @@ type SvgPrimitive =
       readonly fill?: string;
       readonly stroke?: string;
     }
-  | { readonly tag: 'ellipse'; readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number };
+  | { readonly tag: 'ellipse'; readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number }
+  | {
+      readonly tag: 'rect';
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+      readonly rx?: number;
+      readonly fill?: string;
+      readonly stroke?: string;
+    };
 
 const GEAR_OUTER_PATH =
   'M6.89 3.38L7.06 1.72A6.35 6.35 0 0 1 8.94 1.72L9.11 3.38' +
@@ -46,11 +61,31 @@ function createIconSvg(primitives: readonly SvgPrimitive[], className?: string):
     const node = document.createElementNS(SVG_NS, primitive.tag);
     if (primitive.tag === 'path') {
       node.setAttribute('d', primitive.d);
+      if (primitive.strokeOpacity !== undefined) {
+        node.setAttribute('stroke-opacity', String(primitive.strokeOpacity));
+      }
+      if (primitive.strokeDasharray !== undefined) {
+        node.setAttribute('stroke-dasharray', primitive.strokeDasharray);
+      }
     } else if (primitive.tag === 'ellipse') {
       node.setAttribute('cx', String(primitive.cx));
       node.setAttribute('cy', String(primitive.cy));
       node.setAttribute('rx', String(primitive.rx));
       node.setAttribute('ry', String(primitive.ry));
+    } else if (primitive.tag === 'rect') {
+      node.setAttribute('x', String(primitive.x));
+      node.setAttribute('y', String(primitive.y));
+      node.setAttribute('width', String(primitive.width));
+      node.setAttribute('height', String(primitive.height));
+      if (primitive.rx !== undefined) {
+        node.setAttribute('rx', String(primitive.rx));
+      }
+      if (primitive.fill !== undefined) {
+        node.setAttribute('fill', primitive.fill);
+      }
+      if (primitive.stroke !== undefined) {
+        node.setAttribute('stroke', primitive.stroke);
+      }
     } else {
       node.setAttribute('cx', String(primitive.cx));
       node.setAttribute('cy', String(primitive.cy));
@@ -298,4 +333,63 @@ export function createFolderIcon(className?: string): SVGSVGElement {
     ],
     className,
   );
+}
+
+/**
+ * Monochrome browser window with top-toolbar band icon (`16x16` viewBox)
+ * reflecting Bookmark Toolbar state: `'full'`, `'partial'`, or `'none'`.
+ */
+export function createToolbarWindowIcon(state: 'full' | 'partial' | 'none', className?: string): SVGSVGElement {
+  const primitives: SvgPrimitive[] = [];
+
+  if (state === 'full') {
+    primitives.push({
+      tag: 'rect',
+      x: 1.75,
+      y: 2.75,
+      width: 12.5,
+      height: 3.75,
+      rx: 1.2,
+      fill: 'currentColor',
+      stroke: 'none',
+    });
+  } else if (state === 'partial') {
+    primitives.push({
+      tag: 'rect',
+      x: 1.75,
+      y: 2.75,
+      width: 6.25,
+      height: 3.75,
+      rx: 1,
+      fill: 'currentColor',
+      stroke: 'none',
+    });
+  }
+
+  primitives.push({
+    tag: 'rect',
+    x: 1.75,
+    y: 2.75,
+    width: 12.5,
+    height: 10.5,
+    rx: 1.75,
+  });
+
+  if (state === 'partial') {
+    primitives.push({
+      tag: 'path',
+      d: 'M1.75 6.5h12.5',
+      strokeOpacity: 0.6,
+      strokeDasharray: '1.25 2.75',
+    });
+  } else {
+    primitives.push({
+      tag: 'path',
+      d: 'M1.75 6.5h12.5',
+    });
+  }
+
+  const svg = createIconSvg(primitives, className);
+  svg.setAttribute('stroke-width', '1.4');
+  return svg;
 }

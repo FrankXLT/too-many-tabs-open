@@ -7,6 +7,7 @@ import {
 } from '../storage/virtualTreeStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
 import { removeBookmarkFolders, saveCategoryWithSubgroups, saveTabsAsBundle, type SaveTabInput } from '../bookmarks/bookmarkStore';
+import { restoreBookmarkEditUndo } from '../bookmarks/toolbarSliceOps';
 import { redactUrl } from '../utils/urlUtils';
 import { isTabProtected, undoLastGrouping } from './groupExecutor';
 import { restoreCategoryOrder, sortWindowTabsContiguously } from './reorderOps';
@@ -415,6 +416,22 @@ export async function undoLastAction(): Promise<UndoActionResult> {
     }
     if (snapshot.kind === 'wave4-open-bookmarks') {
       return await undoOpenedTabsSnapshot(snapshot);
+    }
+    if (snapshot.kind === 'wave5-bookmark-edit') {
+      if (!snapshot.bookmarkUndo) {
+        await popUndoSnapshot();
+        return { label: snapshot.label ?? 'Undid bookmark edit', restoredTabs: 0, remainingSteps: (await peekUndoStack()).length, skippedClosedTabs: 0, removedBookmarkFolders: 0 };
+      }
+      const res = await restoreBookmarkEditUndo(snapshot.bookmarkUndo);
+      await popUndoSnapshot();
+      return {
+        label: snapshot.label ?? 'Undid bookmark edit',
+        restoredTabs: res.restoredCount,
+        remainingSteps: (await peekUndoStack()).length,
+        skippedClosedTabs: res.failedCount,
+        removedBookmarkFolders: res.removedFolders,
+        ...(res.failedCount > 0 ? { notice: `Could not restore ${res.failedCount} bookmark item(s)` } : {}),
+      };
     }
     const summary = snapshot.kind === 'wave2-close-group' || snapshot.kind === 'wave2-save-close' || snapshot.kind === 'wave2-close-tab'
       ? await undoClosedTabsSnapshot(snapshot)

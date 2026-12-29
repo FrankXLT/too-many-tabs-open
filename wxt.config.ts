@@ -12,7 +12,7 @@ export default defineConfig({
     short_name: 'TMTO',
     description:
       'Calm Left Side Panel tab & intent manager with a virtual two-level tree, learned domain rules, window rehydration, and optional Gemini 4 grouping.',
-    version: '0.4.0',
+    version: '0.5.0',
     permissions: ['tabs', 'tabGroups', 'storage', 'sidePanel', 'bookmarks', 'alarms', 'favicon'],
     host_permissions: ['https://generativelanguage.googleapis.com/*'],
     icons: {

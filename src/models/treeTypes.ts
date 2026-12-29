@@ -4,6 +4,7 @@
  */
 
 import type { ProvenanceEntry, UndoTabRecord } from './types';
+import type { BookmarkUndoRecord } from './wave5Types';
 
 /** Virtual Intent Subgroup nested inside a Level-1 Category (per-window). */
 export interface VirtualSubgroup {
@@ -68,7 +69,8 @@ export type UndoSnapshotKind =
   | 'wave2-save-close'
   | 'wave2-move'
   | 'wave4-split'
-  | 'wave4-open-bookmarks';
+  | 'wave4-open-bookmarks'
+  | 'wave5-bookmark-edit';
 
 /** Saved bundle backup captured for Undo restoration after Open & Clear. */
 export interface SavedBundleUndoBackup {
@@ -93,6 +95,7 @@ export interface UndoSnapshot {
   previousCategoryOrder?: string[];
   openedTabIds?: number[];
   restoredBundleBackup?: SavedBundleUndoBackup;
+  bookmarkUndo?: BookmarkUndoRecord;
 }
 
 /** Single bookmark entry inside a saved bundle folder (`Other Bookmarks/TMTO Saved/<Category>/<Bundle>`). */

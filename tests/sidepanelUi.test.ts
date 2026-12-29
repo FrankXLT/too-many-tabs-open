@@ -238,15 +238,20 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
     expect(css).toMatch(/\.top-search-overlay\[hidden\][^{]*\{\s*display:\s*none;\s*\}/);
   });
 
-  it('enforces Wave 4 bookmarks HTML and CSS contracts', () => {
+  it('enforces Wave 4/5 bookmarks HTML and CSS contracts', () => {
     expect(html).toMatch(/id="btn-new-tab"[\s\S]*?id="btn-bookmarks"[^>]*aria-pressed="false"[\s\S]*?id="btn-settings"/);
-    expect(html).toMatch(/<div class="top-left">\s*<button[^>]*id="btn-bookmarks-back"[^>]*><\/button>\s*<span[^>]*id="bookmarks-org-slot"[^>]*data-reserved="wave5"/);
+    expect(html).not.toContain('data-reserved="wave5"');
+    const orgSlotMatch = html.match(/<div class="top-left">\s*<button[^>]*id="btn-bookmarks-back"[^>]*><\/button>\s*<span[^>]*id="bookmarks-org-slot"[^>]*>([\s\S]*?)<\/span>\s*<div class="split-btn">/);
+    expect(orgSlotMatch?.[1]).toMatch(/<button[^>]*id="btn-bm-reorg"[^>]*aria-controls="reorg-sheet"/);
+    expect(orgSlotMatch?.[1]).not.toMatch(/split-caret|split-main|class="[^"]*divider/);
+    expect(html).toMatch(/id="reorg-sheet"[^>]*\bhidden\b/);
     expect(html).toMatch(/id="view-bookmarks"[^>]*\bhidden\b/);
+    expect(html).toMatch(/id="proposal-bar"[^>]*\bhidden\b/);
     expect(html).toMatch(/id="rollup-bar"[\s\S]*?<span class="rollup-title">Other Windows and Devices<\/span>[\s\S]*?<\/aside>/);
     expect(bookmarksCss).not.toContain('!important');
     expect(bookmarksCss).not.toContain('@media (hover: none)');
     expect(bookmarksCss).not.toMatch(/\.bm-always-tag[^{]*\{[^}]*max-width:/);
-    for (const token of ['.bm-cat-picker', '.bm-always-tag', '.bm-folder-actions', ':focus-within', ':has(> .bm-folder-actions)']) expect(bookmarksCss).toContain(token);
+    for (const token of ['.bm-cat-picker', '.bm-cat-dot-slot', '.bm-toolbar-btn', '.bm-folder-actions', ':focus-within', ':has(> .bm-folder-actions:not([hidden]))']) expect(bookmarksCss).toContain(token);
   });
 });
 
