@@ -141,10 +141,10 @@ describe('reorderOps & backgroundRunner reorder messages', () => {
       };
       mock.local.store.set(STORAGE_KEYS.local.taxonomy, seeded);
 
-      const res = await reorderCategories(1, ['media', 'shopping']);
+      const res = await reorderCategories(1, ['entertainment', 'shopping']);
       expect(res).toEqual({
         moved: true,
-        order: ['media', 'shopping', 'productivity', 'inbox', 'social', 'finance', 'research', 'travel'],
+        order: ['entertainment', 'shopping', 'productivity', 'inbox', 'social', 'finance', 'research', 'travel'],
       });
 
       const saved = await getTaxonomy() as unknown as Record<string, unknown> & Awaited<ReturnType<typeof getTaxonomy>>;
@@ -196,10 +196,10 @@ describe('reorderOps & backgroundRunner reorder messages', () => {
       await replaceVirtualTree(makeSeedTree(1, {
         '2': ['productivity', null],
         '3': ['shopping', null],
-        '4': ['media', null],
+        '4': ['entertainment', null],
       }));
 
-      await reorderCategories(1, ['media', 'shopping', 'productivity']);
+      await reorderCategories(1, ['entertainment', 'shopping', 'productivity']);
       expect(stripOrder(mock.tabsMap)).toEqual([1, 4, 3, 2]);
 
       const stack = await peekUndoStack();

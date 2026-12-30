@@ -14,6 +14,7 @@ import {
 } from '../src/storage/provenanceTracker';
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, scheduleDeviceSync } from '../src/storage/syncStore';
 import { getVirtualTree, recordOpenerInheritance, removeTabFromTree } from '../src/storage/virtualTreeStore';
+import { ensureWave7SessionId } from '../src/storage/wave7Store';
 import {
   recordWindowClosed, scheduleWindowFingerprintSave, tryRehydrateWindow,
 } from '../src/storage/windowPersistence';
@@ -36,9 +37,11 @@ async function bootstrapDefaults(): Promise<void> {
   try {
     await ensureDeviceInfo();
     const stored = await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy);
-    if (stored[STORAGE_KEYS.local.taxonomy] === undefined) {
-      await chrome.storage.local.set({ [STORAGE_KEYS.local.taxonomy]: await getTaxonomy() });
+    const taxonomy = await getTaxonomy().catch(() => undefined);
+    if (stored[STORAGE_KEYS.local.taxonomy] === undefined && taxonomy) {
+      await chrome.storage.local.set({ [STORAGE_KEYS.local.taxonomy]: taxonomy });
     }
+    await ensureWave7SessionId().catch(() => undefined);
     await pullTaxonomyFromCloud().catch(() => undefined);
     await pullDomainRulesFromCloud().catch(() => undefined);
     await pullFolderColorsFromCloud().catch(() => undefined);

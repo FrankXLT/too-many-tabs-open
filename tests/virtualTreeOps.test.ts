@@ -239,8 +239,13 @@ describe('virtualTreeOps Wave 2 workflows', () => {
       makeTab(12, 'https://displays.example.com/oled-32', { index: 2, title: '32in OLED Monitor' }),
       makeTab(13, 'https://displays.example.com/oled-27', { index: 3, title: '27in OLED Monitor' }),
       makeTab(14, 'https://shop.example.com/cart', { index: 4, title: 'General Cart' }),
+      makeTab(15, 'https://solar.example.com/battery', { index: 5, title: '12V LiFePO4 Battery' }),
+      makeTab(16, 'https://displays.example.com/oled-arm', { index: 6, title: 'OLED Monitor Arm' }),
     ]);
-    await replaceVirtualTree(makeSeedTree(1, { '10': ['shopping', null], '11': ['shopping', null], '12': ['shopping', null], '13': ['shopping', null], '14': ['shopping', null] }));
+    await replaceVirtualTree(makeSeedTree(1, {
+      '10': ['shopping', null], '11': ['shopping', null], '12': ['shopping', null], '13': ['shopping', null],
+      '14': ['shopping', null], '15': ['shopping', null], '16': ['shopping', null],
+    }));
     await saveSecrets({ geminiApiKey: 'AIzaTestHeliumKey0123456789012', geminiModel: 'gemini-4-helium' });
 
     const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -253,8 +258,8 @@ describe('virtualTreeOps Wave 2 workflows', () => {
             parts: [{
               text: JSON.stringify({
                 groups: [
-                  { categoryKey: 'shopping', title: 'Shopping - 12V Solar Kits', isStandingBase: false, purposeNote: 'Solar', tabIndices: [0, 1] },
-                  { categoryKey: 'shopping', title: 'Shopping - OLED Monitors', isStandingBase: false, purposeNote: 'OLED', tabIndices: [2, 3] },
+                  { categoryKey: 'shopping', title: 'Shopping - 12V Solar Kits', isStandingBase: false, purposeNote: 'Solar', tabIndices: [0, 1, 5] },
+                  { categoryKey: 'shopping', title: 'Shopping - OLED Monitors', isStandingBase: false, purposeNote: 'OLED', tabIndices: [2, 3, 6] },
                   { categoryKey: 'shopping', title: 'Shopping', isStandingBase: true, purposeNote: 'Base', tabIndices: [4] },
                 ],
               }),
@@ -265,7 +270,7 @@ describe('virtualTreeOps Wave 2 workflows', () => {
     });
 
     const res = await splitCategoryIntoIntents({ windowId: 1, categoryKey: 'shopping', fetchImpl: fetchMock as unknown as typeof fetch });
-    expect(res).toMatchObject({ engine: 'ai', thinkingLevel: 'MINIMAL', subgroupsCreated: 2, movedTabs: 4 });
+    expect(res).toMatchObject({ engine: 'ai', thinkingLevel: 'MINIMAL', subgroupsCreated: 2, movedTabs: 6 });
 
     const tree = await getVirtualTree();
     expect(Object.values(tree.windows['1']!.subgroups).map((s) => s.title).sort()).toEqual(['12V Solar Kits', 'OLED Monitors']);
@@ -279,8 +284,13 @@ describe('virtualTreeOps Wave 2 workflows', () => {
       makeTab(12, 'https://beta.net/c', { index: 2 }),
       makeTab(13, 'https://beta.net/d', { index: 3 }),
       makeTab(14, 'https://gamma.io/e', { index: 4 }),
+      makeTab(15, 'https://alpha.org/f', { index: 5 }),
+      makeTab(16, 'https://beta.net/g', { index: 6 }),
     ]);
-    const seed = makeSeedTree(1, { '10': ['research', null], '11': ['research', null], '12': ['research', null], '13': ['research', null], '14': ['research', null] });
+    const seed = makeSeedTree(1, {
+      '10': ['research', null], '11': ['research', null], '12': ['research', null], '13': ['research', null],
+      '14': ['research', null], '15': ['research', null], '16': ['research', null],
+    });
     await replaceVirtualTree(seed);
 
     const noKeyRes = await splitCategoryIntoIntents({ windowId: 1, categoryKey: 'research' });
@@ -300,7 +310,7 @@ describe('virtualTreeOps Wave 2 workflows', () => {
       currentGroupTitle: null, currentGroupColor: null, currentGroupKey: null, isManualGroup: false,
       subdomainHost: 'docs.example.com', pathStem, registrableDomain: 'example.com', signal: {} as never,
     });
-    const pathPlan = buildLocalSplitPlan(cat, [sigTab(1, '/guides/1'), sigTab(2, '/guides/2'), sigTab(3, '/blog/3')]);
+    const pathPlan = buildLocalSplitPlan(cat, [sigTab(1, '/guides/1'), sigTab(2, '/guides/2'), sigTab(3, '/guides/3'), sigTab(4, '/blog/4')]);
     expect(pathPlan.groups.some((g) => !g.isStandingBase && g.title === 'Guides')).toBe(true);
   });
 

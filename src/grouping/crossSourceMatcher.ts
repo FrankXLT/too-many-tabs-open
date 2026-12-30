@@ -6,8 +6,9 @@
 
 import type {
   CategoryEntry, CrossSourceCategoryMatches, DeviceSyncSnapshot,
-  OtherDeviceTabMatch, OtherWindowTabMatch, ProtectedConfig, SavedBookmarkBundle, VirtualTreeState,
+  OtherDeviceTabMatch, OtherWindowTabMatch, ProtectedConfig, SavedBookmarkBundle, TaxonomyEnvelope, VirtualTreeState,
 } from '../models/types';
+import { filterCategoriesByScope, getScopedCategoryKeys, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { extractUrlSignals, isGroupableUrl, matchesProtectedDomain, slugifyCategoryKey } from '../utils/urlUtils';
 import { matchTabToCategory } from './domainMatcher';
 
@@ -101,8 +102,9 @@ function resolveDeviceTabCategoryKey(
 ): string | null {
   const trimmed = rawCategory.trim();
   if (trimmed) {
-    if (knownKeys.has(trimmed)) return trimmed;
-    const slug = slugifyCategoryKey(trimmed);
+    const resolved = resolveCategoryKeyAlias(trimmed);
+    if (knownKeys.has(resolved)) return resolved;
+    const slug = resolveCategoryKeyAlias(slugifyCategoryKey(trimmed));
     if (knownKeys.has(slug)) return slug;
   }
   return matchByUrlSignals(title, url, enabledCategories);
@@ -116,8 +118,8 @@ export function buildCrossSourceMatches(input: BuildCrossSourceInput): Record<st
   const buckets: Record<string, CrossSourceCategoryMatches> = {};
   for (const cat of input.categories) ensureBucket(buckets, cat.categoryKey);
 
-  const knownKeys = new Set(input.categories.map((cat) => cat.categoryKey));
-  const enabledCategories = input.categories.filter((cat) => cat.enabled);
+  const knownKeys = getScopedCategoryKeys({ categories: input.categories } as TaxonomyEnvelope, 'tabs');
+  const enabledCategories = filterCategoriesByScope(input.categories, 'tabs');
   const windowOrdinals = buildOtherWindowOrdinals(input.allLocalTabs, input.currentWindowId);
 
   for (const tab of input.allLocalTabs) {

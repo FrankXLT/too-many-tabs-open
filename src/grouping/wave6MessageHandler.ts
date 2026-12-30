@@ -137,10 +137,10 @@ async function handleCustomHubMessage(
   }
   return runSafeOp(deps, async () => {
     const res = isAdd ? await addCustomChameleonHub(hubHost) : await removeCustomChameleonHub(hubHost);
-    if (!res.ok) return failScrubbed(res.error ?? 'Failed to update custom Chameleon Hub.');
+    if (!res.ok) return failScrubbed(res.error ?? 'Failed to update custom multi-topic site.');
     await safeLog(
       deps,
-      await scrubMessage(`${isAdd ? 'Added' : 'Removed'} custom Chameleon Hub ${hubHost.toLowerCase()}.`),
+      await scrubMessage(`${isAdd ? 'Added' : 'Removed'} custom multi-topic site ${hubHost.toLowerCase()}.`),
       isAdd ? 'success' : 'info',
     );
     return { ok: true, data: res };

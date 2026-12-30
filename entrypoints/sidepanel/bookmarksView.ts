@@ -20,6 +20,7 @@ import type {
   UnifiedBookmarkFolderNode,
   UnifiedBookmarkTreeItem,
 } from '../../src/models/types';
+import { isTabCategoryEnabled, resolveCategoryKeyAlias } from '../../src/storage/taxonomyMigration';
 import { createCaretDownIcon } from '../../src/ui/icons';
 import {
   type BookmarkFolderRenderContext,
@@ -79,8 +80,8 @@ type SectionKey = 'saved' | 'bookmarks-bar' | 'other' | 'mobile';
 
 interface CategoryLookup {
   byKey: Map<string, CategoryEntry>;
-  enabledCategories: CategoryEntry[];
-  enabledKeys: Set<string>;
+  openInCategories: CategoryEntry[];
+  tabEnabledKeys: Set<string>;
 }
 
 interface RenderContext {
@@ -118,16 +119,23 @@ export function closeBookmarkPicker(state: BookmarksViewState): boolean {
 
 function buildCategoryLookup(categories: readonly CategoryEntry[]): CategoryLookup {
   const byKey = new Map<string, CategoryEntry>();
-  const enabledCategories: CategoryEntry[] = [];
-  const enabledKeys = new Set<string>();
+  const openInCategories: CategoryEntry[] = [];
+  const tabEnabledKeys = new Set<string>();
   for (const cat of categories) {
-    byKey.set(cat.categoryKey, cat);
-    if (cat.enabled) {
-      enabledCategories.push(cat);
-      enabledKeys.add(cat.categoryKey);
+    const canonicalKey = resolveCategoryKeyAlias(cat.categoryKey);
+    if (canonicalKey === cat.categoryKey || !byKey.has(canonicalKey)) {
+      byKey.set(canonicalKey, cat);
+    }
+    if (canonicalKey !== cat.categoryKey) {
+      byKey.set(cat.categoryKey, cat);
+    }
+    if (isTabCategoryEnabled(cat)) {
+      openInCategories.push(cat);
+      tabEnabledKeys.add(canonicalKey);
+      if (canonicalKey !== cat.categoryKey) tabEnabledKeys.add(cat.categoryKey);
     }
   }
-  return { byKey, enabledCategories, enabledKeys };
+  return { byKey, openInCategories, tabEnabledKeys };
 }
 
 function focusByDataAttr(
@@ -235,8 +243,8 @@ function buildFolderContext(ctx: RenderContext, section: BookmarkFolderSection):
       });
     },
     categoriesByKey: categories.byKey,
-    enabledCategories: categories.enabledCategories,
-    enabledCategoryKeys: categories.enabledKeys,
+    enabledCategories: categories.openInCategories,
+    enabledCategoryKeys: categories.tabEnabledKeys,
     domainRules: options.domainRules,
     bookmarkFolderColors: options.bookmarkFolderColors,
     onSetFolderColor: callbacks.onSetFolderColor,

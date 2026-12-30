@@ -1,7 +1,7 @@
 import { BOOKMARK_FOLDER_OPEN_MAX, GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN } from '../config/constants';
 import type {
   CategoryEntry, DomainRule, ExternalLinkDropResult, OpenBookmarksResult, ProtectedConfig,
-  SavedBundleUndoBackup, UndoTabRecord, VirtualSubgroup, VirtualTabAssignment, VirtualTreeWindowState,
+  SavedBundleUndoBackup, TaxonomyEnvelope, UndoTabRecord, VirtualSubgroup, VirtualTabAssignment, VirtualTreeWindowState,
 } from '../models/types';
 import { consumeBookmarkItems, getBundleByFolderId, parseSavedBundleMeta } from '../bookmarks/bookmarkStore';
 import { getBookmarkFolderItems, getSingleBookmarkItem } from '../bookmarks/bookmarkTree';
@@ -11,6 +11,7 @@ import {
   popUndoSnapshot, pushUndoSnapshot, releaseMutationLock,
 } from '../storage/localStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
+import { filterCategoriesByScope, getScopedCategoryKeys, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import {
   cloneVirtualTree, ensureWindowState, getVirtualTree, markExpectLooseTab,
   mutateVirtualTree, normalizeSubgroupTitle, pruneEmptySubgroups,
@@ -22,6 +23,11 @@ import { organizeWithPipeline } from './organizePipeline';
 import { sortWindowTabsContiguously } from './reorderOps';
 
 const LOCK_BUSY_MSG = 'Another tab operation is already in progress. Try again in a moment.';
+
+const findCategoryLabel = (categories: readonly CategoryEntry[], key: string): string | undefined => {
+  const canonical = resolveCategoryKeyAlias(key).toLowerCase();
+  return categories.find((c) => resolveCategoryKeyAlias(c.categoryKey).toLowerCase() === canonical)?.label;
+};
 
 const toUndoRecords = (tabs: readonly chrome.tabs.Tab[]): UndoTabRecord[] =>
   tabs.filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
@@ -98,7 +104,7 @@ async function capturePreOpenState(windowId: number) {
   return {
     taxonomy,
     domainRules,
-    enabledKeys: new Set(taxonomy.categories.filter((c) => c.enabled).map((c) => c.categoryKey)),
+    enabledKeys: getScopedCategoryKeys(taxonomy, 'tabs'),
     prevTree: cloneVirtualTree(prevTreeRaw),
     previousProvenance,
     preUndoTabs: toUndoRecords(preTabs),
@@ -154,10 +160,10 @@ export async function resolveBestCategoryForBookmarks(
   categories: readonly CategoryEntry[],
   domainRules: readonly DomainRule[],
 ): Promise<string> {
-  const enabledCats = categories.filter((c) => c.enabled);
+  const enabledCats = filterCategoriesByScope([...categories], 'tabs');
   if (enabledCats.length === 0) return 'research';
-  const validKeys = new Set(enabledCats.map((c) => c.categoryKey));
-  const orderIndex = new Map(enabledCats.map((c, idx) => [c.categoryKey, idx]));
+  const validKeys = getScopedCategoryKeys({ categories: [...categories] } as TaxonomyEnvelope, 'tabs');
+  const orderIndex = new Map(enabledCats.map((c, idx) => [resolveCategoryKeyAlias(c.categoryKey), idx]));
   const pinnedRules = domainRules.filter((r) => r.pinned);
   const learnedRules = domainRules.filter((r) => !r.pinned);
   const votes = new Map<string, number>();
@@ -167,10 +173,13 @@ export async function resolveBestCategoryForBookmarks(
     if (ruleHit) { votes.set(ruleHit.rule.categoryKey, (votes.get(ruleHit.rule.categoryKey) ?? 0) + 1); continue; }
     const sig = extractUrlSignals(item.url);
     const catHit = matchTabToCategory({ title: item.title || item.url, subdomainHost: sig.subdomainHost, pathStem: sig.pathStem, registrableDomain: sig.registrableDomain }, enabledCats);
-    if (catHit && validKeys.has(catHit.categoryKey)) votes.set(catHit.categoryKey, (votes.get(catHit.categoryKey) ?? 0) + 1);
+    if (catHit) {
+      const catKey = resolveCategoryKeyAlias(catHit.categoryKey);
+      if (validKeys.has(catKey)) votes.set(catKey, (votes.get(catKey) ?? 0) + 1);
+    }
   }
 
-  let bestKey = enabledCats[0]!.categoryKey;
+  let bestKey = resolveCategoryKeyAlias(enabledCats[0]!.categoryKey);
   let bestVotes = 0;
   for (const [key, count] of votes.entries()) {
     const curOrder = orderIndex.get(key) ?? Number.MAX_SAFE_INTEGER;
@@ -201,7 +210,7 @@ async function runBatchAsSubgroupUnlocked<T extends { title: string; url: string
   if (opened.length === 0) throw new Error('Could not open any bookmark tabs.');
   const restoredBundleBackup = params.buildBackup?.(ctx, opened);
   const openedTabIds = opened.map((o) => o.tabId);
-  const parentLabel = ctx.taxonomy.categories.find((c) => c.categoryKey === categoryKey)?.label;
+  const parentLabel = findCategoryLabel(ctx.taxonomy.categories, categoryKey);
   const subgroupTitleInput = params.subgroupRawTitle === null ? null : (params.subgroupRawTitle.trim() || null);
   const { subgroupTitle } = await assignTabsAndSortWindow({
     windowId: params.windowId, tabIds: openedTabIds, categoryKey, subgroupTitle: subgroupTitleInput,
@@ -258,7 +267,7 @@ async function openSavedBundleInternal(
     const { itemsToOpen, capped, skippedCount } = prepareBookmarkBatch(targetItems);
     if (itemsToOpen.length === 0) throw new Error('Saved bookmark bundle has no valid http(s) bookmarks.');
     const taxonomy = await getTaxonomy();
-    const parentLabel = taxonomy.categories.find((c) => c.categoryKey === params.categoryKey)?.label ?? params.categoryKey;
+    const parentLabel = findCategoryLabel(taxonomy.categories, params.categoryKey) ?? params.categoryKey;
     const isDirect = parseSavedBundleMeta(bundle.title, parentLabel).isDirectCategory
       || (Boolean(bundle.categoryFolderTitle) && parseSavedBundleMeta(bundle.title, bundle.categoryFolderTitle!).isDirectCategory);
 
@@ -269,7 +278,7 @@ async function openSavedBundleInternal(
       resolveCategoryKey: async () => params.categoryKey,
       buildBackup: clearAfterOpen ? (ctx, opened) => ({
         folderId: params.folderId, categoryKey: params.categoryKey,
-        categoryLabel: ctx.taxonomy.categories.find((c) => c.categoryKey === params.categoryKey)?.label ?? params.categoryKey,
+        categoryLabel: findCategoryLabel(ctx.taxonomy.categories, params.categoryKey) ?? params.categoryKey,
         bundleTitle: bundle.title, tabs: opened.map(({ item: { title, url } }) => ({ title, url })),
       }) : undefined,
       afterOpen: clearAfterOpen ? async (opened) => {
@@ -295,7 +304,8 @@ async function openSingleUrlInternal(params: {
 }): Promise<{ tabId: number; categoryKey: string | null; subgroupId: string | null; subgroupTitle: string | null; matchedRule: boolean }> {
   return withLockOrThrow(async () => {
     const { taxonomy, domainRules, enabledKeys, prevTree, previousProvenance, preUndoTabs } = await capturePreOpenState(params.windowId);
-    const explicitKey = params.explicitCategoryKey && enabledKeys.has(params.explicitCategoryKey) ? params.explicitCategoryKey : null;
+    const resolvedExplicit = params.explicitCategoryKey ? resolveCategoryKeyAlias(params.explicitCategoryKey) : null;
+    const explicitKey = resolvedExplicit && enabledKeys.has(resolvedExplicit) ? resolvedExplicit : null;
     const pinnedKey = explicitKey ? null : matchPinnedCategory(params.url, domainRules, enabledKeys);
     const targetCategory = explicitKey ?? pinnedKey;
     const matchedRule = pinnedKey !== null;
@@ -308,7 +318,7 @@ async function openSingleUrlInternal(params: {
     let subgroupId: string | null = null;
     let subgroupTitle: string | null = null;
     if (targetCategory !== null) {
-      const parentLabel = taxonomy.categories.find((c) => c.categoryKey === targetCategory)?.label;
+      const parentLabel = findCategoryLabel(taxonomy.categories, targetCategory);
       ({ subgroupId, subgroupTitle } = await assignTabsAndSortWindow({
         windowId: params.windowId, tabIds: [tabId], categoryKey: targetCategory,
         subgroupTitle: params.subgroupTitle ?? null, explicitSubgroupId: explicitKey ? (params.explicitSubgroupId ?? null) : null,
@@ -354,9 +364,12 @@ export async function openBookmarkFolderAsSubgroup(params: {
     windowId: params.windowId, itemsToOpen, capped, skippedCount,
     subgroupRawTitle: folder.folderTitle || 'Bookmarks',
     undoLabel: `Open ${folder.folderTitle || 'Bookmark folder'}`,
-    resolveCategoryKey: async (ctx) => (params.targetCategoryKey && ctx.enabledKeys.has(params.targetCategoryKey))
-      ? params.targetCategoryKey
-      : resolveBestCategoryForBookmarks(itemsToOpen, ctx.taxonomy.categories, ctx.domainRules),
+    resolveCategoryKey: async (ctx) => {
+      const resolvedTarget = params.targetCategoryKey ? resolveCategoryKeyAlias(params.targetCategoryKey) : null;
+      return resolvedTarget && ctx.enabledKeys.has(resolvedTarget)
+        ? resolvedTarget
+        : resolveBestCategoryForBookmarks(itemsToOpen, ctx.taxonomy.categories, ctx.domainRules);
+    },
   });
 }
 

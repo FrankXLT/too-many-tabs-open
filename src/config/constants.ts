@@ -56,6 +56,7 @@ export const STORAGE_KEYS = {
     windowFingerprints: 'tmto:windowFingerprints',
     chameleonHubs: 'tmto:chameleonHubs',
     bookmarkFolderColors: 'tmto:bookmarkFolderColors',
+    wave7State: 'tmto:wave7State',
   },
   session: {
     provenance: 'tmto:provenance',
@@ -124,6 +125,44 @@ export const PROVENANCE_MAX_TABS = 250;
 export const PROVENANCE_MAX_BONDS = 64;
 export const WAVE6_QUALIFIED_DWELL_MS = DWELL_MS;
 
+/** Wave 7 hierarchy depth, subgroup density, and category count bounds. */
+export const WAVE7_HIERARCHY = {
+  MIN_SUBGROUP_FLOOR: 3,
+  MIN_SUBGROUP_MAX: 8,
+  DEFAULT_MIN_SUBGROUP_ITEMS: 3,
+  DEFAULT_LIVE_MAX_DEPTH: 2 as const,
+  DEFAULT_BOOKMARKS_MAX_DEPTH: 2 as const,
+  LIVE_TABS_CATEGORY_CAP: 12,
+  MAX_TAXONOMY_CATEGORIES: 24,
+} as const;
+
+/** Wave 7 two-stage guardrail thresholds for category splitting. */
+export const CATEGORY_SPLIT_GUARDRAIL = {
+  STAGE1_LIVE_OVERFLOW: 9,
+  STAGE1_BOOKMARK_OVERFLOW: 12,
+  STAGE2_LIVE_MIN_CAT_ITEMS: 15,
+  STAGE2_BOOKMARK_MIN_CAT_ITEMS: 30,
+  STAGE2_MIN_TOTAL_SHARE: 0.35,
+  STAGE2_LIVE_MIN_SLICE_ITEMS: 5,
+  STAGE2_BOOKMARK_MIN_SLICE_ITEMS: 10,
+  STAGE2_MIN_SLICE_SHARE: 0.25,
+  STAGE2_MIN_SESSIONS: 2,
+} as const;
+
+/** Generic subgroup labels rejected during Wave 7 hierarchy pruning and normalization. */
+export const JUNK_SUBGROUP_LABELS: ReadonlySet<string> = new Set([
+  'misc',
+  'miscellaneous',
+  'other',
+  'others',
+  'general',
+  'various',
+  'assorted',
+  'stuff',
+  'uncategorized',
+  'unsorted',
+]);
+
 /** All 9 valid Chrome tab group colors (`chrome.tabGroups.ColorEnum`). */
 export const TAB_GROUP_COLORS: readonly TabGroupColor[] = [
   'grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange',
@@ -172,7 +211,7 @@ const DEFAULT_CATEGORY_SPECS: ReadonlyArray<
   ['shopping', 'Shopping', 'orange', true, 'Store listings, marketplaces, price checks, carts, buyer reviews, and order or package tracking.', []],
   ['finance', 'Finance', 'green', true, 'Banking, budgets, bills, taxes, insurance, employee benefits, healthcare or pharmacy portals, and government or licensing portals.', []],
   ['research', 'Research', 'purple', true, 'News, long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups.', []],
-  ['media', 'Media', 'red', true, 'Streaming video, music, podcasts, gaming, live sports, and entertainment.', []],
+  ['entertainment', 'Entertainment', 'red', true, 'Streaming video, music, podcasts, gaming, live sports, and entertainment.', []],
   ['travel', 'Travel', 'yellow', true, 'Maps, flights, hotels, transit, restaurants, event tickets, and local outings.', []],
 ];
 
@@ -191,6 +230,18 @@ export const DEFAULT_CATEGORIES: readonly CategoryEntry[] = DEFAULT_CATEGORY_SPE
     lastActiveAt: null,
   }),
 );
+
+/** Legacy category keys mapped to their canonical replacement key during migration. */
+export const LEGACY_CATEGORY_KEY_ALIASES: Readonly<Record<string, string>> = {
+  media: 'entertainment',
+};
+
+/** Default per-category surface scopes; omitted keys default to both tabs and bookmarks enabled. */
+export const DEFAULT_CATEGORY_SCOPES: Readonly<
+  Record<string, { appliesToTabs: boolean; appliesToBookmarks: boolean }>
+> = {
+  inbox: { appliesToTabs: true, appliesToBookmarks: false },
+};
 
 /** Creates a fresh deep copy of the default taxonomy envelope for the given device ID. */
 export function createDefaultTaxonomy(deviceId: string): TaxonomyEnvelope {

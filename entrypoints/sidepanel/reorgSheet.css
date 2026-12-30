@@ -40,10 +40,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
   margin-left: 2px;
   transform: rotate(0deg);
 }
 .bm-reorg-caret svg {
+  display: block;
   width: 14px;
   height: 14px;
 }
@@ -258,6 +262,63 @@
   color: var(--danger); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere;
 }
 
+/* Max Depth (1|2|3) segmented control & Min items (3..8) stepper/select */
+.reorg-hierarchy-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0; }
+.reorg-control-pair { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.reorg-depth-group, .reorg-min-items-stepper {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface-hover);
+}
+.reorg-depth-btn, .reorg-depth-group > button, .reorg-stepper-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 24px; height: 22px; padding: 0 7px; border: 0; border-radius: 999px;
+  background: transparent; color: var(--text-secondary);
+  font-size: 11px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.reorg-stepper-btn { width: 22px; padding: 0; font-size: 12px; font-weight: 600; }
+.reorg-stepper-val { min-width: 18px; text-align: center; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text); }
+.reorg-depth-btn:hover:not([aria-checked='true']):not([aria-pressed='true']):not(:disabled),
+.reorg-depth-group > button:hover:not([aria-checked='true']):not([aria-pressed='true']):not(:disabled),
+.reorg-stepper-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
+.reorg-depth-btn.is-active, .reorg-depth-btn[aria-checked='true'], .reorg-depth-btn[aria-pressed='true'],
+.reorg-depth-group > button[aria-checked='true'], .reorg-depth-group > button[aria-pressed='true'] {
+  background: var(--active-bg); color: var(--active-text); font-weight: 600;
+}
+.reorg-min-items-select {
+  height: 26px; min-width: 48px; padding: 0 6px; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--bg); color: var(--text); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.reorg-depth-btn:disabled, .reorg-depth-group > button:disabled, .reorg-stepper-btn:disabled, .reorg-min-items-select:disabled { opacity: 0.5; cursor: default; }
+.reorg-depth-btn:focus-visible, .reorg-depth-group > button:focus-visible, .reorg-stepper-btn:focus-visible,
+.reorg-min-items-select:focus-visible, .reorg-split-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* Embedded split-suggestions preview card */
+.reorg-split-card {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 7px 9px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: color-mix(in srgb, var(--active-bg) 26%, var(--bg));
+}
+.reorg-split-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.reorg-split-title { flex: 1 1 auto; min-width: 0; font-size: 11.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reorg-split-badge { flex: 0 0 auto; display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; background: var(--active-bg); color: var(--active-text); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.reorg-split-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.reorg-split-item { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; font-size: 11px; color: var(--text-secondary); }
+.reorg-split-item-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.reorg-split-item-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.reorg-split-item-name { flex: 1 1 auto; min-width: 0; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reorg-split-item-meta { flex: 0 0 auto; font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.reorg-split-item-reason { margin: 0; font-size: 10.5px; line-height: 1.35; color: var(--text-muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.reorg-split-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.reorg-split-btn {
+  display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--text-secondary);
+  font-size: 11px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
+}
+.reorg-split-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text); }
+.reorg-split-btn.is-primary { border-color: transparent; background: var(--tonal-bg, var(--active-bg)); color: var(--tonal-text, var(--active-text)); }
+.reorg-split-btn.is-primary:hover:not(:disabled) { background: var(--tonal-hover, color-mix(in srgb, var(--accent) 22%, var(--active-bg))); }
+.reorg-split-btn:disabled { opacity: 0.5; cursor: default; }
+
 /* Docked bottom proposal review footer */
 .proposal-bar {
   flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; min-width: 0;
@@ -398,6 +459,7 @@
   .bm-reorg-btn,
   .reorg-mode-btn,
   .reorg-mode-group > button,
+  .reorg-depth-btn, .reorg-depth-group > button, .reorg-stepper-btn, .reorg-split-btn,
   .reorg-preview-btn,
   .reorg-guidance-input,
   .reorg-guidance-row input[type='text'],
@@ -421,11 +483,12 @@
 @media (max-width: 340px) {
   .reorg-checks { grid-template-columns: minmax(0, 1fr); }
   .reorg-mode-btn, .reorg-mode-group > button { padding: 0 6px; font-size: 10.5px; }
-  .proposal-btn { padding: 0 8px; font-size: 11px; }
+  .proposal-btn, .reorg-split-btn { padding: 0 8px; font-size: 11px; }
 }
 
 /* Hidden guards & Settings view isolation */
 .reorg-sheet[hidden],
+.reorg-split-card[hidden],
 .proposal-bar[hidden],
 .proposal-tweak-row[hidden],
 .panel-shell:has(#view-settings:not([hidden])) .reorg-sheet,

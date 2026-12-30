@@ -7,9 +7,10 @@ import { applyWave6HintToSignal, buildWave6HintsForTabs, isQuarantinedFromDomain
 import { isNeutralLaunchpad } from './chameleonHubs';
 import type { DomainRule, EligibleTabInfo, TabSignalContext, TaxonomyEnvelope, VirtualTreeState } from '../models/types';
 import type { PrecedenceDecision, ScopedRule, Wave6ProvenanceHint } from '../models/wave6Types';
-import { getEnabledCategoryKeys, matchDomainRuleSync, normalizeRuleDomain } from '../storage/domainRuleStore';
+import { matchDomainRuleSync, normalizeRuleDomain } from '../storage/domainRuleStore';
 import type { ActiveTetherSummary } from '../storage/provenanceTracker';
 import { matchScopedRuleSync } from '../storage/scopedRuleStore';
+import { getScopedCategoryKeys, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 
 /** Output of running the strict 4-tier precedence ladder across eligible tabs. */
 export interface PrecedenceClassification {
@@ -62,7 +63,7 @@ export function classifyTabsWithPrecedence(
   tetherSummary: ActiveTetherSummary,
   customHubs: readonly string[] = [],
 ): PrecedenceClassification {
-  const enabledKeys = getEnabledCategoryKeys(taxonomy);
+  const enabledKeys = getScopedCategoryKeys(taxonomy, 'tabs');
   const wave6Hints = buildWave6HintsForTabs(tabs, tetherSummary, customHubs);
   const pinnedByTabId = new Map<number, PrecedenceDecision>();
   const dragLockedTabIds = new Set<number>();
@@ -75,9 +76,10 @@ export function classifyTabsWithPrecedence(
     const tetherGroupId = tetherSummary.tetherGroupByTabId.get(tab.tabId);
     const tetherExtra = tetherGroupId ? { tetherGroupId } : {};
     const lock = tetherSummary.dragLockByTabId.get(tab.tabId);
-    if (lock && enabledKeys.has(lock.categoryKey)) {
+    const lockCategoryKey = lock ? resolveCategoryKeyAlias(lock.categoryKey) : '';
+    if (lock && enabledKeys.has(lockCategoryKey)) {
       const decision: PrecedenceDecision = {
-        tabId: tab.tabId, tier: 1, categoryKey: lock.categoryKey, subgroupId: lock.subgroupId ?? null,
+        tabId: tab.tabId, tier: 1, categoryKey: lockCategoryKey, subgroupId: lock.subgroupId ?? null,
         reason: 'Session manual drag lock', assignedBy: 'user', pinned: true, ...tetherExtra,
       };
       pinnedByTabId.set(tab.tabId, decision);
@@ -87,9 +89,10 @@ export function classifyTabsWithPrecedence(
     }
 
     const scopedMatch = matchScopedRuleSync(tab.url, tab.title, scopedRules, taxonomy);
-    if (scopedMatch) {
+    const scopedCategoryKey = scopedMatch ? resolveCategoryKeyAlias(scopedMatch.categoryKey) : '';
+    if (scopedMatch && enabledKeys.has(scopedCategoryKey)) {
       const decision: PrecedenceDecision = {
-        tabId: tab.tabId, tier: 2, categoryKey: scopedMatch.categoryKey, subgroupId: null,
+        tabId: tab.tabId, tier: 2, categoryKey: scopedCategoryKey, subgroupId: null,
         reason: `Scoped rule (${scopedMatch.displayLabel})`, assignedBy: 'rule', pinned: scopedMatch.pinned, ...tetherExtra,
       };
       pinnedByTabId.set(tab.tabId, decision);
@@ -117,9 +120,10 @@ export function classifyTabsWithPrecedence(
     }
 
     const hostMatch = matchDomainRuleSync(tab.url, hostRules, taxonomy, undefined, customHubs);
-    if (hostMatch && (hostMatch.confidence === 'pinned' || hostMatch.confidence === 'high')) {
+    const hostCategoryKey = hostMatch ? resolveCategoryKeyAlias(hostMatch.rule.categoryKey) : '';
+    if (hostMatch && (hostMatch.confidence === 'pinned' || hostMatch.confidence === 'high') && enabledKeys.has(hostCategoryKey)) {
       pinnedByTabId.set(tab.tabId, {
-        tabId: tab.tabId, tier: 4, categoryKey: hostMatch.rule.categoryKey, subgroupId: null,
+        tabId: tab.tabId, tier: 4, categoryKey: hostCategoryKey, subgroupId: null,
         reason: hostMatch.confidence === 'pinned' ? 'Pinned domain rule' : 'High-confidence domain rule',
         assignedBy: 'rule', pinned: hostMatch.confidence === 'pinned',
       });
@@ -135,7 +139,7 @@ export function classifyTabsWithPrecedence(
 /** Projects `PrecedenceDecision` entries into a `tabId -> categoryKey` map. */
 export function toCategoryKeyMap(decisions: ReadonlyMap<number, PrecedenceDecision>): Map<number, string> {
   const out = new Map<number, string>();
-  for (const [tabId, decision] of decisions.entries()) out.set(tabId, decision.categoryKey);
+  for (const [tabId, decision] of decisions.entries()) out.set(tabId, resolveCategoryKeyAlias(decision.categoryKey));
   return out;
 }
 
@@ -143,9 +147,10 @@ export function toCategoryKeyMap(decisions: ReadonlyMap<number, PrecedenceDecisi
 export function hasLargeCategoryBucket(decisions: ReadonlyMap<number, PrecedenceDecision>, minTabs: number): boolean {
   const counts = new Map<string, number>();
   for (const decision of decisions.values()) {
-    const next = (counts.get(decision.categoryKey) ?? 0) + 1;
+    const catKey = resolveCategoryKeyAlias(decision.categoryKey);
+    const next = (counts.get(catKey) ?? 0) + 1;
     if (next >= minTabs) return true;
-    counts.set(decision.categoryKey, next);
+    counts.set(catKey, next);
   }
   return false;
 }
@@ -177,7 +182,8 @@ export function collectQuarantineSafeLearnEntries(
 ): Array<{ urlOrDomain: string; categoryKey: string; source: 'organize' }> {
   const domainCounts = new Map<string, Map<string, number>>();
   for (const group of groups) {
-    const categoryKey = (group.categoryKey ?? group.target ?? '').trim();
+    const rawKey = (group.categoryKey ?? group.target ?? '').trim();
+    const categoryKey = rawKey ? resolveCategoryKeyAlias(rawKey) : '';
     if (!categoryKey) continue;
     const tabIds = [...(group.tabIds ?? group.tabs ?? []), ...(group.intents?.flatMap((i) => i.tabs) ?? [])];
     for (const tabId of tabIds) {
@@ -216,7 +222,8 @@ export function collectTreeLearnEntries(
   const byCat = new Map<string, number[]>();
   for (const [tabId, winId] of verifiedTabWin.entries()) {
     const dec = pinnedByTabId.get(tabId);
-    const catKey = savedTree.windows[String(winId)]?.assignments[String(tabId)]?.categoryKey;
+    const rawCatKey = savedTree.windows[String(winId)]?.assignments[String(tabId)]?.categoryKey;
+    const catKey = rawCatKey ? resolveCategoryKeyAlias(rawCatKey) : '';
     if (catKey && !dec?.pinned && dec?.tier !== 3 && !tetheredTabIds?.has(tabId)) {
       byCat.set(catKey, [...(byCat.get(catKey) ?? []), tabId]);
     }
@@ -240,25 +247,27 @@ export function resolveAutoRouteDecision(
   const url = (tab.url || tab.pendingUrl || '').trim();
   if (!isHttpUrl(url)) return null;
   const tabId = typeof tab.id === 'number' ? tab.id : -1;
-  const enabledKeys = getEnabledCategoryKeys(taxonomy);
+  const enabledKeys = getScopedCategoryKeys(taxonomy, 'tabs');
 
   if (tabId >= 0) {
     const lock = tetherSummary?.dragLockByTabId.get(tabId);
-    if (lock && enabledKeys.has(lock.categoryKey)) return null;
+    if (lock && enabledKeys.has(resolveCategoryKeyAlias(lock.categoryKey))) return null;
   }
 
   const scopedMatch = matchScopedRuleSync(url, (tab.title ?? '').trim(), scopedRules, taxonomy);
-  if (scopedMatch) {
+  const scopedCategoryKey = scopedMatch ? resolveCategoryKeyAlias(scopedMatch.categoryKey) : '';
+  if (scopedMatch && enabledKeys.has(scopedCategoryKey)) {
     return {
-      tabId, tier: 2, categoryKey: scopedMatch.categoryKey, subgroupId: null,
+      tabId, tier: 2, categoryKey: scopedCategoryKey, subgroupId: null,
       reason: `Scoped rule (${scopedMatch.displayLabel})`, assignedBy: 'rule', pinned: scopedMatch.pinned,
     };
   }
 
   const hostMatch = matchDomainRuleSync(url, hostRules, taxonomy, undefined, customHubs);
-  if (hostMatch?.confidence === 'pinned') {
+  const hostCategoryKey = hostMatch ? resolveCategoryKeyAlias(hostMatch.rule.categoryKey) : '';
+  if (hostMatch?.confidence === 'pinned' && enabledKeys.has(hostCategoryKey)) {
     return {
-      tabId, tier: 4, categoryKey: hostMatch.rule.categoryKey, subgroupId: null,
+      tabId, tier: 4, categoryKey: hostCategoryKey, subgroupId: null,
       reason: 'Pinned domain rule', assignedBy: 'rule', pinned: true,
     };
   }

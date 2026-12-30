@@ -1,15 +1,14 @@
 import { DEFAULT_GEMINI_MODEL } from '../config/constants';
 import type {
-  ActivityTone, CategoryEntry, EligibleTabInfo, FreedomMode, GroupPlanInput, GroupingPlan,
-  ManualGroupTarget, OrganizeRunResult, ProtectedConfig, ProvenanceEntry,
-  GeminiThinkingLevel, ScopeMode, TabGroupColor, UndoTabRecord,
+  ActivityTone, CategoryEntry, EligibleTabInfo, FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan,
+  ManualGroupTarget, OrganizeRunResult, ProtectedConfig, ProvenanceEntry, ScopeMode, TabGroupColor, UndoTabRecord,
 } from '../models/types';
 import { extractUrlSignals, isGroupableUrl, matchesProtectedDomain, redactUrl } from '../utils/urlUtils';
 import {
-  acquireMutationLock, getModelCache, getPreferences, getProvenance, getSecrets,
-  getTaxonomy, peekUndoStack, popUndoSnapshot, pushUndoSnapshot, releaseMutationLock,
-  replaceProvenance, setProvenanceEntries,
+  acquireMutationLock, getModelCache, getPreferences, getProvenance, getSecrets, getTaxonomy, peekUndoStack,
+  popUndoSnapshot, pushUndoSnapshot, releaseMutationLock, replaceProvenance, setProvenanceEntries,
 } from '../storage/localStore';
+import { getScopedCategoryKeys, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { appendActivity } from '../storage/activityLog';
 import { buildFourSignalTabs, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
 import { GeminiError, getPreferredThinkingLevel, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
@@ -312,7 +311,8 @@ export async function runOrganize(options?: {
   const scopeMode = options?.scopeMode ?? preferences.scopeMode;
   const freedomMode = options?.freedomMode ?? preferences.freedomMode;
   await logStep(`Scanning tabs (${scopeMode}, ${freedomMode})...`);
-  const enabledCategories = taxonomy.categories.filter((c) => c.enabled);
+  const tabCategoryKeys = getScopedCategoryKeys(taxonomy, 'tabs');
+  const enabledCategories = taxonomy.categories.filter((c) => c.enabled && c.appliesToTabs !== false && tabCategoryKeys.has(resolveCategoryKeyAlias(c.categoryKey)));
   const ctx = await collectOrganizeState(scopeMode, taxonomy.protectedTabs, enabledCategories, options?.activeWindowId);
 
   if (ctx.eligibleTabs.length === 0) {

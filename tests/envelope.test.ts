@@ -131,7 +131,7 @@ describe('createDefaultTaxonomy', () => {
       ['shopping', 'orange'],
       ['finance', 'green'],
       ['research', 'purple'],
-      ['media', 'red'],
+      ['entertainment', 'red'],
       ['travel', 'yellow'],
     ]);
 
@@ -145,7 +145,7 @@ describe('createDefaultTaxonomy', () => {
       shopping: [],
       finance: [],
       research: [],
-      media: [],
+      entertainment: [],
       travel: [],
     });
 

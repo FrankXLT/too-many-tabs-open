@@ -3,10 +3,13 @@ import { createDefaultTaxonomy, STORAGE_KEYS } from '../src/config/constants';
 import { buildLocalCombinedPlan } from '../src/ai/combinedIntentSchema';
 import {
   applyWave6HintToSignal,
+  buildTetheredLocalIntentClusters,
   buildWave6HintsForTabs,
+  extractContiguousTetherPairs,
 } from '../src/ai/intentHintBuilder';
 import { extractSearchEpochQuery } from '../src/grouping/chameleonHubs';
 import { buildLocalGroupPlan } from '../src/grouping/domainMatcher';
+import { orderDirectTabsWithTetherPairs } from '../src/grouping/hierarchyPolicy';
 import {
   classifyTabsWithPrecedence,
   resolveAutoRouteDecision,
@@ -172,9 +175,24 @@ describe('Wave 6 Provenance, Dwell, Tethers & Chameleon Quarantine', () => {
 
     const prodCat = taxonomy.categories.find((c) => c.categoryKey === 'productivity')!;
     const split = buildLocalSplitPlan(prodCat, eligible, hints);
-    const paperlessSplit = split.groups.find((g) => g.title === 'Paperless');
-    expect(paperlessSplit?.tabIndices).toEqual([0, 1]);
+    expect(split.groups.filter((g) => !g.isStandingBase)).toHaveLength(0);
+    expect(split.groups.find((g) => g.title === 'Paperless')).toBeUndefined();
+    expect(split.groups.find((g) => g.isStandingBase)?.tabIndices).toEqual([0, 1, 2, 3]);
     expect(split.groups.some((g) => g.title.toLowerCase() === 'google')).toBe(false);
+
+    const { tetherPairs } = buildTetheredLocalIntentClusters(eligible, hints);
+    expect(tetherPairs).toEqual([[101, 102]]);
+    expect(extractContiguousTetherPairs(hints, eligible.map((t) => t.tabId))).toEqual([[101, 102]]);
+    expect(tetherPairs.map((pair) => pair.map((id) => eligible.findIndex((t) => t.tabId === id)))).toEqual([[0, 1]]);
+    expect(orderDirectTabsWithTetherPairs([{ id: 101 }, { id: 103 }, { id: 102 }, { id: 104 }], tetherPairs).map((t) => t.id)).toEqual([101, 102, 103, 104]);
+
+    const paperlessTags = makeChromeTab(105, 'http://paperless.lan:8000/tags', 'Paperless Tags');
+    const eligibleThree = [...eligible, makeEligible(4, paperlessTags)];
+    const hintsThree = new Map(hints);
+    hintsThree.set(105, { tetherGroupId: 'tether_101', entityTokens: ['paperless'] });
+    const splitThree = buildLocalSplitPlan(prodCat, eligibleThree, hintsThree);
+    expect(splitThree.groups.find((g) => !g.isStandingBase && g.title === 'Paperless')?.tabIndices).toEqual([0, 1, 4]);
+    expect(extractContiguousTetherPairs(hintsThree, eligibleThree.map((t) => t.tabId))).toEqual([]);
   });
 
   it('pairs Paperless + Google Drive via opener tether and emits redacted Wave 6 hints without cold-tab noise', async () => {

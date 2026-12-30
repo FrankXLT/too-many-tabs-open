@@ -1,21 +1,22 @@
 import { DEFAULT_GEMINI_MODEL, GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN } from '../config/constants';
 import type {
-  CategoryEntry, EligibleTabInfo, FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan,
-  GroupProposal, OrganizeRunResult, RestoreBookmarkResult, ScopeMode, SplitCategoryResult,
-  UndoTabRecord, VirtualSubgroup, VirtualTabAssignment, VirtualTreeState, VirtualTreeWindowState,
-  Wave6ProvenanceHint,
+  CategoryEntry, EligibleTabInfo, FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan, GroupProposal,
+  OrganizeRunResult, RestoreBookmarkResult, ScopeMode, SplitCategoryResult, UndoTabRecord, VirtualSubgroup,
+  VirtualTabAssignment, VirtualTreeState, VirtualTreeWindowState, Wave6ProvenanceHint,
 } from '../models/types';
 import { extractUrlSignals, isGroupableUrl, slugifyCategoryKey } from '../utils/urlUtils';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
 import { buildTetheredLocalIntentClusters, isQuarantinedFromDomainCluster } from '../ai/intentHintBuilder';
 import { buildFourSignalTabs, validateGroupPlan, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
 import { consumeBookmarkItems, getBookmarkItemById, getBundleByFolderId, parseSavedBundleMeta } from '../bookmarks/bookmarkStore';
-import { acquireMutationLock, generateUuid, getModelCache, getProvenance, getSecrets, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
+import { getPreferences, acquireMutationLock, generateUuid, getModelCache, getProvenance, getSecrets, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
 import { cloneVirtualTree, ensureWindowState, markExpectLooseTab, mutateVirtualTree, normalizeSubgroupTitle, pruneEmptySubgroups, reconcileTreeWithTabs } from '../storage/virtualTreeStore';
 import { readCustomHubsSafe } from '../storage/domainRuleStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
+import { getScopedCategoryKeys, isTabCategoryEnabled, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { buildLocalGroupPlan } from './domainMatcher';
 import { isTabProtected } from './groupExecutor';
+import { clampMaxDepth, clampMinSubgroupItems, isJunkSubgroupLabel } from './hierarchyPolicy';
 import { sortWindowTabsContiguously } from './undoReopen';
 
 const LOCK_BUSY_MSG = 'Another tab operation is already in progress. Try again in a moment.';
@@ -26,8 +27,8 @@ const formatTitle = (raw: string): string =>
   raw.trim().split(/[-_\s]+/).filter(Boolean).map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join(' ').slice(0, GROUP_TITLE_MAX_LEN).trim();
 const extractPathSegment = (pathStem: string): string =>
   pathStem.split('/').map((s) => s.trim().toLowerCase()).find((s) => s && s !== 'redacted' && s.length >= 2 && /[a-z]/.test(s)) ?? '';
-const pickMultiClusters = (buckets: Map<string, number[]>, total: number): Array<[string, number[]]> => {
-  const multi = Array.from(buckets.entries()).filter(([, idxs]) => idxs.length >= 2);
+const pickMultiClusters = (buckets: Map<string, number[]>, total: number, minItems = 3): Array<[string, number[]]> => {
+  const multi = Array.from(buckets.entries()).filter(([label, idxs]) => idxs.length >= minItems && !isJunkSubgroupLabel(label));
   return multi.length >= 2 || (multi.length >= 1 && multi.reduce((s, [, idxs]) => s + idxs.length, 0) < total) ? multi : [];
 };
 
@@ -40,8 +41,7 @@ function findOrCreateSubgroup(win: VirtualTreeWindowState, categoryKey: string, 
 }
 
 function buildEligibleTabs(
-  tabs: readonly chrome.tabs.Tab[], tree: VirtualTreeState, categories: readonly CategoryEntry[],
-  protectedConfig: Parameters<typeof isTabProtected>[1], filterFn?: (tab: chrome.tabs.Tab & { id: number }) => boolean,
+  tabs: readonly chrome.tabs.Tab[], tree: VirtualTreeState, categories: readonly CategoryEntry[], protectedConfig: Parameters<typeof isTabProtected>[1], filterFn?: (tab: chrome.tabs.Tab & { id: number }) => boolean,
 ): { eligibleTabs: EligibleTabInfo[]; skippedProtectedCount: number } {
   const catByKey = new Map(categories.map((c) => [c.categoryKey, c]));
   const idByKey = new Map<string, number>();
@@ -74,9 +74,8 @@ function buildEligibleTabs(
     const cat = a ? catByKey.get(a.categoryKey) : undefined;
     eligibleTabs.push({
       tabId: raw.tabId, windowId: raw.windowId, index: raw.index, url: raw.url, title: raw.title, groupId: raw.groupId, openerTabId: raw.openerTabId,
-      currentGroupTitle: cat?.label ?? a?.categoryKey ?? null, currentGroupColor: cat?.color ?? null,
-      currentGroupKey: a?.categoryKey ?? null, isManualGroup: Boolean(a && !cat?.enabled),
-      subdomainHost: sig.subdomainHost, pathStem: sig.pathStem, registrableDomain: sig.registrableDomain, signal,
+      currentGroupTitle: cat?.label ?? a?.categoryKey ?? null, currentGroupColor: cat?.color ?? null, currentGroupKey: a?.categoryKey ?? null,
+      isManualGroup: Boolean(a && !cat?.enabled), subdomainHost: sig.subdomainHost, pathStem: sig.pathStem, registrableDomain: sig.registrableDomain, signal,
     });
   });
   return { eligibleTabs, skippedProtectedCount };
@@ -115,8 +114,8 @@ async function createGroupableTabs<T extends { url: string }>(items: readonly T[
 }
 
 async function assignOpenedTabsAndSort(
-  windowId: number, items: Array<{ tabId: number; subgroupId: string | null }>, categoryKey: string,
-  assignedBy: VirtualTabAssignment['assignedBy'], buildSubgroups?: (win: VirtualTreeWindowState, nowIso: string) => void, beforeSort?: () => Promise<void>,
+  windowId: number, items: Array<{ tabId: number; subgroupId: string | null }>, categoryKey: string, assignedBy: VirtualTabAssignment['assignedBy'],
+  buildSubgroups?: (win: VirtualTreeWindowState, nowIso: string) => void, beforeSort?: () => Promise<void>,
 ): Promise<void> {
   const [taxonomy, updatedTree] = await Promise.all([
     getTaxonomy(),
@@ -135,34 +134,38 @@ async function assignOpenedTabsAndSort(
 }
 
 /** Deterministic offline fallback for Split into Intents when Gemini is unavailable. */
-export function buildLocalSplitPlan(parentCategory: CategoryEntry, tabs: EligibleTabInfo[], wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>, customHubs?: readonly string[]): GroupingPlan {
+export function buildLocalSplitPlan(
+  parentCategory: CategoryEntry, tabs: EligibleTabInfo[], wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+  customHubs?: readonly string[], minSubgroupItems?: number,
+): GroupingPlan {
   if (tabs.length === 0) return { groups: [] };
+  const minItems = clampMinSubgroupItems(minSubgroupItems);
   const clusters: Array<{ title: string; indices: number[]; note: string }> = [];
   const used = new Set<number>();
   if (wave6Hints?.size) {
     const idxById = new Map(tabs.map((t, i) => [t.tabId, i]));
-    for (const tc of buildTetheredLocalIntentClusters(tabs, wave6Hints, undefined, customHubs).clusters) {
+    for (const tc of buildTetheredLocalIntentClusters(tabs, wave6Hints, undefined, customHubs, minItems).clusters) {
       const idxs = tc.tabIds.map((id) => idxById.get(id)).filter((i): i is number => i !== undefined);
       const title = tc.label.slice(0, GROUP_TITLE_MAX_LEN).trim();
-      if (idxs.length >= 2 && title.length >= GROUP_TITLE_MIN_LEN) { clusters.push({ title, indices: idxs, note: 'Tethered intent cluster.' }); idxs.forEach((i) => used.add(i)); }
+      if (idxs.length >= minItems && title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) { clusters.push({ title, indices: idxs, note: 'Tethered intent cluster.' }); idxs.forEach((i) => used.add(i)); }
     }
   }
   const byDomain = new Map<string, number[]>();
   tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) { const d = t.registrableDomain || t.subdomainHost || extractUrlSignals(t.url).registrableDomain; if (d) byDomain.set(d, [...(byDomain.get(d) ?? []), i]); } });
-  const domClusters = pickMultiClusters(byDomain, tabs.length);
+  const domClusters = pickMultiClusters(byDomain, tabs.length, minItems);
   if (domClusters.length > 0) {
     for (const [domain, idxs] of domClusters) {
       const first = domain.split('.')[0] ?? domain;
       let title = formatTitle(first.length >= GROUP_TITLE_MIN_LEN ? first : domain);
       if (clusters.some((c) => c.title.toLowerCase() === title.toLowerCase())) title = domain.slice(0, GROUP_TITLE_MAX_LEN).trim();
-      if (title.length >= GROUP_TITLE_MIN_LEN) { clusters.push({ title, indices: idxs, note: `Tabs from ${domain}.` }); idxs.forEach((i) => used.add(i)); }
+      if (title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) { clusters.push({ title, indices: idxs, note: `Tabs from ${domain}.` }); idxs.forEach((i) => used.add(i)); }
     }
   } else if (byDomain.size <= 1) {
     const bySeg = new Map<string, number[]>();
     tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) { const seg = extractPathSegment(t.pathStem || extractUrlSignals(t.url).pathStem); if (seg) bySeg.set(seg, [...(bySeg.get(seg) ?? []), i]); } });
-    for (const [seg, idxs] of pickMultiClusters(bySeg, tabs.length)) {
+    for (const [seg, idxs] of pickMultiClusters(bySeg, tabs.length, minItems)) {
       const title = formatTitle(seg);
-      if (title.length >= GROUP_TITLE_MIN_LEN) { clusters.push({ title, indices: idxs, note: `Tabs under /${seg}.` }); idxs.forEach((i) => used.add(i)); }
+      if (title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) { clusters.push({ title, indices: idxs, note: `Tabs under /${seg}.` }); idxs.forEach((i) => used.add(i)); }
     }
   }
   const groups: GroupProposal[] = clusters.map((c) => ({ categoryKey: parentCategory.categoryKey, title: c.title, isStandingBase: false, purposeNote: c.note, tabIndices: c.indices }));
@@ -174,9 +177,7 @@ export function buildLocalSplitPlan(parentCategory: CategoryEntry, tabs: Eligibl
 }
 
 /** Organizes eligible tabs into virtual Categories using Gemini 4 (with local fallback) without native groups. */
-export async function organizeVirtualWindows(options: {
-  scope: 'window' | 'all'; freedomMode: FreedomMode; activeWindowId?: number; fetchImpl?: typeof fetch;
-}): Promise<OrganizeRunResult> {
+export async function organizeVirtualWindows(options: { scope: 'window' | 'all'; freedomMode: FreedomMode; activeWindowId?: number; fetchImpl?: typeof fetch }): Promise<OrganizeRunResult> {
   const scopeMode: ScopeMode = options.scope === 'all' ? 'clean_all_windows' : 'clean_window';
   const [taxonomy, allLiveTabs] = await Promise.all([getTaxonomy(), chrome.tabs.query({})]);
   const normalIds = options.scope === 'all' && typeof chrome.windows?.getAll === 'function'
@@ -185,13 +186,13 @@ export async function organizeVirtualWindows(options: {
     ? (normalIds.size > 0 ? allLiveTabs.filter((t) => normalIds.has(t.windowId)) : allLiveTabs)
     : (options.activeWindowId !== undefined ? allLiveTabs.filter((t) => t.windowId === options.activeWindowId) : await chrome.tabs.query({ currentWindow: true }));
   const tree = await reconcileTreeWithTabs(allLiveTabs);
-  const enabledCats = taxonomy.categories.filter((c) => c.enabled);
+  const tabKeys = getScopedCategoryKeys(taxonomy, 'tabs');
+  const enabledCats = taxonomy.categories.filter((c) => isTabCategoryEnabled(c) && tabKeys.has(resolveCategoryKeyAlias(c.categoryKey)));
   const { eligibleTabs, skippedProtectedCount } = buildEligibleTabs(participatingTabs, tree, taxonomy.categories, taxonomy.protectedTabs);
   if (eligibleTabs.length === 0) return { engine: 'local', scopeMode, freedomMode: options.freedomMode, groupedCount: 0, skippedProtectedCount, unchangedCount: 0, newGroupsCreated: 0, emptyReason: 'No eligible tabs to organize.' };
   const input: GroupPlanInput = {
-    mode: 'group', scopeMode, freedomMode: options.freedomMode, parentCategoryKey: null,
-    categories: enabledCats.map(({ categoryKey, label, description, excludeHints }) => ({ categoryKey, label, description, excludeHints })),
-    existingManualGroups: [], recentCorrections: [], tabs: eligibleTabs.map((t) => t.signal),
+    mode: 'group', scopeMode, freedomMode: options.freedomMode, parentCategoryKey: null, existingManualGroups: [], recentCorrections: [],
+    categories: enabledCats.map(({ categoryKey, label, description, excludeHints }) => ({ categoryKey, label, description, excludeHints })), tabs: eligibleTabs.map((t) => t.signal),
   };
   const ai = await resolvePlanWithAi(input, eligibleTabs, false, () => buildLocalGroupPlan(input, eligibleTabs, enabledCats), options.fetchImpl);
   const lockToken = await acquireMutationLock();
@@ -199,7 +200,8 @@ export async function organizeVirtualWindows(options: {
   try {
     const [freshTaxonomy, freshAllTabs, previousProvenance] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), getProvenance()]);
     const liveById = new Map(freshAllTabs.filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number').map((t) => [t.id, t]));
-    const catLookup = new Map(freshTaxonomy.categories.filter((c) => c.enabled).flatMap((c) => [[c.categoryKey.toLowerCase(), c], [c.label.toLowerCase(), c]]));
+    const freshTabKeys = getScopedCategoryKeys(freshTaxonomy, 'tabs');
+    const catLookup = new Map(freshTaxonomy.categories.filter((c) => isTabCategoryEnabled(c) && freshTabKeys.has(resolveCategoryKeyAlias(c.categoryKey))).flatMap((c) => [[c.categoryKey.toLowerCase(), c], [c.label.toLowerCase(), c]]));
     const verifiedTabIds = new Set<number>();
     let newlyProtected = 0, groupedCount = 0, newGroupsCreated = 0;
     for (const t of eligibleTabs) {
@@ -214,7 +216,7 @@ export async function organizeVirtualWindows(options: {
       const prevTree = cloneVirtualTree(latest);
       groupedCount = 0; newGroupsCreated = 0; touchedWins.clear();
       for (const prop of ai.plan.groups) {
-        const targetKey = (catLookup.get(prop.categoryKey.trim().toLowerCase()) ?? catLookup.get(prop.title.trim().toLowerCase()))?.categoryKey ?? (prop.categoryKey.trim() || slugifyCategoryKey(prop.title));
+        const targetKey = (catLookup.get(resolveCategoryKeyAlias(prop.categoryKey).toLowerCase()) ?? catLookup.get(prop.title.trim().toLowerCase()))?.categoryKey ?? (prop.categoryKey.trim() || slugifyCategoryKey(prop.title));
         for (const idx of prop.tabIndices) {
           const tab = eligibleTabs[idx];
           if (!tab || !verifiedTabIds.has(tab.tabId)) continue;
@@ -235,36 +237,38 @@ export async function organizeVirtualWindows(options: {
     if (groupedCount > 0) await pushUndoSnapshot({ kind: 'wave2-organize', label: options.scope === 'all' ? 'Organize all windows' : 'Organize window', createdAt: nowIso, tabs: toUndoRecords(freshAllTabs.filter((t) => touchedWins.has(t.windowId))), previousProvenance, previousVirtualTree: prevTree });
     for (const winId of touchedWins) await sortWindowTabsContiguously(winId, savedTree, order, freshTaxonomy.protectedTabs);
     await scheduleDeviceSync();
-    return {
-      engine: ai.engine, scopeMode, freedomMode: options.freedomMode, groupedCount, skippedProtectedCount: skippedProtectedCount + newlyProtected,
-      unchangedCount: Math.max(0, verifiedTabIds.size - groupedCount), newGroupsCreated,
-      ...(ai.fallbackReason ? { fallbackReason: ai.fallbackReason } : {}), ...(ai.modelUsed ? { modelUsed: ai.modelUsed, thinkingLevel: ai.thinkingLevel, elapsedMs: ai.elapsedMs } : {}),
-    };
+    return { engine: ai.engine, scopeMode, freedomMode: options.freedomMode, groupedCount, skippedProtectedCount: skippedProtectedCount + newlyProtected, unchangedCount: Math.max(0, verifiedTabIds.size - groupedCount), newGroupsCreated, ...(ai.fallbackReason ? { fallbackReason: ai.fallbackReason } : {}), ...(ai.modelUsed ? { modelUsed: ai.modelUsed, thinkingLevel: ai.thinkingLevel, elapsedMs: ai.elapsedMs } : {}) };
   } finally { await releaseMutationLock(lockToken); }
 }
 
 /** Splits tabs in one virtual Category into named Level-2 Intent Subgroups (Gemini or local fallback). */
 export async function splitCategoryIntoIntents(options: { windowId: number; categoryKey: string; fetchImpl?: typeof fetch }): Promise<SplitCategoryResult> {
-  const [taxonomy, allLiveTabs, windowTabs, customHubs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), chrome.tabs.query({ windowId: options.windowId }), readCustomHubsSafe()]);
+  const [taxonomy, allLiveTabs, windowTabs, customHubs, prefs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), chrome.tabs.query({ windowId: options.windowId }), readCustomHubsSafe(), getPreferences()]);
+  const minItems = clampMinSubgroupItems(prefs.minSubgroupItems);
+  if (clampMaxDepth(prefs.liveTabsMaxDepth, 'tabs') === 1) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: 'Increase Max Depth to 2 in Settings to split subgroups.' };
+  const keyLower = resolveCategoryKeyAlias(options.categoryKey).toLowerCase();
+  const tabKeys = getScopedCategoryKeys(taxonomy, 'tabs');
+  const category = taxonomy.categories.find((c) => resolveCategoryKeyAlias(c.categoryKey).toLowerCase() === keyLower);
+  if (!category || !isTabCategoryEnabled(category) || !tabKeys.has(resolveCategoryKeyAlias(category.categoryKey))) {
+    return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: `Category "${category?.label ?? options.categoryKey}" is not enabled for live tabs.` };
+  }
+  const matchesCat = (k?: string) => Boolean(k && resolveCategoryKeyAlias(k).toLowerCase() === keyLower);
   const tree = await reconcileTreeWithTabs(allLiveTabs);
-  const category: CategoryEntry = taxonomy.categories.find((c) => c.categoryKey === options.categoryKey) ?? {
-    categoryKey: options.categoryKey, label: options.categoryKey, enabled: true, description: '', excludeHints: [], color: 'blue', bookmarkFolderPath: '', matchDomains: [], keywords: [], lastActiveAt: null,
-  };
   const winState = tree.windows[String(options.windowId)];
-  const { eligibleTabs } = buildEligibleTabs(windowTabs, tree, taxonomy.categories, taxonomy.protectedTabs, (t) => winState?.assignments[String(t.id)]?.categoryKey === options.categoryKey);
-  if (eligibleTabs.length < 2) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: 'Need at least 2 tabs to split.' };
+  const { eligibleTabs } = buildEligibleTabs(windowTabs, tree, taxonomy.categories, taxonomy.protectedTabs, (t) => matchesCat(winState?.assignments[String(t.id)]?.categoryKey));
+  if (eligibleTabs.length < minItems) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: `Need at least ${minItems} tabs to split.` };
   const input: GroupPlanInput = {
     mode: 'split', scopeMode: 'clean_window', freedomMode: 'balanced', parentCategoryKey: category.categoryKey,
     categories: [{ categoryKey: category.categoryKey, label: category.label, description: category.description, excludeHints: category.excludeHints }],
     existingManualGroups: [], recentCorrections: [], tabs: eligibleTabs.map((t) => t.signal),
   };
-  const ai = await resolvePlanWithAi(input, eligibleTabs, true, () => buildLocalSplitPlan(category, eligibleTabs, undefined, customHubs), options.fetchImpl);
+  const ai = await resolvePlanWithAi(input, eligibleTabs, true, () => buildLocalSplitPlan(category, eligibleTabs, undefined, customHubs, minItems), options.fetchImpl);
   if (ai.plan.groups.length <= 1 && ai.plan.groups.every((g) => g.isStandingBase)) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: ai.fallbackReason ?? 'No distinct intent clusters found.' };
   const lockToken = await acquireMutationLock();
   if (!lockToken) return { engine: ai.engine, subgroupsCreated: 0, movedTabs: 0, fallbackReason: LOCK_BUSY_MSG };
   try {
     const [freshTaxonomy, freshWindowTabs, previousProvenance] = await Promise.all([getTaxonomy(), chrome.tabs.query({ windowId: options.windowId }), getProvenance()]);
-    const freshCat = freshTaxonomy.categories.find((c) => c.categoryKey === options.categoryKey) ?? category;
+    const freshCat = freshTaxonomy.categories.find((c) => resolveCategoryKeyAlias(c.categoryKey).toLowerCase() === keyLower) ?? category;
     const liveById = new Map<number, chrome.tabs.Tab>(freshWindowTabs.filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number' && t.windowId === options.windowId).map((t) => [t.id, t]));
     const allSubs = !ai.plan.groups.some((p) => p.isStandingBase && p.tabIndices.length > 0) && ai.plan.groups.length >= 2;
     const nowIso = new Date().toISOString();
@@ -276,14 +280,14 @@ export async function splitCategoryIntoIntents(options: { windowId: number; cate
       const isSurvivor = (tab: EligibleTabInfo | undefined): tab is EligibleTabInfo => {
         if (!tab) return false;
         const live = liveById.get(tab.tabId);
-        return Boolean(live && !isTabProtected(live, freshTaxonomy.protectedTabs) && isGroupableUrl(live.url) && win.assignments[String(tab.tabId)]?.categoryKey === options.categoryKey);
+        return Boolean(live && !isTabProtected(live, freshTaxonomy.protectedTabs) && isGroupableUrl(live.url) && matchesCat(win.assignments[String(tab.tabId)]?.categoryKey));
       };
       const setTab = (tab: EligibleTabInfo, subgroupId: string | null) => { win.assignments[String(tab.tabId)] = { tabId: tab.tabId, windowId: options.windowId, categoryKey: freshCat.categoryKey, subgroupId, assignedBy: ai.engine === 'ai' ? 'ai' : 'rule', updatedAt: nowIso }; };
       for (const prop of (allSubs ? ai.plan.groups : ai.plan.groups.filter((p) => !p.isStandingBase))) {
         const survivors = prop.tabIndices.map((i) => eligibleTabs[i]).filter(isSurvivor);
         if (survivors.length === 0) continue;
         const title = normalizeSubgroupTitle(prop.title, freshCat.label);
-        if (title.length < GROUP_TITLE_MIN_LEN) { survivors.forEach((t) => setTab(t, null)); continue; }
+        if (survivors.length < minItems || title.length < GROUP_TITLE_MIN_LEN || isJunkSubgroupLabel(title)) { survivors.forEach((t) => setTab(t, null)); continue; }
         const subgroupId = generateUuid();
         win.subgroups[subgroupId] = { subgroupId, parentCategoryKey: freshCat.categoryKey, title, collapsed: false, ...(prop.purposeNote ? { purposeNote: prop.purposeNote } : {}), createdAt: nowIso, origin: ai.engine };
         subgroupsCreated += 1;
@@ -420,9 +424,7 @@ export async function pullTabsFromOtherWindow(sourceTabIds: number[], targetWind
 }
 
 /** Opens local copies of synced remote-device tabs and recreates shared subgroup if >= 2 items match. */
-export async function openTabsFromOtherDevice(
-  items: Array<{ title: string; url: string; subgroupTitle: string | null }>, targetWindowId: number, categoryKey: string,
-): Promise<{ openedCount: number; createdSubgroupTitle: string | null }> {
+export async function openTabsFromOtherDevice(items: Array<{ title: string; url: string; subgroupTitle: string | null }>, targetWindowId: number, categoryKey: string): Promise<{ openedCount: number; createdSubgroupTitle: string | null }> {
   const opened = (await createGroupableTabs(items, targetWindowId)).map(({ item, tabId }) => ({ tabId, subTitle: item.subgroupTitle ? normalizeSubgroupTitle(item.subgroupTitle) : '' }));
   if (opened.length === 0) return { openedCount: 0, createdSubgroupTitle: null };
   const counts = new Map<string, number>();
@@ -465,8 +467,7 @@ export async function restoreAndClearBookmarkBundle(folderId: string, windowId: 
   const isDirect = parseSavedBundleMeta(bundle.title, catLabel).isDirectCategory
     || (Boolean(bundle.categoryFolderTitle) && parseSavedBundleMeta(bundle.title, bundle.categoryFolderTitle!).isDirectCategory);
   const subTitle = isDirect ? '' : normalizeSubgroupTitle(bundle.title.replace(/\s*\(\d{4}-\d{2}-\d{2}(?:\s+#?\d+)?\)(?:\s*\(\d+\))?\s*$/, ''), catLabel);
-  let createdSubgroupTitle: string | null = null;
-  let clearedFolder = false;
+  let createdSubgroupTitle: string | null = null, clearedFolder = false;
   const assignItems: Array<{ tabId: number; subgroupId: string | null }> = [];
   await assignOpenedTabsAndSort(windowId, assignItems, categoryKey, 'bookmark', (win, nowIso) => {
     let subgroupId: string | null = null;

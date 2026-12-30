@@ -1,5 +1,5 @@
 import type {
-  ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, ModelCache,
+  ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, ModelCache, Wave7Response,
 } from '../models/types';
 import type { GraduationSignature } from '../models/wave6Types';
 import { DEFAULT_PREFERENCES } from '../config/constants';
@@ -38,6 +38,7 @@ import {
 import { handleWave4Message } from './wave4MessageHandler';
 import { handleWave5Message } from './wave5MessageHandler';
 import { handleWave6Message } from './wave6MessageHandler';
+import { handleWave7Message } from './wave7MessageHandler';
 
 const STALE_RUN_MS = 150_000;
 const IDLE_RUN: ActiveRunState = { running: false, kind: null, startedAt: null };
@@ -440,7 +441,7 @@ async function handleWave3Message(raw: Record<string, unknown>, type: string): P
 }
 
 /** Handles validated background control messages and returns a structured response envelope. */
-export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundResponse<unknown>> {
+export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundResponse<unknown> | Wave7Response> {
   if (!isPlainObject(raw) || typeof raw.type !== 'string') return invalidReq('Unknown background request.');
   if (raw.type === 'tmto:getStatus') {
     const [activeRun, activityLog, undoStack] = await Promise.all([readEffectiveActiveRun(), getActivityLog(), peekUndoStack()]);
@@ -449,6 +450,7 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
   return (await handleWave4Message(raw, { runWithActive: runWithActiveState }))
     ?? (await handleWave5Message(raw, { runWithActive: runWithActiveState }))
     ?? (await handleWave6Message(raw))
+    ?? (await handleWave7Message(raw))
     ?? (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))

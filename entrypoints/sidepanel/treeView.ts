@@ -11,6 +11,7 @@ import type {
   PanelTabItem, VirtualSubgroup,
 } from '../../src/models/types';
 import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
+import { isTabCategoryEnabled } from '../../src/storage/taxonomyMigration';
 import { compareSubgroups } from '../../src/storage/virtualTreeStore';
 import { createFaviconElement } from '../../src/ui/favicon';
 import {
@@ -438,7 +439,7 @@ export function renderMainTree(
   const collapsedSet = new Set(winState?.collapsedCategories ?? []);
   for (const cat of data.taxonomy.categories) {
     const bucket = buckets.get(cat.categoryKey);
-    if (!bucket || (!cat.enabled && bucket.totalOpenCount === 0) || bucket.visibleCount === 0) continue;
+    if (!bucket || (!isTabCategoryEnabled(cat) && bucket.totalOpenCount === 0) || bucket.visibleCount === 0) continue;
     for (const [subId, tabs] of subMaps.get(cat.categoryKey) ?? []) {
       const sub = winState?.subgroups[subId];
       if (sub && tabs.length > 0) bucket.subgroups.push({ subgroup: sub, tabs });

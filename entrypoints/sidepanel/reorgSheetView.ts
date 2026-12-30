@@ -2,13 +2,18 @@
  * Pure DOM renderers for the Bookmarks Reorganization Scope Sheet,
  * Proposal Progress/Action Footer Bar, and Dry-Run Proposal Preview Tree.
  */
+import { WAVE7_HIERARCHY } from '../../src/config/constants';
 import type {
   BookmarkReorgMode, BookmarkReorgScopeOptions, CategoryEntry,
   ReorgProgressPhase, ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder,
 } from '../../src/models/types';
+import type { CategorySplitSuggestion, DepthLevel } from '../../src/models/wave7Types';
 import { createFaviconElement } from '../../src/ui/favicon';
 import { createCaretDownIcon, createFolderIcon, createToolbarWindowIcon } from '../../src/ui/icons';
+import { buildReorgSplitSuggestionsCard } from './categorySplitBannerView';
 import { createEl } from './panelState';
+
+export type ReorgBooleanScopeKey = Exclude<keyof BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems'>;
 
 export interface ReorgSheetState {
   open: boolean;
@@ -26,7 +31,11 @@ export interface ReorgSheetState {
 
 export interface ReorgSheetCallbacks {
   onModeChange: (mode: BookmarkReorgMode) => void;
-  onScopeToggle: (key: keyof BookmarkReorgScopeOptions, checked: boolean) => void;
+  onScopeToggle: (key: ReorgBooleanScopeKey, checked: boolean) => void;
+  onMaxDepthChange?: (depth: DepthLevel) => void;
+  onMinSubgroupItemsChange?: (minItems: number) => void;
+  onPromoteSplit?: (suggestion: CategorySplitSuggestion) => void;
+  onDismissSplit?: (suggestion: CategorySplitSuggestion) => void;
   onGuidanceInput: (value: string) => void;
   onPreview: () => void;
   onAccept: () => void;
@@ -43,7 +52,7 @@ const STRUCTURE_MODES: ReadonlyArray<{ value: BookmarkReorgMode; label: string }
   { value: 'category', label: 'Category' },
   { value: 'category_purpose', label: 'Category + Purpose' },
 ];
-const SCOPE_OPTIONS: ReadonlyArray<{ key: keyof BookmarkReorgScopeOptions; label: string }> = [
+const SCOPE_OPTIONS: ReadonlyArray<{ key: ReorgBooleanScopeKey; label: string }> = [
   { key: 'drainLoose', label: 'Drain loose & Read Later' },
   { key: 'mergeDuplicates', label: 'Merge duplicate URLs' },
   { key: 'purposeSubfolders', label: 'Purpose subfolders (3+)' },
@@ -51,6 +60,7 @@ const SCOPE_OPTIONS: ReadonlyArray<{ key: keyof BookmarkReorgScopeOptions; label
   { key: 'includeBookmarksBar', label: 'Include Bookmarks Bar' },
   { key: 'includeMobile', label: 'Include Mobile' },
 ];
+const DEPTH_LEVELS: readonly DepthLevel[] = [1, 2, 3];
 const PHASE_LABELS: Record<ReorgProgressPhase, string> = {
   idle: '', local_rules: 'Local domain rules', sending: 'Sending to Gemini',
   waiting: 'Waiting', proposed: 'Here is the proposed',
@@ -142,6 +152,77 @@ function buildScopeGrid(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTMLDi
   return grid;
 }
 
+function clampMinSubgroupItems(value: unknown): number {
+  const floor = WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR;
+  const max = WAVE7_HIERARCHY.MIN_SUBGROUP_MAX;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return WAVE7_HIERARCHY.DEFAULT_MIN_SUBGROUP_ITEMS;
+  return Math.min(max, Math.max(floor, Math.round(value)));
+}
+
+function resolveBookmarksMaxDepth(value: DepthLevel | undefined): DepthLevel {
+  return value === 1 || value === 2 || value === 3 ? value : WAVE7_HIERARCHY.DEFAULT_BOOKMARKS_MAX_DEPTH;
+}
+
+function buildHierarchyRow(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTMLDivElement {
+  const row = createEl('div', 'reorg-hierarchy-row');
+  const depthPair = createEl('div', 'reorg-control-pair');
+  depthPair.appendChild(createEl('span', 'reorg-sheet-label', 'Max Depth'));
+  const depthGroup = createEl('div', 'reorg-depth-group');
+  depthGroup.setAttribute('role', 'group');
+  depthGroup.setAttribute('aria-label', 'Max Depth');
+
+  const currentDepth = resolveBookmarksMaxDepth(state.scope.maxDepth);
+  const depthButtons: HTMLButtonElement[] = [];
+  for (const depth of DEPTH_LEVELS) {
+    const selected = currentDepth === depth;
+    const btn = createEl('button', selected ? 'reorg-depth-btn is-active' : 'reorg-depth-btn', String(depth));
+    btn.type = 'button';
+    btn.dataset.depth = String(depth);
+    btn.disabled = state.busy;
+    btn.setAttribute('aria-pressed', String(selected));
+    btn.setAttribute('aria-label', `Max Depth ${depth}`);
+    btn.addEventListener('click', () => {
+      if (state.busy) return;
+      state.scope.maxDepth = depth;
+      for (const sibling of depthButtons) {
+        const active = sibling.dataset.depth === String(depth);
+        sibling.setAttribute('aria-pressed', String(active));
+        if (active) sibling.classList.add('is-active');
+        else sibling.classList.remove('is-active');
+      }
+      cb.onMaxDepthChange?.(depth);
+    });
+    depthButtons.push(btn);
+    depthGroup.appendChild(btn);
+  }
+  depthPair.appendChild(depthGroup);
+
+  const minPair = createEl('div', 'reorg-control-pair');
+  minPair.appendChild(createEl('span', 'reorg-sheet-label', 'Min items'));
+  const select = createEl('select', 'reorg-min-items-select') as HTMLSelectElement;
+  select.setAttribute('aria-label', 'Min items');
+  select.disabled = state.busy;
+  const currentMin = clampMinSubgroupItems(state.scope.minSubgroupItems);
+  for (let n = WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR; n <= WAVE7_HIERARCHY.MIN_SUBGROUP_MAX; n += 1) {
+    const opt = createEl('option', undefined, String(n)) as HTMLOptionElement;
+    opt.value = String(n);
+    if (n === currentMin) opt.selected = true;
+    select.appendChild(opt);
+  }
+  select.value = String(currentMin);
+  select.addEventListener('change', () => {
+    if (state.busy) return;
+    const nextMin = clampMinSubgroupItems(Number(select.value));
+    state.scope.minSubgroupItems = nextMin;
+    select.value = String(nextMin);
+    cb.onMinSubgroupItemsChange?.(nextMin);
+  });
+  minPair.appendChild(select);
+
+  row.append(depthPair, minPair);
+  return row;
+}
+
 /** Renders the collapsible bookmark reorganization scope sheet into `container`. */
 export function renderReorgSheet(container: HTMLElement, state: ReorgSheetState, cb: ReorgSheetCallbacks): void {
   if (!state.open) { container.hidden = true; container.replaceChildren(); return; }
@@ -155,7 +236,13 @@ export function renderReorgSheet(container: HTMLElement, state: ReorgSheetState,
       state.guidance, state.busy, cb.onGuidanceInput, cb.onPreview),
     createActionBtn('Preview', 'reorg-preview-btn', state.busy, () => { if (!state.busy) cb.onPreview(); }),
   );
-  sheet.append(buildModeControl(state, cb), buildScopeGrid(state, cb), guidanceRow, createEl('p', 'reorg-exclusion-note', EXCLUDE_FOOTNOTE));
+  sheet.append(
+    buildModeControl(state, cb),
+    buildScopeGrid(state, cb),
+    buildHierarchyRow(state, cb),
+    guidanceRow,
+    createEl('p', 'reorg-exclusion-note', EXCLUDE_FOOTNOTE),
+  );
   if (state.error !== null && state.error.length > 0) {
     const errEl = createEl('p', 'reorg-error', state.error);
     errEl.setAttribute('role', 'alert');
@@ -311,7 +398,10 @@ function renderProposalFolder(folder: ReorgProposalFolder, catByKey: ReadonlyMap
 
 /** Renders the dry-run bookmark reorganization proposal tree using live CR2023 bookmark DOM classes. */
 export function renderProposalPreviewTree(
-  container: HTMLElement, proposal: ReorgProposal, categories: readonly CategoryEntry[],
+  container: HTMLElement,
+  proposal: ReorgProposal,
+  categories: readonly CategoryEntry[],
+  cb?: Pick<ReorgSheetCallbacks, 'onPromoteSplit' | 'onDismissSplit'>,
 ): void {
   const catByKey = new Map<string, CategoryEntry>();
   for (const cat of categories) catByKey.set(cat.categoryKey, cat);
@@ -331,6 +421,13 @@ export function renderProposalPreviewTree(
   if (proposal.fallbackReason) {
     const note = createEl('p', 'proposal-fallback-note', proposal.fallbackReason);
     note.setAttribute('role', 'note'); nodes.push(note);
+  }
+  if (proposal.splitSuggestions?.length) {
+    const splitCard = buildReorgSplitSuggestionsCard(proposal.splitSuggestions, {
+      onPromote: (s) => cb?.onPromoteSplit?.(s),
+      onDismiss: (s) => cb?.onDismissSplit?.(s),
+    });
+    if (splitCard) nodes.push(splitCard);
   }
   if (proposal.rootFolders.length === 0) nodes.push(createEl('p', 'bm-empty', 'No folders in proposal.'));
   else {

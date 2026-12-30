@@ -4,6 +4,7 @@
  */
 
 import type { TabGroupColor, WithUnknownFields } from './types';
+import type { CategorySplitSuggestion, DepthLevel } from './wave7Types';
 
 /** Display mode for the Bookmarks panel. */
 export type BookmarksViewMode = 'unified' | 'roots';
@@ -22,6 +23,8 @@ export interface BookmarkReorgScopeOptions {
   renameExisting: boolean;
   includeBookmarksBar: boolean;
   includeMobile: boolean;
+  maxDepth?: DepthLevel;
+  minSubgroupItems?: number;
 }
 
 /** Snapshot of a bookmark or folder location for undo restoration. */
@@ -141,6 +144,9 @@ export interface ReorgProposal {
   elapsedMs: number;
   fallbackReason?: string;
   createdAt: string;
+  splitSuggestions?: CategorySplitSuggestion[];
+  maxDepth?: DepthLevel;
+  minSubgroupItems?: number;
 }
 
 /** Progress phase for the reorganization workflow UI. */

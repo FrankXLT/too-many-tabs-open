@@ -324,7 +324,7 @@ describe('bookmarkOps', () => {
     const env = setupChrome();
     const taxonomy = await getTaxonomy();
     await pinDomainRule('bank.example.com', 'finance', taxonomy);
-    await replaceVirtualTree(makeCollapsedTree(['finance', 'media']));
+    await replaceVirtualTree(makeCollapsedTree(['finance', 'entertainment']));
 
     const voteFolder = await env.bookmarks.create({ parentId: '1', title: 'Taxes' });
     await env.bookmarks.create({ parentId: voteFolder.id, title: 'Bank 1', url: 'https://bank.example.com/1' });
@@ -341,8 +341,8 @@ describe('bookmarkOps', () => {
       windowId: 1,
       targetCategoryKey: 'media',
     });
-    expect(explicitRes.categoryKey).toBe('media');
-    expect((await getVirtualTree()).windows['1']?.collapsedCategories).not.toContain('media');
+    expect(explicitRes.categoryKey).toBe('entertainment');
+    expect((await getVirtualTree()).windows['1']?.collapsedCategories).not.toContain('entertainment');
 
     const stack = await peekUndoStack();
     expect(stack).toHaveLength(2);

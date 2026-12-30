@@ -5,6 +5,7 @@ import type {
 import type { Wave6ProvenanceHint } from '../models/wave6Types';
 import { extractUrlSignals, redactUrl, scrubSecretsFromText, slugifyCategoryKey, type UrlSignals } from '../utils/urlUtils';
 import { applyWave6HintToSignal } from './intentHintBuilder';
+import { isJunkSubgroupLabel } from '../grouping/hierarchyPolicy';
 
 const TAB_TITLE_MAX_LEN = 160;
 const MAX_GROUPS_TOTAL = 20;
@@ -417,7 +418,7 @@ function extractCandidates(
 }
 
 function applyFreedomFilter(candidates: CandidateGroup[], freedomMode: GroupPlanInput['freedomMode']): GroupProposal[] {
-  const invented = candidates.filter((group) => group.isInvented);
+  const invented = candidates.filter((group) => group.isInvented && !isJunkSubgroupLabel(group.title));
   const allowedOrders = new Set<number>();
 
   if (freedomMode === 'balanced') {
@@ -428,7 +429,7 @@ function applyFreedomFilter(candidates: CandidateGroup[], freedomMode: GroupPlan
       .forEach((group) => allowedOrders.add(group.originalOrder));
   } else if (freedomMode === 'flexible') {
     for (const group of invented) {
-      if (group.tabIndices.length >= 2) allowedOrders.add(group.originalOrder);
+      if (group.tabIndices.length >= 3) allowedOrders.add(group.originalOrder);
     }
   }
 

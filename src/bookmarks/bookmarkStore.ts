@@ -5,6 +5,7 @@
 
 import { BOOKMARK_SAVED_ROOT_NAME, GROUP_TITLE_MAX_LEN } from '../config/constants';
 import type { CategoryEntry, SavedBookmarkBundle, SavedBookmarkItem, VirtualSubgroup } from '../models/types';
+import { resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { isGroupableUrl, slugifyCategoryKey } from '../utils/urlUtils';
 
 export interface SaveTabInput {
@@ -308,26 +309,25 @@ export async function listSavedBundles(
   if (!api) return {};
 
   let otherRootId: string;
-  try {
-    otherRootId = await findOtherBookmarksRootId();
-  } catch {
-    return {};
-  }
+  try { otherRootId = await findOtherBookmarksRootId(); } catch { return {}; }
 
   const savedRoot = await findChildFolderByTitle(api, otherRootId, BOOKMARK_SAVED_ROOT_NAME);
   if (!savedRoot) return {};
 
   const categoryByLabel = new Map<string, CategoryEntry>();
+  const categoryByKey = new Map<string, CategoryEntry>();
   for (const cat of categories) {
     categoryByLabel.set(cat.label.trim().toLowerCase(), cat);
+    categoryByKey.set(resolveCategoryKeyAlias(cat.categoryKey).toLowerCase(), cat);
   }
 
   const bundlesByKey: Record<string, SavedBookmarkBundle[]> = {};
   const categoryFolders = (await api.getChildren(savedRoot.id)).filter(isFolderNode);
 
   for (const catFolder of categoryFolders) {
-    const matched = categoryByLabel.get(catFolder.title.trim().toLowerCase());
-    const categoryKey = matched ? matched.categoryKey : slugifyCategoryKey(catFolder.title);
+    const canonicalFolderKey = resolveCategoryKeyAlias(slugifyCategoryKey(catFolder.title));
+    const matched = categoryByLabel.get(catFolder.title.trim().toLowerCase()) ?? categoryByKey.get(canonicalFolderKey.toLowerCase());
+    const categoryKey = matched ? resolveCategoryKeyAlias(matched.categoryKey) : canonicalFolderKey;
     const categoryLabel = matched ? matched.label : catFolder.title;
     const bundleFolders = (await api.getChildren(catFolder.id)).filter(isFolderNode);
 

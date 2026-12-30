@@ -14,7 +14,7 @@ import type {
 import { createCloseXIcon } from '../../src/ui/icons';
 import { createEl } from './panelState';
 
-const DEFAULT_HUB_PILL_TEXT = 'Chameleon Hub \u2014 defaults to scoped rule';
+const DEFAULT_HUB_PILL_TEXT = 'Multi-topic \u2014 defaults to scoped rule';
 
 const SCOPE_KIND_OPTIONS: ReadonlyArray<{ value: ScopedRuleKind; label: string }> = [
   { value: 't', label: 'Title token' },
@@ -170,7 +170,7 @@ export function buildScopedAddControls(
     const shouldSetDefaultKind = container.hidden || activeHub?.hubHost !== hub.hubHost;
     activeHub = hub;
     container.hidden = false;
-    pillEl.textContent = `${hub.shortLabel} \u00b7 Chameleon Hub (scoped rule recommended)`;
+    pillEl.textContent = `${hub.shortLabel} \u00b7 Multi-topic (scoped rule recommended)`;
     if (shouldSetDefaultKind) {
       scopeSelect.value = defaultScopeKindForHub(hub.kind);
     }
@@ -220,12 +220,12 @@ export function buildCustomHubsDetails(
   callbacks: ScopedRulesUiCallbacks,
 ): HTMLElement {
   const details = createEl('details', 'custom-hubs-details');
-  const summary = createEl('summary', 'custom-hubs-summary', `Custom Chameleon Hubs (${customHubs.length})`);
+  const summary = createEl('summary', 'custom-hubs-summary', `Custom Multi-Topic Sites (${customHubs.length})`);
 
   const body = createEl('div', 'custom-hubs-body');
   const list = createEl('ul', 'custom-hubs-list');
   if (customHubs.length === 0) {
-    list.appendChild(createEl('li', 'rules-empty', 'No custom Chameleon Hubs configured.'));
+    list.appendChild(createEl('li', 'rules-empty', 'No custom multi-topic sites configured.'));
   } else {
     for (const hubHost of customHubs) {
       list.appendChild(buildCustomHubChip(hubHost, callbacks.onRemoveCustomHub));
@@ -236,7 +236,7 @@ export function buildCustomHubsDetails(
   const input = createEl('input', 'text-input custom-hub-input');
   input.type = 'text';
   input.placeholder = 'e.g. sharepoint.com';
-  input.setAttribute('aria-label', 'Custom Chameleon Hub hostname');
+  input.setAttribute('aria-label', 'Custom multi-topic site hostname');
 
   const addBtn = createEl('button', 'btn-pill btn-pill-sm custom-hub-add-btn', 'Add');
   addBtn.type = 'submit';

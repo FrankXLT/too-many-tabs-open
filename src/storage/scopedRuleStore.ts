@@ -13,9 +13,10 @@ import type {
   AnyRuleTuple, ScopedRule, ScopedRuleKind, ScopedRuleTuple, Wave6ChameleonHubsEnvelope,
 } from '../models/wave6Types';
 import {
-  getEnabledCategoryKeys, mutateDomainRulesRaw, readDomainRulesRaw,
+  mutateDomainRulesRaw, readDomainRulesRaw,
 } from './domainRuleStore';
 import { parseEnvelope } from './envelope';
+import { getScopedCategoryKeys, resolveCategoryKeyAlias } from './taxonomyMigration';
 
 const SCOPE_PRECEDENCE: Record<ScopedRuleKind, number> = { r: 4, h: 3, p: 2, t: 1 };
 const INVALID_CUSTOM_HUB_MSG = 'Enter a valid domain host (e.g. gitlab.internal) without paths, ports, or wildcards.';
@@ -113,7 +114,7 @@ export async function removeCustomChameleonHub(
 export function tupleToScopedRule(tuple: ScopedRuleTuple): ScopedRule {
   return {
     hubHost: tuple[0],
-    categoryKey: tuple[1],
+    categoryKey: resolveCategoryKeyAlias(tuple[1]),
     hitCount: tuple[2],
     lastUsedEpochMin: tuple[3],
     pinned: tuple[4] === 1,
@@ -161,27 +162,28 @@ function buildValidatedScopedTuple(
   return parsed && parsed.length === 7 ? parsed : null;
 }
 
-/** Lists hydrated 7-tuple scoped rules, optionally filtered to enabled categories in `taxonomy`. */
+/** Lists hydrated 7-tuple scoped rules, optionally filtered to live-tab-enabled categories in `taxonomy`. */
 export async function listScopedRules(taxonomy?: TaxonomyEnvelope): Promise<ScopedRule[]> {
   const tuples = await readDomainRulesRaw();
-  const validKeys = taxonomy ? getEnabledCategoryKeys(taxonomy) : null;
+  const validKeys = taxonomy ? getScopedCategoryKeys(taxonomy, 'tabs') : null;
   const rules = tuples.filter(isScopedTuple).map(tupleToScopedRule).filter((r) => !validKeys || validKeys.has(r.categoryKey));
   return sortScopedRules(rules);
 }
 
 /**
- * Pins a scoped Chameleon Hub rule to an enabled category in the shared `tmto:domainRules`
+ * Pins a scoped Chameleon Hub rule to a live-tab-enabled category in the shared `tmto:domainRules`
  * store and triggers best-effort cloud sync.
  */
 export async function pinScopedRule(
   hubHost: string, scopeKind: ScopedRuleKind, scopeValue: string, categoryKey: string,
   taxonomy: TaxonomyEnvelope, nowMs: number = Date.now(),
 ): Promise<{ ok: boolean; rule?: ScopedRule; error?: string }> {
-  if (!getEnabledCategoryKeys(taxonomy).has(categoryKey)) {
+  const resolvedCategoryKey = resolveCategoryKeyAlias(categoryKey);
+  if (!getScopedCategoryKeys(taxonomy, 'tabs').has(resolvedCategoryKey)) {
     return { ok: false, error: `Category "${categoryKey}" is not an enabled taxonomy category.` };
   }
   const nowEpochMin = toEpochMin(nowMs);
-  const candidate = buildValidatedScopedTuple(hubHost, categoryKey, 1, nowEpochMin, 1, scopeKind, scopeValue);
+  const candidate = buildValidatedScopedTuple(hubHost, resolvedCategoryKey, 1, nowEpochMin, 1, scopeKind, scopeValue);
   if (!candidate) return { ok: false, error: 'Invalid scoped rule parameters.' };
   const targetKey = getRuleIdentityKey(candidate);
 
@@ -192,7 +194,7 @@ export async function pinScopedRule(
       return { result: { ok: false, error: SCOPED_PIN_CAP_MSG } };
     }
     const updated: ScopedRuleTuple = [
-      candidate[0], categoryKey, existing ? Math.max(1, existing[2]) : 1, nowEpochMin, 1, candidate[5], candidate[6],
+      candidate[0], resolvedCategoryKey, existing ? Math.max(1, existing[2]) : 1, nowEpochMin, 1, candidate[5], candidate[6],
     ];
     const nextList = [...tuples];
     if (existingIdx >= 0) nextList[existingIdx] = updated; else nextList.push(updated);
@@ -229,22 +231,24 @@ export async function recordScopedLearn(
   nowMs: number = Date.now(),
 ): Promise<number> {
   if (entries.length === 0) return 0;
-  const validKeys = getEnabledCategoryKeys(taxonomy);
+  const validKeys = getScopedCategoryKeys(taxonomy, 'tabs');
   return mutateDomainRulesRaw((tuples, nowEpochMin) => {
     const byKey = new Map<string, AnyRuleTuple>(tuples.map((t) => [getRuleIdentityKey(t), t]));
     let count = 0;
     for (const entry of entries) {
-      if (!validKeys.has(entry.categoryKey)) continue;
+      const resolvedCategoryKey = resolveCategoryKeyAlias(entry.categoryKey);
+      if (!validKeys.has(resolvedCategoryKey)) continue;
       const candidate = buildValidatedScopedTuple(
-        entry.hubHost, entry.categoryKey, 1, nowEpochMin, 0, entry.scopeKind, entry.scopeValue,
+        entry.hubHost, resolvedCategoryKey, 1, nowEpochMin, 0, entry.scopeKind, entry.scopeValue,
       );
       if (!candidate) continue;
       const key = getRuleIdentityKey(candidate);
       const existing = byKey.get(key);
-      if (existing && existing[4] === 1 && existing[1] !== entry.categoryKey) continue;
-      const prevHits = !existing || (existing[4] === 0 && existing[1] !== entry.categoryKey) ? 0 : existing[2];
+      const existingCat = existing ? resolveCategoryKeyAlias(existing[1]) : null;
+      if (existing && existing[4] === 1 && existingCat !== resolvedCategoryKey) continue;
+      const prevHits = !existing || (existing[4] === 0 && existingCat !== resolvedCategoryKey) ? 0 : existing[2];
       const nextTuple: ScopedRuleTuple = [
-        candidate[0], existing?.[4] === 1 ? existing[1] : entry.categoryKey, prevHits + 1,
+        candidate[0], existing?.[4] === 1 ? existingCat! : resolvedCategoryKey, prevHits + 1,
         nowEpochMin, existing?.[4] ?? 0, candidate[5], candidate[6],
       ];
       byKey.set(key, nextTuple);
@@ -269,24 +273,26 @@ function compareScopedMatchPriority(a: ScopedRule, b: ScopedRule): number {
 
 /**
  * Synchronous in-memory scoped rule matcher. Matches only pinned or high-confidence
- * (`hitCount >= 2`) rules enabled in `taxonomy`, selecting highest specificity
+ * (`hitCount >= 2`) rules enabled for live tabs in `taxonomy`, selecting highest specificity
  * (`'r' > 'h' > 'p' > 't'`), then pinned, scope length, hitCount, and recency.
  */
 export function matchScopedRuleSync(
   url: string, title: string, rules: readonly ScopedRule[], taxonomy?: TaxonomyEnvelope,
 ): ScopedRule | null {
-  const validKeys = taxonomy ? getEnabledCategoryKeys(taxonomy) : null;
+  const validKeys = taxonomy ? getScopedCategoryKeys(taxonomy, 'tabs') : null;
   let best: ScopedRule | null = null;
   for (const rule of rules) {
-    if (validKeys && !validKeys.has(rule.categoryKey)) continue;
+    const resolvedCategoryKey = resolveCategoryKeyAlias(rule.categoryKey);
+    if (validKeys && !validKeys.has(resolvedCategoryKey)) continue;
     if (!rule.pinned && rule.hitCount < 2) continue;
     if (!matchesScopedRule(url, title, rule)) continue;
-    if (!best || compareScopedMatchPriority(best, rule) > 0) best = rule;
+    const normalizedRule = resolvedCategoryKey === rule.categoryKey ? rule : { ...rule, categoryKey: resolvedCategoryKey };
+    if (!best || compareScopedMatchPriority(best, normalizedRule) > 0) best = normalizedRule;
   }
   return best;
 }
 
-/** Matches a tab URL and title against stored scoped rules enabled in `taxonomy`. */
+/** Matches a tab URL and title against stored scoped rules enabled for live tabs in `taxonomy`. */
 export async function matchScopedRule(
   url: string, title: string, taxonomy?: TaxonomyEnvelope,
 ): Promise<ScopedRule | null> {

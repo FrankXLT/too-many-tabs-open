@@ -20,7 +20,8 @@ import {
 import { getSecrets } from '../storage/localStore';
 import { acceptBookmarkReorganization } from './bookmarkReorgExecutor';
 import { previewBookmarkReorganization, tweakBookmarkReorganization } from './bookmarkReorgPlanner';
-import { invalidReq, parseReqStr, parseStrArr } from './messageValidators';
+import { clampMaxDepth, clampMinSubgroupItems } from './hierarchyPolicy';
+import { invalidReq, parseIntVal, parseReqStr, parseStrArr } from './messageValidators';
 
 const MAX_REORG_TEXT_LEN = 500;
 const SCOPE_KEYS = [
@@ -31,6 +32,11 @@ const SCOPE_KEYS = [
   'includeBookmarksBar',
   'includeMobile',
 ] as const;
+const ALLOWED_SCOPE_KEYS: ReadonlySet<string> = new Set([
+  ...SCOPE_KEYS,
+  'maxDepth',
+  'minSubgroupItems',
+]);
 const TOOLBAR_ID_ARRAY_KEYS = [
   'barBookmarkIds',
   'otherBookmarkIds',
@@ -82,8 +88,23 @@ function parseReorgMode(value: unknown): BookmarkReorgMode | undefined {
 
 function parseReorgScope(value: unknown): BookmarkReorgScopeOptions | undefined {
   if (!isPlainObject(value)) return undefined;
+  for (const key of Object.keys(value)) {
+    if (!ALLOWED_SCOPE_KEYS.has(key)) return undefined;
+  }
   for (const key of SCOPE_KEYS) {
     if (typeof value[key] !== 'boolean') return undefined;
+  }
+  let maxDepth: BookmarkReorgScopeOptions['maxDepth'];
+  if (value.maxDepth !== undefined) {
+    const rawDepth = parseIntVal(value.maxDepth);
+    if (rawDepth === undefined || rawDepth < 1 || rawDepth > 3) return undefined;
+    maxDepth = clampMaxDepth(rawDepth, 'bookmarks');
+  }
+  let minSubgroupItems: number | undefined;
+  if (value.minSubgroupItems !== undefined) {
+    const rawMin = parseIntVal(value.minSubgroupItems);
+    if (rawMin === undefined) return undefined;
+    minSubgroupItems = clampMinSubgroupItems(rawMin);
   }
   return {
     drainLoose: value.drainLoose as boolean,
@@ -92,6 +113,8 @@ function parseReorgScope(value: unknown): BookmarkReorgScopeOptions | undefined 
     renameExisting: value.renameExisting as boolean,
     includeBookmarksBar: value.includeBookmarksBar as boolean,
     includeMobile: value.includeMobile as boolean,
+    ...(maxDepth !== undefined ? { maxDepth } : {}),
+    ...(minSubgroupItems !== undefined ? { minSubgroupItems } : {}),
   };
 }
 

@@ -1,12 +1,14 @@
-import { BOOKMARK_SAVED_ROOT_NAME, TAB_GROUP_COLORS, createDefaultTaxonomy } from '../../src/config/constants';
+import { BOOKMARK_SAVED_ROOT_NAME, TAB_GROUP_COLORS, WAVE7_HIERARCHY, createDefaultTaxonomy } from '../../src/config/constants';
 import { filterCachedModels } from '../../src/ai/geminiAdapter';
 import type { CategoryEntry, TabGroupColor, TaxonomyEnvelope } from '../../src/models/types';
 import { clearActivityLog } from '../../src/storage/activityLog';
 import { clearGeminiApiKey, clearModelCache, mutateTaxonomy as storeMutateTaxonomy, saveSecrets } from '../../src/storage/localStore';
 import { syncTaxonomyToCloud, updateDeviceLabel } from '../../src/storage/syncStore';
+import { applyCategoryScopePatch, filterCategoriesByScope, isBookmarkCategoryEnabled, isTabCategoryEnabled } from '../../src/storage/taxonomyMigration';
 import { createCloseXIcon, createDragGripIcon, createPencilIcon } from '../../src/ui/icons';
 import { slugifyCategoryKey } from '../../src/utils/urlUtils';
 import { renderDomainRulesSection } from './domainRulesView';
+import { createCategoryScopeChips } from './onboardingTunerView';
 import { createEl, formatActivityTime, formatRelativeTime, splitActivityMessage, type PanelData } from './panelState';
 import type { ScopedRulesUiCallbacks } from './scopedRulesUi';
 import { wireSettingsCategoryListDrag } from './treeDragDrop';
@@ -17,6 +19,7 @@ export interface SettingsCallbacks {
   onSyncNow: () => Promise<void>;
   onVerifyModels: () => Promise<void>;
   onReorderCategories: (orderedCategoryKeys: string[]) => void;
+  onToggleCategoryScope?: (categoryKey: string, appliesToTabs: boolean, appliesToBookmarks: boolean) => void | boolean | Promise<void | boolean>;
   onPinRule: (domain: string, categoryKey: string) => void;
   onRemoveRule: (domain: string) => void;
   onClearLearned: () => void;
@@ -187,12 +190,26 @@ function deleteCategory(ctx: SettingsCtx, cat: CategoryEntry): void {
   }, 'Failed to delete category.', 'neutral');
 }
 
+function mutateScopedCategories(ctx: SettingsCtx, mapper: (c: CategoryEntry) => CategoryEntry, fallbackErr: string): void {
+  runAction(ctx, async () => {
+    try {
+      await mutateTaxonomy((t) => {
+        const next = t.categories.map(mapper);
+        const newlyLive = next.some((c, i) => isTabCategoryEnabled(c) && !isTabCategoryEnabled(t.categories[i]!));
+        if (newlyLive && filterCategoriesByScope(next, 'tabs').length > WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP) throw new Error(`Live Tabs category cap (${WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP}) reached.`);
+        return { ...t, categories: next };
+      });
+    } catch (err) { if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData); throw err; }
+  }, fallbackErr);
+}
+
 function renderCategoriesList(ctx: SettingsCtx, data: PanelData): void {
   const { categories } = data.taxonomy;
   ctx.el.categoriesCountBadge.textContent = `${categories.filter((c) => c.enabled).length} of ${categories.length}`;
   ctx.el.categoriesList.replaceChildren();
   for (const cat of categories) {
-    const row = createEl('div', 'category-row');
+    const scopeDisabled = !cat.enabled || (!isTabCategoryEnabled(cat) && !isBookmarkCategoryEnabled(cat));
+    const row = createEl('div', scopeDisabled ? 'category-row is-scope-disabled' : 'category-row');
     row.dataset.categoryKey = cat.categoryKey;
     const head = createEl('div', 'category-row-head');
     const grip = createEl('span', 'drag-grip');
@@ -201,18 +218,31 @@ function renderCategoriesList(ctx: SettingsCtx, data: PanelData): void {
     chk.type = 'checkbox'; chk.checked = cat.enabled; chk.setAttribute('aria-label', `Enable ${cat.label}`);
     chk.addEventListener('change', () => {
       const enabled = chk.checked;
-      runAction(ctx, () => mutateTaxonomy((t) => ({ ...t, categories: t.categories.map((c) => (c.categoryKey === cat.categoryKey ? { ...c, enabled } : c)) })), 'Failed to update category.');
+      mutateScopedCategories(ctx, (c) => (c.categoryKey !== cat.categoryKey ? c : enabled && c.appliesToTabs === false && c.appliesToBookmarks === false ? applyCategoryScopePatch(c, true, true) : { ...c, enabled }), 'Failed to update category.');
     });
     const labelWrap = createEl('span', 'category-label');
     const pill = createEl('span', 'category-pill-badge', cat.label);
     pill.dataset.groupColor = cat.color; pill.title = cat.label;
     labelWrap.appendChild(pill);
+    const scopeChips = createCategoryScopeChips(cat, {
+      onToggle: (categoryKey, appliesToTabs, appliesToBookmarks) => {
+        row.classList.toggle('is-scope-disabled', !appliesToTabs && !appliesToBookmarks);
+        chk.checked = appliesToTabs || appliesToBookmarks;
+        if (ctx.callbacks?.onToggleCategoryScope) {
+          const res = ctx.callbacks.onToggleCategoryScope(categoryKey, appliesToTabs, appliesToBookmarks);
+          if (res === false) { if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData); }
+          else if (typeof res === 'object' && res !== null) void Promise.resolve(res).then((ok) => { if (ok === false && ctx.latestData) renderCategoriesList(ctx, ctx.latestData); }, () => { if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData); });
+          return;
+        }
+        mutateScopedCategories(ctx, (c) => (c.categoryKey === categoryKey ? applyCategoryScopePatch(c, appliesToTabs, appliesToBookmarks) : c), 'Failed to update category scope.');
+      },
+    });
     const editBtn = mkBtn('icon-btn edit-cat-btn', '', () => {
       ctx.editingCategoryKey = ctx.editingCategoryKey === cat.categoryKey ? null : cat.categoryKey;
       if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData);
     });
     editBtn.setAttribute('aria-label', `Edit ${cat.label}`); editBtn.appendChild(createPencilIcon());
-    head.append(grip, chk, labelWrap, editBtn);
+    head.append(grip, chk, labelWrap, scopeChips, editBtn);
     row.appendChild(head);
     if (ctx.editingCategoryKey === cat.categoryKey) {
       row.appendChild(buildCategoryForm({

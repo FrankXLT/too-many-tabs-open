@@ -260,7 +260,7 @@ describe('localStore Gemini 4 migration and model cache', () => {
       'shopping',
       'finance',
       'research',
-      'media',
+      'entertainment',
       'travel',
     ]);
     expect(updated.categories.every((category) => category.enabled)).toBe(true);

@@ -11,6 +11,7 @@ import type {
   ToolbarSliceRequest,
 } from './wave5Types';
 import type { GraduationAction, ScopedRuleKind } from './wave6Types';
+import type { Wave7MessageRequest } from './wave7Types';
 
 /** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
 export type TabGroupColor =
@@ -55,6 +56,8 @@ export type CategoryEntry = WithUnknownFields<{
   matchDomains: string[];
   keywords: string[];
   lastActiveAt: string | null;
+  appliesToTabs?: boolean;
+  appliesToBookmarks?: boolean;
 }>;
 
 /** Versioned taxonomy document (`tmto:taxonomy` / `TMTO/tmto-taxonomy.json`). */
@@ -174,6 +177,9 @@ export interface Preferences {
   organizeWithIntents?: boolean;
   organizeScopeAll?: boolean;
   learnFromDrags?: boolean;
+  liveTabsMaxDepth?: 1 | 2;
+  minSubgroupItems?: number;
+  bookmarksMaxDepth?: 1 | 2 | 3;
 }
 
 /** Per-tab assignment provenance tracked in `chrome.storage.session` (`tmto:provenance`). */
@@ -223,6 +229,7 @@ export type {
 export * from './wave3Types';
 export * from './wave5Types';
 export * from './wave6Types';
+export * from './wave7Types';
 
 /** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
 export interface MutationLock {
@@ -452,7 +459,8 @@ export type BackgroundRequest =
   | { type: 'tmto:resolveGraduation'; signatureKey: string; action: GraduationAction }
   | { type: 'tmto:addCustomChameleonHub'; hubHost: string }
   | { type: 'tmto:removeCustomChameleonHub'; hubHost: string }
-  | { type: 'tmto:setBookmarkFolderColor'; pathKey: string; color: TabGroupColor | null };
+  | { type: 'tmto:setBookmarkFolderColor'; pathKey: string; color: TabGroupColor | null }
+  | Wave7MessageRequest;
 
 /** Standard response envelope returned by the background service worker. */
 export type BackgroundResponse<T = unknown> =

@@ -26,75 +26,77 @@ This document defines **who** uses Too Many Tabs Open (TMTO), **what** problems 
 ## 2. Concrete Real-World Objectives
 
 1. **Organize in a Left Side Panel Without Native Group Clutter:** Read full page titles inside a collapsible left-side tab and intent manager while keeping live browser tabs contiguously ordered and free of native browser tab-group chips.
-2. **Nest Ephemeral Intents Under Standing Categories:** Keep eight durable top-level categories clean while splitting crowded categories into nested intent subgroups on demand with instant reversal.
+2. **Nest Adaptive Subgroups Under Standing Categories:** Keep standing top-level categories clean (starting from eight defaults and staying within a twelve-category Live Tabs cap) with per-surface **`Tabs`** and **`Bookmarks`** applicability toggles, while splitting crowded categories into adaptive **Subcategory**, **Purpose**, or **Intent** subgroups with instant reversal.
 3. **Eliminate Zombie Saved-Group Chips:** Park or close a completed pursuit cleanly into synced bookmarks without leaving behind unremovable stale saved-group chips on the bookmarks bar or tab strip.
 4. **Multi-Rig Cherry-Picking Without Cloud Sign-In:** Inspect live tab trees published by another machine and cherry-pick individual tabs or saved sessions onto the active machine with zero cloud OAuth onboarding and zero clobbering of remote windows.
-5. **Separate Permanent Foundations from Temporary Drift:** Maintain curated baseline tabs per standing category, promote valuable discoveries into those baselines, and sweep away temporary rabbit holes in one action.
+5. **Tune from Browser Context & Separate Foundations from Drift:** Bootstrap personal categories and starter rules on demand from existing Bookmark folders, open tabs, and Tab Groups via **`Tune from My Browser`** (with optional, immediately revoked 30-day history domain scanning), maintain curated baseline folders per category, and sweep temporary rabbit holes in one action.
 6. **Own Everything with Zero Subscription Lock-In:** Avoid mandatory vendor accounts, recurring monthly fees, proprietary cloud silos, and surprise background AI usage charges.
 7. **Leave Protected Tabs Undisturbed:** Pinned tabs, tabs playing audio or running live calls, and user-protected admin dashboards stay clearly marked and are never moved, grouped, or closed automatically.
 
 ---
 
-## 3. Standing Categories, Grouping Freedom & Self-Correction
+## 3. Standing Categories, Surface Scopes & Adaptive Hierarchy
 
-Bare folder names force guesswork on ambiguous tabs. TMTO ships with eight active one-word standing categories, pairs each with human-readable boundary guidance, and evolves via opt-in manual corrections without requiring regular expressions or page-body scraping.
+Bare folder names force guesswork on ambiguous tabs. TMTO ships with eight active one-word standing categories, pairs each with human-readable boundary guidance and per-surface applicability toggles, and adapts cleanly through manual drags and browser tuning without requiring regular expressions or page-body scraping.
 
-- **Eight Universal Default Categories:** `Productivity`, `Inbox`, `Social`, `Shopping`, `Finance`, `Research`, `Media`, and `Travel` start enabled with distinct color accents (`blue`, `cyan`, `pink`, `orange`, `green`, `purple`, `red`, `yellow`), clear inclusion descriptions, and negative exclude hints (for example, routing cloud billing portals to `Finance` rather than `Productivity`).
-- **Contiguous Browser Strip Ordering:** Organizing tabs in the two-level side panel tree sorts the corresponding live browser tabs into contiguous blocks matching the tree order—without creating native browser tab-group chips.
-- **Existing Subgroups First & Three Freedom Levels:** User-created intent subgroups always stay valid destinations alongside standing categories. Three freedom levels control subgroup creation: **Strict** (enabled categories and existing subgroups only), **Balanced** (default; creates new intent subgroups only when three or more tabs share a distinct pursuit), or **Flexible** (new subgroups from two or more tabs).
-- **Current-Scope Gravity:** Window cleanup preserves a tab's existing category or subgroup unless the tab directly contradicts that assignment.
-- **Zero-Scraping Structural Context:** Classification inspects lightweight browser cues (page title, domain and non-secret path, opener lineage, and neighboring positions)—never scraping full page text or tracking browsing history in the background.
-- **Opt-In Drag-Correction Graduation (Future Wave):** Dragging a misplaced tab between categories or subgroups in the side panel feeds personal boundary examples; after three identical corrections for a site, TMTO offers to graduate that fix into an instant local rule.
+- **Eight Universal Default Categories:** `Productivity`, `Inbox`, `Social`, `Shopping`, `Finance`, `Research`, **`Entertainment`** *(seamlessly migrated from legacy `Media`)*, and `Travel` start enabled with distinct color accents (`blue`, `cyan`, `pink`, `orange`, `green`, `purple`, `red`, `yellow`), clear inclusion descriptions, and negative exclude hints (for example, routing cloud billing portals to `Finance` rather than `Productivity`).
+- **Per-Category `Tabs` and `Bookmarks` Scope Toggles:** Categories declare independent applicability for **`Tabs`** and **`Bookmarks`**. For example, `Inbox` defaults to **`Tabs` only** (ephemeral mail, chat, and calendar portals rarely belong in a long-term bookmark vault), whereas archival or reference vaults such as `Archives`, `Manuals`, or `Taxes` can be configured as **`Bookmarks` only** so they never clutter the Live Tabs strip.
+- **Contiguous Browser Strip Ordering:** Organizing tabs in the side panel tree sorts the corresponding live browser tabs into contiguous blocks matching the tree order—without creating native browser tab-group chips.
+- **Unified Adaptive Layer-2+ Hierarchy (`Max Depth` & Min-3 Floor):** Rather than forcing one rigid label style across live tabs and bookmark vaults, subgroups adapt across three complementary lenses—**Subcategory** (durable subject slice such as `Solar Power`), **Purpose** (functional role such as `Dashboards` or `Manuals`), and **Intent** (active pursuit or tethered search such as `12V Solar Panel`). Configurable **`Max Depth`** (`1` | `2` on Live Tabs; `1` | `2` | `3` on Bookmarks) bounds nesting while a universal **Min-3 subgroup floor** (configurable `3`–`8` items) prevents 2-item header clutter, keeps 2-tab tethered pairs contiguously adjacent without creating a 2-tab subgroup header, and rejects generic `"Misc"` subgroups.
+- **Three-Part Category Split Guardrail:** High tab or bookmark volume inside a category does not trigger runaway top-level category sprawl:
+  - *Stage 1 (Flat-List Overflow):* `9+` loose live tabs or `12+` loose bookmarks inside a category trigger internal Layer-2 subgrouping rather than creating a new top-level category.
+  - *Stage 2 (Durable Category Promotion):* Promoting a breakaway Subcategory into its own top-level category requires all three guards under a **`12`-category Live Tabs cap**: parent dominance (`15+` live tabs or `30+` bookmarks, representing `>= 35%` of total eligible items), a durable Subcategory slice (`5+` live tabs or `10+` bookmarks, representing `>= 25%` of the parent category), and anti-binge multi-session persistence (`2+` sessions or days, or corroboration by an existing bookmark folder). Qualified suggestions appear calmly in the Live Tabs banner, bookmark **`Reorganize ▾`** card, and browser tuner.
+- **Multi-Topic Sites & Drag Graduation:** Broad multi-purpose platforms (such as Google Drive/Docs, GitHub, Notion, Figma, YouTube, or Reddit) carry a **`Multi-topic`** badge and quarantine broad host-wide pinning in favor of scoped rules tied to a repository, workspace, or folder. Dragging a misplaced tab between categories locks its session placement and counts toward three-drag rule graduation (offering scoped or broad promotion after three identical moves).
+- **Zero-Creep Onboarding & Category Tuner (`Tune from My Browser`):** New profiles and Settings users can run a zero-permission local scan of existing Bookmark folders, open tabs, and native Tab Groups to propose tailored categories, scope toggles, and starter rules; an explicitly opt-in 30-day top-domain History check is off by default and drops temporary history access immediately once the scan finishes.
 
 ---
 
-## 4. Standing Categories vs. Nested Intent Subgroups
+## 4. Standing Categories vs. Adaptive Layer-2+ Subgroups
 
-TMTO separates permanent workspace anchors from temporary pursuits using a two-level virtual tree rather than a flat single-level tab strip.
+TMTO separates permanent workspace anchors from nested Layer-2+ clusters rather than flattening everything into a single-level tab strip.
 
-| Dimension | Standing Category (Level 1) | Nested Intent Subgroup (Level 2) |
+| Dimension | Standing Category (Level 1) | Adaptive Subgroup (Layer 2+: Subcategory, Purpose, or Intent) |
 | --- | --- | --- |
-| **Lifespan** | Months to years (recurring workspace anchor) | Hours to weeks (active purchase, debug session, or research branch) |
-| **Naming & Color Accent** | Canonical category label (`Shopping`, `Productivity`, `Research`) with fixed color accent | Concise pursuit label (`12V Solar Panel`, `27in OLED Monitor`) inheriting parent color accent |
-| **Browser Strip Effect** | Contiguous block of live tabs in window order (zero native group chips) | Contiguous sub-block nested inside the parent category's window range |
-| **Bookmark Relationship** | Paired one-to-one with a curated baseline bookmark folder | Temporary workspace; valuable links promote to baseline or park to saved bookmarks |
-| **End-of-Life Action** | **Reload Baseline** restores foundation tabs | **Park** exports links to synced saved bookmarks and closes live tabs cleanly (zero zombie chips) |
+| **Lifespan** | Months to years (recurring workspace anchor; up to `12` in Live Tabs) | Hours to months (durable subject **Subcategory**, functional **Purpose**, or active **Intent**) |
+| **Surface Scope** | Independent **`Tabs`** and **`Bookmarks`** toggles (`Inbox` = `Tabs` only; archival vaults = `Bookmarks` only) | Inherits parent category surface and respects **`Max Depth`** (`1`\|`2` Live Tabs; `1`\|`2`\|`3` Bookmarks) |
+| **Naming & Color Accent** | Canonical category label (`Shopping`, `Productivity`, `Entertainment`) with fixed color accent | Specific label (`12V Solar Panel`, `Dashboards`, `Solar Power`) obeying the **Min-3 subgroup floor** (no `"Misc"`) |
+| **Browser Strip Effect** | Contiguous block of live tabs in window order (zero native group chips) | Contiguous sub-block nested inside parent range; 2-tab tethered pairs stay adjacent without header clutter |
+| **Growth & Graduation** | Expands only when the **Three-Part Category Split Guardrail** passes | Handles Stage 1 overflow (`9+` live / `12+` bookmarks); durable Subcategories can promote via calm user approval |
+| **End-of-Life Action** | **Reload Baseline** restores foundation tabs; **Save and Close** archives directly to category root | **Park / Save and Close** exports links to synced saved bookmarks; **Dissolve Subgroup Up** flattens back to parent |
 
 ### Concrete Examples
 
-- **`Shopping` (Standing Category)**
+- **`Shopping` (Standing Category — `Tabs` + `Bookmarks`)**
   - Baseline bookmarks: Order history, active wish list, price tracker.
-  - Nested intent subgroups inside the side panel:
-    - `12V Solar Panel` (charge controllers, trailcam battery specs, weatherproof mounts)
-    - `27in OLED Monitor` (panel burn-in tests, calibration reviews, competing product pages)
-- **`Productivity` (Standing Category)**
-  - Baseline bookmarks: Local router dashboard, backup console, task tracker.
-  - Nested intent subgroup during an outage:
-    - `UPS Battery Alert` (vendor manual, forum diagnostics, replacement battery sizing)
-- **`Research` (Standing Category)**
-  - Baseline bookmarks: Reference library, saved reading queue.
-  - Nested intent subgroup for a weekend build:
-    - `Solar Enclosure Ventilation` (weatherproofing guides, thermal specs, passive vent diagrams)
+  - Nested adaptive subgroups inside the side panel:
+    - `12V Solar Panel` *(Intent)* — charge controllers, trailcam battery specs, weatherproof mounts
+    - `27in OLED Monitor` *(Intent)* — panel burn-in tests, calibration reviews, competing product pages
+- **`Productivity` (Standing Category — `Tabs` + `Bookmarks`)**
+  - Nested functional & incident subgroups:
+    - `Dashboards` *(Purpose)* — local router console, backup status, monitoring panels
+    - `UPS Battery Alert` *(Intent)* — vendor manual, forum diagnostics, replacement battery sizing
+- **`Archives` or `Manuals` (Custom Vault Category — `Bookmarks` only)**
+  - Kept hidden from Live Tabs via its **`Bookmarks`-only** scope toggle while organizing deep reference trees up to **`Max Depth` 3**.
 
 ---
 
-## 5. Competitive Gaps (Why Existing Approaches Fall Short)
+## 5. Competitive Gaps
 
 | Alternative Approach | What It Gets Right | Competitive Gap for TMTO Users |
 | --- | --- | --- |
 | **Native Browser Tab Groups & Saved Groups** | Built-in color labels and strip collapse | Flat single-level grouping only; narrow horizontal chips hide titles; closing a named group auto-persists an unremovable Saved Tab Group "zombie chip" that pollutes the bookmarks bar |
 | **Subscription Workspace Apps** | Cross-device spaces and visual cards | Monthly fees, mandatory vendor logins, proprietary cloud silos, and heavy always-open dual-identity browsing models |
-| **Pure Domain-Rule Groupers** | Instant, offline, predictable, zero cost | Blind to human intent; one retail, forum, or video domain hosts unrelated pursuits simultaneously |
-| **Dumb Session Snapshots** | Quick URL list dump on tab close | Flat walls of stale page titles with no two-level hierarchy, no baseline separation, and no multi-rig live cherry-picking |
-| **Always-On Background AI Organizers** | Automatic labeling without clicks | Burns AI quotas on every new tab, shuffles tabs mid-focus, risks moving active calls or pinned tabs, and drains laptop battery |
+| **Pure Domain-Rule Groupers** | Instant, offline, predictable, zero cost | Blind to human intent and **`Multi-Topic Sites`**; one retail, code host, or video domain hosts unrelated pursuits simultaneously |
+| **Dumb Session Snapshots** | Quick URL list dump on tab close | Flat walls of stale page titles with no adaptive multi-depth hierarchy, no `Tabs` vs `Bookmarks` scope separation, and no multi-rig live cherry-picking |
+| **Always-On Background AI Organizers** | Automatic labeling without clicks | Burns AI quotas on every new tab, shuffles tabs mid-focus, risks moving active calls or pinned tabs, and drains laptop battery (TMTO reserves optional on-device `LanguageModel` inference for **Wave 8 (`v0.8.0`)**) |
 | **Scolding Tab-Limit Extensions** | Enforces low open-tab counts | Treats legitimate multi-thread research as failure via guilt prompts and aggressive auto-closing |
 
 ---
 
-## 6. Non-Goals (Explicitly Out of Scope)
+## 6. Non-Goals
 
 - **Not a replacement browser or custom window-tiling OS:** Standard browser tabs remain authoritative; the collapsible left side panel manages tab hierarchy without forcing proprietary webviews.
-- **Not a full-text web clipper or read-it-later archive:** Only compact context (link, title, search origin, purpose note, and optional lightweight visual preview) is retained—never full web pages or PDFs.
+- **Not a full-text web clipper or read-it-later archive:** Only compact structural context (link, title, search lineage, and optional user guidance) is retained—never full web pages or PDFs.
 - **Not a team collaboration suite or SaaS workspace:** Built strictly for one individual across their own personal devices.
-- **Not an autonomous tab-closing nanny:** TMTO never closes, moves, or mutates pinned tabs, active calls or audible tabs, or protected domains, and never sends tab metadata to cloud AI without explicit user invocation.
+- **Not an autonomous tab-closing nanny:** TMTO never closes, moves, or mutates pinned tabs, active calls or audible tabs, or protected domains, never keeps background history permissions active, and never sends tab metadata to cloud AI without explicit user invocation.
 

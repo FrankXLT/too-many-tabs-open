@@ -1,28 +1,14 @@
 import {
-  DEFAULT_GEMINI_MODEL,
-  DEFAULT_PREFERENCES,
-  MUTATION_LOCK_TTL_MS,
-  STORAGE_KEYS,
-  UNDO_STACK_MAX,
-  createDefaultCorrectionLedger,
-  createDefaultTaxonomy,
+  DEFAULT_GEMINI_MODEL, DEFAULT_PREFERENCES, MUTATION_LOCK_TTL_MS, STORAGE_KEYS, UNDO_STACK_MAX,
+  createDefaultCorrectionLedger, createDefaultTaxonomy,
 } from '../config/constants';
 import type {
-  CorrectionLedgerEnvelope,
-  DeviceInfo,
-  FreedomMode,
-  ModelCache,
-  MutationLock,
-  Preferences,
-  ProvenanceEntry,
-  ScopeMode,
-  SecretsStore,
-  SyncQueueState,
-  TaxonomyEnvelope,
-  UndoSnapshot,
+  CorrectionLedgerEnvelope, DeviceInfo, FreedomMode, ModelCache, MutationLock, Preferences,
+  ProvenanceEntry, ScopeMode, SecretsStore, SyncQueueState, TaxonomyEnvelope, UndoSnapshot,
 } from '../models/types';
 import { filterCachedModels, isUsableGeminiTextModel } from '../ai/geminiAdapter';
 import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
+import { migrateTaxonomyForWave7, normalizeWave7Prefs } from './taxonomyMigration';
 
 const FORBIDDEN_EXPORT_KEYS = new Set<string>([
   'geminiApiKey', 'geminiModel', 'modelCache', 'tabId', 'windowId', 'groupId', 'bookmarkFolderId',
@@ -100,6 +86,7 @@ const enqueueSecretsOp = createSerialQueue();
 const runMutationLockOp = createSerialQueue();
 const enqueueUndoOp = createSerialQueue();
 const enqueueTaxonomyOp = createSerialQueue();
+const enqueuePreferencesOp = createSerialQueue();
 
 function withBrowserLock<T>(
   enqueue: <U>(fn: () => Promise<U>) => Promise<U>,
@@ -115,9 +102,9 @@ function withBrowserLock<T>(
 const runSecretsOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueSecretsOp, 'tmto:secrets', fn);
 const runUndoOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueUndoOp, 'tmto:undoStack', fn);
 const runTaxonomyOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueTaxonomyOp, 'tmto:taxonomy', fn);
+const runPreferencesOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueuePreferencesOp, 'tmto:preferences', fn);
 
-/** Reads `tmto:taxonomy` and parses it while preserving unknown fields verbatim. */
-export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
+async function readTaxonomyUnlocked(): Promise<{ raw: unknown; taxonomy: TaxonomyEnvelope; changed: boolean }> {
   const device = await ensureDeviceInfo();
   const stored = await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy);
   const raw = stored[STORAGE_KEYS.local.taxonomy];
@@ -125,7 +112,21 @@ export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
   const parsed = parseEnvelope<TaxonomyEnvelope>(raw, fallback, { categories: 'categoryKey' });
   if (!isPlainObject(parsed.protectedTabs) || !Array.isArray(parsed.protectedTabs.protectedDomains)) parsed.protectedTabs = fallback.protectedTabs;
   if (!Array.isArray(parsed.categories)) parsed.categories = fallback.categories;
-  return parsed;
+  return { raw, ...migrateTaxonomyForWave7(parsed) };
+}
+
+async function readAndMigrateTaxonomyLocked(): Promise<TaxonomyEnvelope> {
+  const { raw, taxonomy, changed } = await readTaxonomyUnlocked();
+  if (changed && isPlainObject(raw)) {
+    try { await chrome.storage.local.set({ [STORAGE_KEYS.local.taxonomy]: taxonomy }); } catch { /* read-only */ }
+  }
+  return taxonomy;
+}
+
+/** Reads `tmto:taxonomy` and parses it while preserving unknown fields verbatim. */
+export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
+  const initial = await readTaxonomyUnlocked();
+  return initial.changed && isPlainObject(initial.raw) ? runTaxonomyOp(readAndMigrateTaxonomyLocked) : initial.taxonomy;
 }
 
 /** Updates and persists `tmto:taxonomy`, preserving unknown fields and incrementing revision. */
@@ -141,7 +142,7 @@ export async function saveTaxonomy(next: TaxonomyEnvelope): Promise<TaxonomyEnve
 /** Atomically reads, transforms, and persists `tmto:taxonomy` under lock, skipping write if `mutator` returns `current`. */
 export function mutateTaxonomy(mutator: (current: TaxonomyEnvelope) => TaxonomyEnvelope | Promise<TaxonomyEnvelope>): Promise<TaxonomyEnvelope> {
   return runTaxonomyOp(async () => {
-    const current = await getTaxonomy();
+    const current = await readAndMigrateTaxonomyLocked();
     const next = await mutator(current);
     return next === current ? current : saveTaxonomy(next);
   });
@@ -151,10 +152,8 @@ export function mutateTaxonomy(mutator: (current: TaxonomyEnvelope) => TaxonomyE
 export async function resetDefaultCategories(): Promise<TaxonomyEnvelope> {
   const device = await ensureDeviceInfo();
   const current = await getTaxonomy();
-  return saveTaxonomy({
-    ...current,
-    categories: createDefaultTaxonomy(device.deviceId).categories,
-  });
+  const { taxonomy } = migrateTaxonomyForWave7(createDefaultTaxonomy(device.deviceId));
+  return saveTaxonomy({ ...current, categories: taxonomy.categories });
 }
 
 async function readSecretsUnlocked(): Promise<{ secrets: SecretsStore; needsModelMigration: boolean }> {
@@ -275,26 +274,21 @@ export async function clearModelCache(): Promise<void> {
 }
 
 function normalizePreferences(raw: unknown): Preferences {
-  if (!isPlainObject(raw)) {
-    return { ...DEFAULT_PREFERENCES };
-  }
+  if (!isPlainObject(raw)) return normalizeWave7Prefs({ ...DEFAULT_PREFERENCES });
   const freedomMode: FreedomMode =
-    raw.freedomMode === 'strict' || raw.freedomMode === 'balanced' || raw.freedomMode === 'flexible'
-      ? raw.freedomMode
-      : DEFAULT_PREFERENCES.freedomMode;
+    raw.freedomMode === 'strict' || raw.freedomMode === 'balanced' || raw.freedomMode === 'flexible' ? raw.freedomMode : DEFAULT_PREFERENCES.freedomMode;
   const scopeMode: ScopeMode =
-    raw.scopeMode === 'organize_ungrouped' ||
-    raw.scopeMode === 'clean_window' ||
-    raw.scopeMode === 'clean_all_windows'
-      ? raw.scopeMode
-      : DEFAULT_PREFERENCES.scopeMode;
-  return {
+    raw.scopeMode === 'organize_ungrouped' || raw.scopeMode === 'clean_window' || raw.scopeMode === 'clean_all_windows' ? raw.scopeMode : DEFAULT_PREFERENCES.scopeMode;
+  return normalizeWave7Prefs({
     freedomMode,
     scopeMode,
     learnFromDrags: typeof raw.learnFromDrags === 'boolean' ? raw.learnFromDrags : true,
     ...(typeof raw.organizeScopeAll === 'boolean' ? { organizeScopeAll: raw.organizeScopeAll } : {}),
     ...(typeof raw.organizeWithIntents === 'boolean' ? { organizeWithIntents: raw.organizeWithIntents } : {}),
-  };
+    ...(typeof raw.liveTabsMaxDepth === 'number' ? { liveTabsMaxDepth: raw.liveTabsMaxDepth as 1 | 2 } : {}),
+    ...(typeof raw.bookmarksMaxDepth === 'number' ? { bookmarksMaxDepth: raw.bookmarksMaxDepth as 1 | 2 | 3 } : {}),
+    ...(typeof raw.minSubgroupItems === 'number' ? { minSubgroupItems: raw.minSubgroupItems } : {}),
+  });
 }
 
 /** Reads user organize preferences (`tmto:preferences`), merged over `DEFAULT_PREFERENCES`. */
@@ -305,10 +299,12 @@ export async function getPreferences(): Promise<Preferences> {
 
 /** Merges and persists user organize preferences (`tmto:preferences`). */
 export async function savePreferences(patch: Partial<Preferences>): Promise<Preferences> {
-  const current = await getPreferences();
-  const next = normalizePreferences({ ...current, ...patch });
-  await chrome.storage.local.set({ [STORAGE_KEYS.local.preferences]: next });
-  return next;
+  return runPreferencesOp(async () => {
+    const current = await getPreferences();
+    const next = normalizePreferences({ ...current, ...patch });
+    await chrome.storage.local.set({ [STORAGE_KEYS.local.preferences]: next });
+    return next;
+  });
 }
 
 /** Dormant Wave 5 read helper for `tmto:correctionLedger`. */

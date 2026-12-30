@@ -208,7 +208,8 @@ describe('domainRuleStore', () => {
     });
 
     it('validates taxonomy categoryKey on pin and keeps pin resilient when sync throws', async () => {
-      const tax = makeTaxonomy(['media']);
+      const tax = makeTaxonomy(['entertainment']);
+      await expect(pinDomainRule('youtube.com', 'entertainment', tax)).rejects.toThrow(/enabled taxonomy category/);
       await expect(pinDomainRule('youtube.com', 'media', tax)).rejects.toThrow(/enabled taxonomy category/);
       await expect(pinDomainRule('not-valid', 'productivity', tax)).rejects.toThrow(/Invalid URL or domain/);
 

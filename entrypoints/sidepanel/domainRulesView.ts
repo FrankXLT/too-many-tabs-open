@@ -6,6 +6,7 @@ import type {
   CategoryEntry, ScopedRule, TabGroupColor, TaxonomyEnvelope, Wave6SettingsSnapshot,
 } from '../../src/models/types';
 import type { DomainRule, DomainRulesSummary } from '../../src/models/wave3Types';
+import { filterCategoriesByScope } from '../../src/storage/taxonomyMigration';
 import { createCloseXIcon } from '../../src/ui/icons';
 import { createEl } from './panelState';
 import {
@@ -209,7 +210,7 @@ function syncCustomHubsSlot(slot: HTMLElement, refs: Wave6SlotRefs, snap: Wave6S
     slot.replaceChildren(built);
     return;
   }
-  const summaryText = `Custom Chameleon Hubs (${snap.customChameleonHubs.length})`;
+  const summaryText = `Custom Multi-Topic Sites (${snap.customChameleonHubs.length})`;
   if (refs.hubs.summary && refs.hubs.summary.textContent !== summaryText) refs.hubs.summary.textContent = summaryText;
   if (refs.hubs.list && refs.hubs.list.dataset.hubsSig !== sig) {
     const fresh = buildCustomHubsDetails(snap.customChameleonHubs, refs.cbProxy).querySelector('ul.custom-hubs-list');
@@ -300,7 +301,7 @@ export function renderDomainRulesSection(
 
   const allCats = taxonomy?.categories ?? [];
   const catMap = buildCategoryMap(taxonomy);
-  const enabledCats = allCats.filter((cat) => cat.enabled);
+  const enabledCats = filterCategoriesByScope(allCats, 'tabs');
   const rules = summary?.rules ?? [];
   const onRemove = (domain: string) => callbackStore.get(container)?.onRemoveRule(domain);
   const onRemoveScoped = (rule: ScopedRule) =>

@@ -1,6 +1,6 @@
 # TMTO - Tab Manager (Too Many Tabs Open)
 
-> **Wave 3 Status (`v0.3.0`):** Wave 3 is shipped (`v0.3.0`, upgraded from Wave 2 / 2C `v0.2.0` and Wave 1 `v0.1.0` at `5ee7c1b`), adding a synced **350-rule domain cache** with pinned **Always Open Here** auto-routing, single-call **`Organize + Intents`** via Gemini 4 **Helium** (`gemini-4-helium`), a **live bottom status strip**, automatic **window restart rehydration** with **Recently Closed Windows**, click-to-flip **`Window N`** focus across local windows, and on-demand **`Send to Mobile`** native tab-group sync—with zero new MV3 permissions and zero Google Cloud OAuth. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local unpacked Chrome setup and [`AGENTS.md`](AGENTS.md) plus the four-pillar docs below for engineering boundaries.
+> **Wave 7 Status (`v0.7.0`):** Wave 7 is active (`v0.7.0`, advancing from Wave 1–6B `v0.1.0`–`v0.6.x`), pairing **Zero-Creep Onboarding & Category Tuning** (`Tune from My Browser`), per-category **`Tabs` / `Bookmarks`** scope toggles, the **`Entertainment`** default category (migrated seamlessly from legacy `Media`), a unified adaptive Layer-2+ hierarchy (**Subcategory**, **Purpose**, or **Intent**) with configurable **`Max Depth`** and universal **Min-3 subgroup floor**, and the **Three-Part Category Split Guardrail** alongside **`Multi-Topic Sites`** scoped quarantine, four-section **Bookmarks and Saved View** with static-caret **`Reorganize ▾`**, synced **350-rule domain cache**, `0 ms` window restart rehydration, and on-demand **`Send to Mobile`**—while reserving **Wave 8 (`v0.8.0`)** for offline Chrome Built-in AI (`LanguageModel`) and optional dwell thumbnail previews. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for local unpacked Chrome setup and [`AGENTS.md`](AGENTS.md) plus the four-pillar docs below for engineering boundaries.
 
 **TMTO - Tab Manager (Too Many Tabs Open / TMTO)** is a standalone, MIT-licensed Chrome Manifest V3 extension for people who keep dozens of research, shopping, and engineering tabs open across desktop workstations and travel laptops—without paying for workspace subscriptions, granting cloud OAuth scopes, or burning AI quotas in the background.
 
@@ -21,65 +21,72 @@ Wave 2 (`v0.2.0`) moved intent organization into a virtual tree inside **TMTO - 
 
 ## Left Side Panel Tab & Intent Manager
 
-TMTO centers daily browsing and on-demand cleanup around seven Wave 2–3 mechanisms:
+TMTO centers daily browsing, bookmark curation, and on-demand cleanup around eight Wave 2–7 mechanisms:
 
-1. **Single-Row `42px` Header & Virtual Tree:** Toggle the Side Panel from the TMTO toolbar icon or `Alt+Shift+G` (dockable on the left via Chrome Settings -> Appearance -> Side panel position). The `42px` header pairs the tonal **`Organize`** 4-option caret menu (`Organize`, `Organize + Intents`, `Organize All Windows`, `Organize All + Intents`) with an expanding search overlay (`Ctrl+F` / `Cmd+F`), **Undo**, **`+`**, and a single-header **Settings | Activity** switcher. Tabs render under **Variant A1 Balanced (`25%`)** full-across group & subgroup pills with a `16×16` caret tab-icon, trunk/branch lines, and drag-and-drop list reordering backed by **Undo**.
-2. **Synced 350-Rule Domain Cache & Pinned Auto-Routing:** Learned and pinned hostname rules sync across machines inside `chrome.storage.sync`. Pinned **Always Open Here** rules route new and navigated tabs into their target Category in `0 ms` with zero AI tokens (waking empty Categories automatically), while standard **Organize** skips Gemini completely in `0 ms` when all eligible tabs already match pinned or high-confidence rules.
-3. **Single-Call `Organize + Intents` & Live Status Strip:** When cloud grouping is needed, **Organize + Intents** runs a single combined Gemini 4 **Helium** (`gemini-4-helium`) JSON pass returning both Categories and nested Intent Subgroups with local fallback, while a live bottom status strip displays the active phase (`Local domain rules`, `Sending to Gemini`, `Waiting`, `Received complete`) and a ticking `0.1s` timer.
-4. **Window Restart Rehydration & Recently Closed Windows:** Redacted local window fingerprints automatically rehydrate the virtual tree in `0 ms` across Chrome restarts without touching Chrome's `Continue where you left off` or `Ctrl+Shift+T`, and closed organized windows appear under **Recently Closed Windows** with **Reopen window**, **Open here**, and **Dismiss**.
-5. **Click-to-Flip Windows & On-Demand `Send to Mobile`:** Clicking a **`Window N`** row under **Other windows and devices** unminimizes and focuses that local window and activates the exact tab (or hover **Pull here** moves it in). Hovering a Category or Subgroup phone toggle wraps non-protected tabs into a collapsed native Chrome Tab Group synced to Android (`On Mobile` badge at rest) and ungroups them cleanly on dissolve.
-6. **Bookmark-Backed Save & Close / Restore & Clear:** **Save & Close** persists an intent group into Chrome Bookmarks and closes the live tabs to reclaim RAM, backed by **Undo** reopen. **Restore & clear** reopens saved bookmark tabs into the active window and cleans up the temporary bookmark entry.
-7. **Zero-OAuth Per-Device Sync:** Cross-machine visibility uses Chrome's built-in profile sync (`chrome.storage.sync` with an auto-saving **Device Label** and sharded domain rules plus Chrome Bookmarks). **Other windows and devices** lets you cherry-pick tabs across windows and machines with zero Google OAuth login and zero Drive permissions.
+1. **Single-Row `42px` Header & Virtual Tree:** Toggle the Side Panel from the TMTO toolbar icon or `Alt+Shift+G` (dockable on the left via Chrome Settings -> Appearance -> Side panel position). The `42px` header pairs the tonal **`Organize`** 4-option caret menu (`Organize`, `Organize + Intents`, `Organize All Windows`, `Organize All + Intents`) with an expanding search overlay (`Ctrl+F` / `Cmd+F`), **Undo**, **`+`**, a **`28×28` Bookmarks View** toggle (replacing Organize with **Return to Live Tabs** and menu-only **`Reorganize ▾`** with a static trailing caret), and a single-header **Settings | Activity** switcher. Tabs and bookmarks render in `26px` compact rows under **Variant A1 Balanced (`25%`)** pills and **Option A** trunk/branch lines with drag-and-drop reordering backed by 5-step **Undo**.
+2. **Per-Category `Tabs` / `Bookmarks` Scopes & `Entertainment` Migration:** Standing categories carry independent **`Tabs`** and **`Bookmarks`** applicability scope toggles (`Inbox` defaults to `Tabs` only; archival/reference vaults like `Archives`, `Manuals`, or `Taxes` can be `Bookmarks` only). Legacy `Media` rules, saved bundles, and defaults migrate seamlessly to **`Entertainment`**.
+3. **Unified Adaptive Layer-2+ Hierarchy & Three-Part Split Guardrail:** Subgroups adapt across **Subcategory**, **Purpose**, and **Intent** lenses with configurable **`Max Depth`** (`1` | `2` on Live Tabs, `1` | `2` | `3` on Bookmarks) and a universal **Min-3 subgroup floor** (keeping 2-tab tethered pairs contiguously adjacent without 2-item header clutter and rejecting generic `"Misc"` subgroups). Stage 1 flat-list overflow (`9+` live / `12+` bookmarks) resolves internally via Layer-2 subgrouping, whereas Stage 2 promotes a breakaway durable Subcategory only when volume (`15+` live / `30+` bookmarks and `>= 35%` share), slice mass (`5+` live / `10+` bookmarks and `>= 25%` of parent), and anti-binge multi-session persistence pass under the `12`-category Live Tabs cap—surfaced via calm CR2023 banners, Reorganize preview cards, and the category tuner.
+4. **Zero-Creep Onboarding & Category Tuner (`Tune from My Browser`):** New profiles or Settings launches can scan Bookmark folders, open tabs, and native Chrome Tab Groups with zero extra permissions, plus an opt-in temporary 30-day top-domain History scan whose access is revoked immediately upon scan completion.
+5. **Synced 350-Rule Domain Cache, `Multi-Topic Sites` & Three-Drag Graduation:** Learned, pinned, and scoped hostname rules sync across machines inside `chrome.storage.sync`. Broad platforms (`Multi-Topic Sites`, flagged with a **`Multi-topic`** badge) default to scoped rules rather than overriding active task provenance, while 4-tier Intent-Over-Domain precedence, `1500 ms` metadata-only dwell ancestry, and scope-aware Three-Drag Graduation route matches in `0 ms`.
+6. **Single-Call `Organize + Intents` & Live Status Strip:** When cloud grouping is needed, **Organize + Intents** runs one batched Gemini 4 **Helium** (`gemini-4-helium`) pass returning Categories and adaptive subgroups with deterministic local fallback, while a live bottom status strip displays the active phase (`Local domain rules`, `Sending to Gemini`, `Waiting`, `Received complete`, `Here is the proposed`) beside a ticking `0.1s` timer.
+7. **Four-Section Bookmarks View, Rehydration & `Send to Mobile`:** **Bookmarks and Saved View** separates **Saved & Unloaded** (direct-Category bundles restoring straight to category root + **Recently Closed Windows**), **Bookmarks Toolbar**, **Other Bookmarks**, and **Mobile Bookmarks**, featuring stepped greyscale folder pills (`Folder color` overrides), right-edge toolbar promotion icons, `Subgroup` / `Open in` / `Auto-Sort`, and dry-run **`Reorganize ▾`** (`Accept · Tweak · Reject`). Live windows rehydrate in `0 ms` across Chrome restarts, and **`Send to Mobile`** wraps a group on demand for Android sync without zombie chips.
+8. **Zero-OAuth Per-Device Sync:** Cross-machine visibility uses Chrome's built-in profile sync (`chrome.storage.sync` with an auto-saving **Device Label** and sharded domain rules plus Chrome Bookmarks). **Other windows and devices** lets you flip straight to `Window N` or cherry-pick tabs across machines with zero Google OAuth login and zero Drive permissions.
 
-## Five-Wave Roadmap
+## Wave Roadmap
 
-TMTO evolves incrementally across five waves while keeping storage schemas forward-compatible from Wave 1 (`v0.1.0`).
+TMTO evolves incrementally across eight waves while keeping storage schemas forward-compatible from Wave 1 (`v0.1.0`).
 
 ```mermaid
 flowchart LR
-    W1["Wave 1: Popup MVP (v0.1.0)"] --> W2["Wave 2C: Left Side Panel + Variant A1 Tree + Sync (v0.2.0)"]
-    W2 --> W3["Wave 3: Rules Cache + One-Pass Intents + Rehydration + Mobile (v0.3.0)"]
-    W3 --> W4["Wave 4: Dwell Previews + Built-in AI (Planned)"]
-    W4 --> W5["Wave 5: Opt-In Drag Graduation (Planned)"]
+    W1["Wave 1: Popup MVP (v0.1.0)"] --> W2["Wave 2C: Side Panel + Tree + Sync (v0.2.0)"]
+    W2 --> W3["Wave 3: Rules + One-Pass Intents + Mobile (v0.3.0)"]
+    W3 --> W4["Wave 4–5: Four-Section Bookmarks + Guided Reorganize (v0.4.0–v0.5.0)"]
+    W4 --> W6["Wave 6: Multi-Topic Scoped Rules + Dwell Ancestry + 3-Drag Graduation (v0.6.x)"]
+    W6 --> W7["Wave 7: Scopes + Adaptive Depth + Split Guardrail + Browser Tuner (v0.7.0)"]
+    W7 --> W8["Wave 8: Offline Built-in AI LanguageModel + Optional Thumbnails (v0.8.0, Planned)"]
 ```
 
 | Wave | Scope | Release Status | Surface & Boundaries |
 | --- | --- | --- | --- |
 | **Wave 1** | Toolbar dropdown popup (`420x580px`), 8 one-word categories, BYOK Gemini 4 Helium + local rules, **Protected Domains** guards, 5-step **Undo** | Shipped (`v0.1.0` at `5ee7c1b`) | Toolbar popup + native `chrome.tabGroups` (superseded by Wave 2 virtual tree) |
-| **Wave 2 / 2C** | **TMTO - Tab Manager** Left Side Panel, `42px` header (`Organize` + search overlay), **Variant A1 Balanced (`25%`)** full-across pills + caret tab-icon + trunk/branch lines, drag-and-drop list reordering with **Undo**, single-header **Settings \| Activity** switcher, **Split into Intents**, Bookmark-backed **Save & Close** / **Restore & clear**, zero-OAuth per-device sync, **Ungroup Native Strip** | Shipped (`v0.2.0`) | Left-docked Side Panel, Chrome Bookmarks, `chrome.storage.sync`, zero OAuth |
-| **Wave 3** | Synced 350-rule domain cache (`Always Open Here` 0ms auto-route, LFU+LRU eviction), 4-option `Organize` menu with single-call `Organize + Intents`, live bottom status strip (`0.1s` timer), 0ms window restart rehydration + **Recently Closed Windows**, click-to-flip `Window N` focus, on-demand **Send to Mobile** (`On Mobile`) bridge | Shipped (`v0.3.0`) | Zero new MV3 permissions, zero OAuth, `chrome.storage.sync` rule shards |
-| **Wave 4** | Optional local dwell previews (`1500 ms` thumbnail/metadata staging) and Chrome Built-in AI (`LanguageModel`) refinement ahead of Gemini 4 fallback | Planned | Opt-in host permissions, on-device model first |
-| **Wave 5** | Opt-in manual-drag correction ledger feeding future splits and 3-repeat rule graduation | Planned | Active tree/tab-move provenance listener (dormant until enabled) |
+| **Wave 2 / 2C** | **TMTO - Tab Manager** Left Side Panel, `42px` header (`Organize` + search overlay), **Variant A1 Balanced (`25%`)** full-across pills + Option A trunk/branch lines, drag-and-drop reordering with **Undo**, single-header **Settings \| Activity** switcher, **Split into Intents**, Bookmark-backed **Save & Close** / **Restore & clear**, zero-OAuth per-device sync, **Ungroup Native Strip** | Shipped (`v0.2.0`) | Left-docked Side Panel, Chrome Bookmarks, `chrome.storage.sync`, zero OAuth |
+| **Wave 3** | Synced 350-rule domain cache (`Always Open Here` 0ms auto-routing, LFU+LRU eviction), 4-option `Organize` menu with single-call `Organize + Intents`, live bottom status strip (`0.1s` timer), 0ms window restart rehydration + **Recently Closed Windows**, click-to-flip `Window N` focus, on-demand **Send to Mobile** (`On Mobile`) bridge | Shipped (`v0.3.0`) | Zero new MV3 permissions, zero OAuth, `chrome.storage.sync` rule shards |
+| **Wave 4 – 5** | Full-panel **Bookmarks and Saved View** (`Saved & Unloaded`, `Bookmarks Toolbar`, `Other Bookmarks`, `Subgroup`, `Open in`, `Auto-Sort` `40`-tab cap), Option A toolbar slice promotion, rolling 2-backup guided **`Reorganize`** (`Accept · Tweak · Reject`), narrowed **Other Windows and Devices** rollup | Shipped (`v0.4.0`–`v0.5.0`) | Chrome Bookmarks API + 5-step Undo across Live Tabs & Bookmarks |
+| **Wave 6 / 6B** | **Intent-Over-Domain 4-Tier Precedence**, **`Multi-Topic Sites`** quarantine & **Scoped Rules**, metadata-only `1500 ms` dwell provenance (**Search Epochs**, **Pivot Break**, **Launchpad Exemption**, **Co-Dwell Ping-Pong**), scope-aware **Three-Drag Graduation**, four-section Bookmarks View with **Mobile Bookmarks**, stepped greyscale folder pills + **`Folder color`** overrides | Shipped (`v0.6.0`–`v0.6.x`) | Zero new MV3 permissions; default-ON drag graduation |
+| **Wave 7** | **`Entertainment`** migration from `Media`, per-category **`Tabs` / `Bookmarks`** scope toggles, adaptive Layer-2+ hierarchy (**Subcategory**, **Purpose**, **Intent**) with **`Max Depth`** (`1\|2` live, `1\|2\|3` bookmarks) & **Min-3 subgroup floor**, **Three-Part Category Split Guardrail**, **`Tune from My Browser`** zero-creep tuner + opt-in temporary 30-day History scan, static caret on **`Reorganize ▾`** | Active (`v0.7.0`) | Optional temporary `history` permission revoked immediately after scan |
+| **Wave 8** | Offline Chrome Built-in AI (`LanguageModel`) classification ahead of Gemini 4 fallback, plus optional `<all_urls>` `1500 ms` dwell thumbnail previews | Planned (`v0.8.0`) | Opt-in host permissions, single-browser `LanguageModel` adapter |
 
 ## Architecture Flows
 
-### 1. Rules-First Organize, Single-Call Intents & Live Status Strip
+### 1. Rules-First Organize, Adaptive Hierarchy & Split Guardrail
 
 ```mermaid
 flowchart LR
-    A["Open Chrome Tabs (Zero Background AI)"] --> B["Local 350-Rule Cache (Pinned + Learned)"]
-    B -- "All Match (0 ms)" --> E["Variant A1 Tree + Live Status Strip"]
-    B -- "Unmatched or + Intents" --> C["Single-Call Gemini 4 Helium (MINIMAL) or Local Fallback"]
+    A["Open Tabs or Bookmarks"] --> B["4-Tier Precedence + Scoped Multi-Topic Rules"]
+    B -- "All Match (0 ms)" --> E["Adaptive Tree (Max Depth + Min-3 Floor)"]
+    B -- "Unmatched or + Intents" --> C["Batched Gemini 4 Helium (MINIMAL) or Local Fallback"]
     C --> E
+    E -- "Stage 1 Overflow (9+ Live / 12+ BM)" --> F["Internal Layer-2+ Subgroups"]
+    E -- "Stage 2 Durable + Multi-Session" --> G["Calm CR2023 Category Split Suggestion (<= 12 Live Cap)"]
 ```
 
-No cloud AI requests fire during normal browsing; pinned **Always Open Here** rules route tabs in `0 ms`, and standard **Organize** skips Gemini when all tabs match pinned or high-confidence rules while keeping pinned, audible, and **Protected Domains** tabs untouched.
+No cloud AI requests fire during normal browsing; pinned and scoped **`Always Open Here`** rules route tabs in `0 ms`, and standard **Organize** skips Gemini when all eligible tabs already match high-confidence rules while keeping pinned, audible, and **Protected Domains** tabs untouched.
 
-### 2. Window Rehydration, Bookmark Parking & On-Demand Mobile Bridge
+### 2. Zero-Creep Tuning, Bookmarks View & Mobile Bridge
 
 ```mermaid
 flowchart LR
-    A["Live Virtual Tree"] --> B["Window Fingerprints (Restart Rehydration + Recently Closed)"]
-    A --> C["Save and Close -> Chrome Bookmarks -> Restore and clear"]
-    A --> D["Hover Send to Mobile -> Collapsed Native Group (Android Sync)"]
-    D --> E["Dissolve While Open (Zero Zombie Chips)"]
+    T["Tune from My Browser (Bookmarks + Tabs + Tab Groups + Opt-In 30d History Revoked Immediately)"] --> V["Scoped Taxonomy + Starter Rules"]
+    V --> L["Live Tabs & Four-Section Bookmarks View (Reorganize ▾)"]
+    L --> C["Save and Close -> TMTO Saved -> Direct Restore"]
+    L --> M["Send to Mobile -> Collapsed Native Group -> Dissolve While Open"]
 ```
 
 ### 3. Zero-OAuth Per-Device Sync
 
 ```mermaid
 flowchart LR
-    A["Workstation (Device Label + 350 Rules)"] --> B["Chrome Storage Sync + Bookmarks"]
+    A["Workstation (Device Label + 350 Rules + Scoped Taxonomy)"] --> B["Chrome Storage Sync + Bookmarks"]
     B --> C["Travel Laptop: Other windows and devices"]
     C --> D["Click Window N to Focus or Cherry-Pick Selected Tabs"]
 ```
@@ -88,10 +95,11 @@ flowchart LR
 
 | Area | Commitment |
 | --- | --- |
-| **Primary UI** | **TMTO - Tab Manager** Left Side Panel (`Alt+Shift+G`), `42px` header (4-option `Organize` menu + search overlay), Variant A1 Balanced `25%` pills, drag reorder with Undo, single-header `Settings \| Activity` switcher, live bottom status strip |
-| **Daily AI Cost** | Zero cloud AI tokens during browsing; 0ms pinned & high-confidence rule matching first; single-call `Organize + Intents` via Gemini 4 **Helium** (`gemini-4-helium`) only for unmatched tabs |
-| **Sync & Persistence** | Zero-OAuth per-device sync via `chrome.storage.sync` (device snapshots + 350-rule shards) and Chrome Bookmarks; local window fingerprints for 0ms restart rehydration; API keys stay local-only |
-| **Resilience** | **Undo** reopen ring; **Recently Closed Windows** archive; pinned, audible, and protected tabs untouched; offline or quota fallback preserves all open tabs |
+| **Primary UI** | **TMTO - Tab Manager** Left Side Panel (`Alt+Shift+G`), `42px` header (`Organize` 4-option menu, independent Search, Bookmarks View with **Return to Live Tabs** + static-caret **`Reorganize ▾`**), Variant A1 `25%` pills, `26px` compact rows, single-header `Settings \| Activity` switcher, live bottom status strip |
+| **Taxonomy & Hierarchy** | 8 starter categories (`Entertainment` migrated from `Media`), per-category **`Tabs` / `Bookmarks`** scope toggles, adaptive **Subcategory / Purpose / Intent** lenses with **`Max Depth`** (`1\|2` live, `1\|2\|3` bookmarks) & **Min-3 subgroup floor**, and **Three-Part Category Split Guardrail** (`<= 12` Live Tabs cap) |
+| **Daily AI Cost & Onboarding** | Zero cloud AI tokens during browsing; 0ms 4-tier local precedence (`Multi-Topic Sites` scoped rules first); single-call Gemini 4 **Helium** (`gemini-4-helium`) only for unmatched items; zero-permission **`Tune from My Browser`** scan (opt-in 30-day History revoked immediately); offline `LanguageModel` reserved for **Wave 8 (`v0.8.0`)** |
+| **Sync & Persistence** | Zero-OAuth per-device sync via `chrome.storage.sync` (device snapshots, scoped categories, 350-rule shards) and Chrome Bookmarks; local window fingerprints for 0ms restart rehydration; API keys stay local-only |
+| **Resilience** | 5-step **Undo** reopen ring across Live Tabs & Bookmarks; **Recently Closed Windows** archive; rolling 2-backup `TMTO Backups` retention; pinned, audible, and protected tabs untouched |
 | **Engineering Budget** | WXT + plain TypeScript; zero Vue, zero WebLLM; every source file `<= 500 lines` |
 
 ## Documentation Index

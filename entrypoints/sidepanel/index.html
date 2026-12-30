@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="./bookmarks.css" />
     <link rel="stylesheet" href="./reorgSheet.css" />
     <link rel="stylesheet" href="./wave6.css" />
+    <link rel="stylesheet" href="./wave7.css" />
   </head>
   <body>
     <div class="panel-shell">
@@ -16,7 +17,7 @@
         <div class="top-left">
           <button type="button" id="btn-bookmarks-back" class="icon-btn" aria-label="Return to Live Tabs" title="Return to Live Tabs" hidden></button>
           <span id="bookmarks-org-slot" class="bookmarks-org-slot" hidden>
-            <button type="button" id="btn-bm-reorg" class="btn-tonal-pill bm-reorg-btn" aria-expanded="false" aria-controls="reorg-sheet" aria-haspopup="region">Reorganize <span class="bm-reorg-caret" aria-hidden="true"></span></button>
+            <button type="button" id="btn-bm-reorg" class="btn-tonal-pill bm-reorg-btn" aria-expanded="false" aria-controls="reorg-sheet" aria-haspopup="region">Reorganize <span class="bm-reorg-caret" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5"/></svg></span></button>
           </span>
           <div class="split-btn">
             <button id="btn-organize-primary" type="button" class="btn-tonal-pill split-main">Organize</button>
@@ -49,6 +50,8 @@
         <button id="btn-ungroup-native" type="button" class="btn-pill">Ungroup Native Strip</button>
       </div>
       <div id="graduation-banner" class="graduation-banner" role="region" aria-label="Rule suggestion" hidden></div>
+      <div id="split-suggestion-banner" class="split-suggestion-banner" role="status" aria-live="polite" hidden></div>
+      <div id="onboarding-first-run-banner" class="onboarding-banner" role="status" aria-live="polite" hidden></div>
       <main id="view-tree" class="tree-view" aria-label="Window tabs">
         <div id="tree-container" class="tree-container"></div>
         <div id="empty-window-state" class="empty-state" hidden>
@@ -114,10 +117,12 @@
                   <span id="categories-count-badge" class="count-pill"></span>
                 </div>
                 <div class="section-head-actions">
+                  <button type="button" id="btn-tune-categories" class="btn-secondary-sm">Tune from My Browser</button>
                   <button id="btn-add-category" type="button" class="btn-text">+ Add</button>
                   <button id="btn-reset-defaults" type="button" class="btn-text">Reset</button>
                 </div>
               </div>
+              <div id="onboarding-tuner-slot" class="onboarding-tuner-slot" hidden></div>
               <div id="add-category-slot" class="inline-slot" hidden></div>
               <div id="reset-confirm-bar" class="confirm-bar" role="alertdialog" aria-label="Confirm reset defaults" hidden>
                 <span class="confirm-text">Reset categories to defaults?</span>
@@ -127,6 +132,7 @@
                 </div>
               </div>
               <div id="categories-list" class="settings-list"></div>
+              <div id="hierarchy-prefs-slot" class="hierarchy-prefs-slot"></div>
             </section>
             <section class="settings-section" aria-labelledby="heading-domain-rules">
               <div class="section-head">

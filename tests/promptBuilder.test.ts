@@ -146,7 +146,7 @@ describe('validateGroupPlan', () => {
         groups: [
           { categoryKey: 'productivity', title: 'Invented Under Category', isStandingBase: true, purposeNote: 'Canonicalized', tabIndices: [0] },
           { categoryKey: 'invented-short', title: 'A', isStandingBase: false, purposeNote: 'Too short title', tabIndices: [1, 2] },
-          { categoryKey: 'invented-long', title: longTitle, isStandingBase: false, purposeNote: longNote, tabIndices: [3, 4] },
+          { categoryKey: 'invented-long', title: longTitle, isStandingBase: false, purposeNote: longNote, tabIndices: [3, 4, 5] },
         ],
       },
       input,
@@ -201,7 +201,7 @@ describe('validateGroupPlan', () => {
       flexibleInput,
     );
     const flexibleTitles = flexiblePlan.groups.map((g) => g.title);
-    expect(flexibleTitles).toContain('Delta Small');
+    expect(flexibleTitles).not.toContain('Delta Small');
     expect(flexibleTitles).not.toContain('Single Tab');
   });
 });

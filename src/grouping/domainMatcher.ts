@@ -1,10 +1,12 @@
-import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN } from '../config/constants';
+import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN, WAVE7_HIERARCHY } from '../config/constants';
 import type {
   CategoryEntry, EligibleTabInfo, GroupPlanInput, GroupProposal, GroupingPlan, ScopeMode,
 } from '../models/types';
+import { resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { slugifyCategoryKey } from '../utils/urlUtils';
 import { truncateAtWordBoundary, validateGroupPlan } from '../ai/promptBuilder';
 import { isAuthSink, isChameleonHub, isNeutralLaunchpad } from './chameleonHubs';
+import { isJunkSubgroupLabel } from './hierarchyPolicy';
 
 export interface BuiltinCategoryRule {
   domains: readonly string[];
@@ -80,7 +82,7 @@ const BUILTIN_RULE_SPECS: ReadonlyArray<readonly [string, readonly string[], rea
     ['article', 'wiki', 'guide', 'tutorial', 'recipe', 'research', 'paper', 'news', 'essay', 'how to', 'reference'],
   ],
   [
-    'media',
+    'entertainment',
     [
       'youtube.com', 'netflix.com', 'twitch.tv', 'spotify.com', 'soundcloud.com', 'disneyplus.com', 'hulu.com',
       'max.com', 'plex.tv', 'espn.com', 'imdb.com',
@@ -202,7 +204,7 @@ function scoreCategoryForTab(
   const userKeywordHits = countKeywordHits(haystack, cat.keywords);
   if (userKeywordHits > 0) return { categoryKey: cat.categoryKey, source: 'user-keyword', score: 50 + userKeywordHits * 5 };
 
-  const builtin = BUILTIN_FALLBACK_RULES[cat.categoryKey];
+  const builtin = BUILTIN_FALLBACK_RULES[resolveCategoryKeyAlias(cat.categoryKey).toLowerCase()];
   if (!builtin) return null;
 
   const builtinDomainLen = longestDomainMatch(tab.subdomainHost, tab.pathStem, builtin.domains);
@@ -361,7 +363,7 @@ export function buildLocalGroupPlan(
   });
 
   if (input.freedomMode !== 'strict') {
-    const minClusterSize = input.freedomMode === 'balanced' ? 3 : 2;
+    const minClusterSize = WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR;
     const clusters = Array.from(leftoverByDomain.entries())
       .filter(([, indices]) => indices.length >= minClusterSize)
       .sort((a, b) => b[1].length - a[1].length);
@@ -369,7 +371,7 @@ export function buildLocalGroupPlan(
 
     for (const [domain, indices] of capped) {
       const title = formatDomainClusterTitle(domain);
-      if (title.length >= GROUP_TITLE_MIN_LEN) {
+      if (title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) {
         const key = slugifyCategoryKey(title);
         const note = `Grouped ${indices.length} tabs from ${domain}.`;
         for (const idx of indices) acc.add(key, title, false, note, idx);

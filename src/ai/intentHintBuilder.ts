@@ -9,6 +9,7 @@ import {
   isChameleonHub,
   isNeutralLaunchpad,
 } from '../grouping/chameleonHubs';
+import { clampMinSubgroupItems } from '../grouping/hierarchyPolicy';
 import type { Wave6ProvenanceHint } from '../models/wave6Types';
 import { scrubSecretsFromText } from '../utils/urlUtils';
 
@@ -253,9 +254,63 @@ export function deriveTetherClusterLabel(
   return matchExistingLabel('Related', existingLabels);
 }
 
+function groupTabIdsByTether(
+  tabIds: readonly number[],
+  hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+): number[][] {
+  if (!hints || hints.size === 0 || tabIds.length === 0) return [];
+  const byTether = new Map<string, number[]>();
+  const tetherOrder: string[] = [];
+  const seen = new Set<number>();
+
+  for (const tabId of tabIds) {
+    if (seen.has(tabId)) continue;
+    seen.add(tabId);
+    const tetherId = hints.get(tabId)?.tetherGroupId?.trim();
+    if (!tetherId) continue;
+    const list = byTether.get(tetherId);
+    if (list) {
+      list.push(tabId);
+    } else {
+      byTether.set(tetherId, [tabId]);
+      tetherOrder.push(tetherId);
+    }
+  }
+
+  return tetherOrder.map((id) => byTether.get(id)!).filter((group) => group.length >= 2);
+}
+
+/**
+ * Extracts tethered tab-ID pairs/groups of size `2 .. minSubgroupItems - 1` so downstream
+ * layout can keep them contiguous side-by-side without materializing a 2-tab subgroup header.
+ */
+export function extractContiguousTetherPairs(
+  hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+  minSubgroupItems?: number,
+): number[][];
+export function extractContiguousTetherPairs(
+  hints: ReadonlyMap<number, Wave6ProvenanceHint> | undefined,
+  eligibleTabIds: readonly number[] | undefined,
+  minSubgroupItems?: number,
+): number[][];
+export function extractContiguousTetherPairs(
+  hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+  eligibleTabIdsOrMin?: readonly number[] | number,
+  minSubgroupItems?: number,
+): number[][] {
+  if (!hints || hints.size === 0) return [];
+  const hasTabIds = Array.isArray(eligibleTabIdsOrMin);
+  const floor = clampMinSubgroupItems(
+    typeof eligibleTabIdsOrMin === 'number' ? eligibleTabIdsOrMin : minSubgroupItems,
+  );
+  const tabIds = hasTabIds ? eligibleTabIdsOrMin : Array.from(hints.keys());
+  return groupTabIdsByTether(tabIds, hints).filter((group) => group.length >= 2 && group.length < floor);
+}
+
 /**
  * Pre-clusters bucket tabs that share a non-empty `hint.tetherGroupId` (size >= 2),
- * leaving all non-tethered tabs and cold Chameleon Hub siblings in `unclustered`.
+ * identifying `tetherPairs` (`2 .. minSubgroupItems - 1`) for contiguous ordering while leaving
+ * all non-tethered tabs and cold Chameleon Hub siblings in `unclustered`.
  */
 export function buildTetheredLocalIntentClusters<
   T extends { tabId: number; url: string; title: string },
@@ -264,33 +319,29 @@ export function buildTetheredLocalIntentClusters<
   hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
   existingSubgroupLabels?: readonly string[],
   customHubs?: readonly string[],
-): { clusters: Array<{ label: string; tabIds: number[] }>; unclustered: T[] } {
-  const byTether = new Map<string, T[]>();
-  const tetherOrder: string[] = [];
+  minSubgroupItems?: number,
+): { clusters: Array<{ label: string; tabIds: number[] }>; unclustered: T[]; tetherPairs: number[][] } {
+  const floor = clampMinSubgroupItems(minSubgroupItems);
+  const tabById = new Map<number, T>();
+  for (const tab of bucketTabs) tabById.set(tab.tabId, tab);
 
-  for (const tab of bucketTabs) {
-    const tetherId = hints?.get(tab.tabId)?.tetherGroupId?.trim();
-    if (!tetherId) continue;
-    const list = byTether.get(tetherId);
-    if (list) {
-      list.push(tab);
-    } else {
-      byTether.set(tetherId, [tab]);
-      tetherOrder.push(tetherId);
-    }
-  }
-
+  const tetherGroups = groupTabIdsByTether(
+    bucketTabs.map((tab) => tab.tabId),
+    hints,
+  );
   const clusteredTabIds = new Set<number>();
   const clusters: Array<{ label: string; tabIds: number[] }> = [];
-  for (const tetherId of tetherOrder) {
-    const groupTabs = byTether.get(tetherId);
-    if (!groupTabs || groupTabs.length < 2) continue;
-    const tabIds = groupTabs.map((tab) => tab.tabId);
+  const tetherPairs: number[][] = [];
+
+  for (const tabIds of tetherGroups) {
+    const groupTabs = tabIds.map((id) => tabById.get(id)!).filter(Boolean);
+    if (groupTabs.length < 2) continue;
     for (const id of tabIds) clusteredTabIds.add(id);
+    if (groupTabs.length < floor) tetherPairs.push(tabIds);
     const label = deriveTetherClusterLabel(groupTabs, hints, tabIds, existingSubgroupLabels, customHubs);
     clusters.push({ label, tabIds });
   }
 
   const unclustered = bucketTabs.filter((tab) => !clusteredTabIds.has(tab.tabId));
-  return { clusters, unclustered };
+  return { clusters, unclustered, tetherPairs };
 }

@@ -13,6 +13,9 @@ import type {
 import type { AnyRuleTuple } from '../models/wave6Types';
 import { isPlainObject, parseEnvelope } from './envelope';
 import { utf8ByteLength } from './syncStore';
+import { getScopedCategoryKeys, resolveCategoryKeyAlias } from './taxonomyMigration';
+
+export { getScopedCategoryKeys } from './taxonomyMigration';
 
 const DOMAIN_MAX_LEN = 120;
 const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -47,14 +50,15 @@ const chunkKeyValueSize = (key: string, value: unknown): number => utf8ByteLengt
 const isRulesSyncKey = (key: string): boolean => key === STORAGE_KEYS.sync.rulesMeta || key.startsWith(STORAGE_KEYS.sync.rulesChunkPrefix);
 const defaultEnvelope = (nowMs: number = Date.now()): StoredRulesEnvelope => ({ schemaVersion: SCHEMA_VERSION, updatedAt: new Date(nowMs).toISOString(), rules: [] });
 const isHostTuple = (t: AnyRuleTuple): t is DomainRuleTuple => t.length === 5;
-const tupleToRule = (t: DomainRuleTuple): DomainRule => ({ domain: t[0], categoryKey: t[1], hitCount: t[2], lastUsedEpochMin: t[3], pinned: t[4] === 1 });
+const tupleToRule = (t: DomainRuleTuple): DomainRule => ({ domain: t[0], categoryKey: resolveCategoryKeyAlias(t[1]), hitCount: t[2], lastUsedEpochMin: t[3], pinned: t[4] === 1 });
 const ruleToTuple = (r: DomainRule): DomainRuleTuple => [r.domain, r.categoryKey, r.hitCount, r.lastUsedEpochMin, r.pinned ? 1 : 0];
 
-/** Returns the set of enabled category keys in `taxonomy`. */
-export function getEnabledCategoryKeys(taxonomy: TaxonomyEnvelope): Set<string> {
-  const keys = new Set<string>();
-  for (const cat of taxonomy.categories) if (cat.enabled && typeof cat.categoryKey === 'string' && cat.categoryKey.length > 0) keys.add(cat.categoryKey);
-  return keys;
+/** Returns the set of enabled canonical category keys in `taxonomy` for `scope` (default `'any'`). */
+export function getEnabledCategoryKeys(
+  taxonomy: TaxonomyEnvelope,
+  scope: 'tabs' | 'bookmarks' | 'any' = 'any',
+): Set<string> {
+  return getScopedCategoryKeys(taxonomy, scope);
 }
 
 function finalizeHost(rawHost: string): string | null {
@@ -218,18 +222,20 @@ export async function getDomainRulesEnvelope(): Promise<DomainRulesEnvelope> {
   return { ...envelope, rules: envelope.rules.filter(isHostTuple) };
 }
 
-/** Lists hydrated host domain rules, optionally filtered to enabled categories in `taxonomy`. */
-export async function listDomainRules(taxonomy?: TaxonomyEnvelope): Promise<DomainRule[]> {
+/** Lists hydrated host domain rules, optionally filtered to enabled categories in `taxonomy` and `scope`. */
+export async function listDomainRules(
+  taxonomy?: TaxonomyEnvelope, scope: 'tabs' | 'bookmarks' | 'any' = 'any',
+): Promise<DomainRule[]> {
   const envelope = await readEnvelopeUnlocked();
-  const validKeys = taxonomy ? getEnabledCategoryKeys(taxonomy) : null;
+  const validKeys = taxonomy ? getScopedCategoryKeys(taxonomy, scope) : null;
   return sortTuplesByPriority(envelope.rules.filter(isHostTuple))
     .filter(isHostTuple).map(tupleToRule).filter((r) => !validKeys || validKeys.has(r.categoryKey));
 }
 
 /** Returns UI summary stats and sync shard byte usage across all stored host and scoped rules. */
 export async function getDomainRulesSummary(taxonomy?: TaxonomyEnvelope): Promise<DomainRulesSummary> {
-  const validKeys = taxonomy ? getEnabledCategoryKeys(taxonomy) : null;
-  const allTuples = (await readDomainRulesRaw()).filter((t) => !validKeys || validKeys.has(t[1]));
+  const validKeys = taxonomy ? getScopedCategoryKeys(taxonomy, 'any') : null;
+  const allTuples = (await readDomainRulesRaw()).filter((t) => !validKeys || validKeys.has(resolveCategoryKeyAlias(t[1])));
   const rules = sortTuplesByPriority(allTuples.filter(isHostTuple)).filter(isHostTuple).map(tupleToRule);
   const packed = packDomainRuleShards(allTuples);
   const pinnedCount = allTuples.filter((t) => t[4] === 1).length;
@@ -249,7 +255,8 @@ export async function pinDomainRule(
 ): Promise<DomainRulePinResult> {
   const domain = normalizeRuleDomain(urlOrDomain);
   if (!domain) throw new Error('Invalid URL or domain for domain rule.');
-  if (!getEnabledCategoryKeys(taxonomy).has(categoryKey)) throw new Error(`Category "${categoryKey}" is not an enabled taxonomy category.`);
+  const resolvedCategoryKey = resolveCategoryKeyAlias(categoryKey);
+  if (!getScopedCategoryKeys(taxonomy, 'any').has(resolvedCategoryKey)) throw new Error(`Category "${categoryKey}" is not an enabled taxonomy category.`);
   const nowEpochMin = toEpochMin(nowMs);
   const outcome = await runRulesOp<DomainRulePinResult>(async () => {
     const envelope = await readEnvelopeUnlocked();
@@ -258,7 +265,7 @@ export async function pinDomainRule(
     if ((!existing || existing[4] === 0) && envelope.rules.filter((t) => t[4] === 1).length >= DOMAIN_RULES_MAX) {
       return { ok: false, capped: true, error: PIN_CAPPED_ERROR };
     }
-    const updated: DomainRuleTuple = [domain, categoryKey, existing ? Math.max(1, existing[2]) : 1, nowEpochMin, 1];
+    const updated: DomainRuleTuple = [domain, resolvedCategoryKey, existing ? Math.max(1, existing[2]) : 1, nowEpochMin, 1];
     const nextList = [...envelope.rules];
     if (existingIdx >= 0) nextList[existingIdx] = updated; else nextList.push(updated);
     const { kept, evictedDomains } = evictToCap(nextList, DOMAIN_RULES_MAX, nowEpochMin);
@@ -297,22 +304,24 @@ export async function recordDomainLearn(
   taxonomy: TaxonomyEnvelope, nowMs: number = Date.now(), customHubs?: readonly string[],
 ): Promise<number> {
   if (entries.length === 0) return 0;
-  const validKeys = getEnabledCategoryKeys(taxonomy);
+  const validKeys = getScopedCategoryKeys(taxonomy, 'tabs');
   const hubs = customHubs ?? await readCustomHubsSafe();
   return mutateDomainRulesRaw((tuples, nowEpochMin) => {
     const byKey = new Map<string, AnyRuleTuple>(tuples.map((t) => [getRuleIdentityKey(t), t]));
     let count = 0;
     for (const entry of entries) {
-      if (!validKeys.has(entry.categoryKey)) continue;
+      const resolvedKey = resolveCategoryKeyAlias(entry.categoryKey);
+      if (!validKeys.has(resolvedKey)) continue;
       if (isChameleonHub(entry.urlOrDomain, hubs) || isNeutralLaunchpad(entry.urlOrDomain) || isAuthSink(entry.urlOrDomain)) continue;
       const domain = normalizeRuleDomain(entry.urlOrDomain);
       if (!domain) continue;
       const key = `host::${domain}`;
       const existing = byKey.get(key);
-      if (existing && existing[4] === 1 && existing[1] !== entry.categoryKey) continue;
-      const prevHits = !existing || (existing[4] === 0 && existing[1] !== entry.categoryKey) ? 0 : existing[2];
+      const existingCat = existing ? resolveCategoryKeyAlias(existing[1]) : null;
+      if (existing && existing[4] === 1 && existingCat !== resolvedKey) continue;
+      const prevHits = !existing || (existing[4] === 0 && existingCat !== resolvedKey) ? 0 : existing[2];
       const nextHits = entry.source === 'drag' ? Math.max(prevHits + 1, 2) : prevHits + 1;
-      byKey.set(key, [domain, existing?.[4] === 1 ? existing[1] : entry.categoryKey, nextHits, nowEpochMin, existing?.[4] ?? 0]);
+      byKey.set(key, [domain, existing?.[4] === 1 ? existingCat! : resolvedKey, nextHits, nowEpochMin, existing?.[4] ?? 0]);
       count += 1;
     }
     return count === 0 ? { result: 0 } : { next: Array.from(byKey.values()), sync: 'schedule', result: count };
@@ -326,11 +335,13 @@ export function matchDomainRuleSync(
 ): DomainRuleMatch | null {
   const domain = normalizeRuleDomain(url);
   if (!domain) return null;
-  const validKeys = !validKeysOrTaxonomy ? null : 'categories' in validKeysOrTaxonomy ? getEnabledCategoryKeys(validKeysOrTaxonomy) : validKeysOrTaxonomy;
+  const validKeys = !validKeysOrTaxonomy ? null : 'categories' in validKeysOrTaxonomy ? getScopedCategoryKeys(validKeysOrTaxonomy, 'tabs') : validKeysOrTaxonomy;
   const minHits = typeof minHitsOrCustomHubs === 'number' ? minHitsOrCustomHubs : 2;
   const hubs = Array.isArray(minHitsOrCustomHubs) ? minHitsOrCustomHubs : customHubs;
-  const rule = rules.find((r) => r.domain === domain && (!validKeys || validKeys.has(r.categoryKey)));
-  if (!rule || (!rule.pinned && isChameleonHub(url, hubs))) return null;
+  const rawRule = rules.find((r) => r.domain === domain && (!validKeys || validKeys.has(resolveCategoryKeyAlias(r.categoryKey)) || validKeys.has(r.categoryKey)));
+  if (!rawRule || (!rawRule.pinned && isChameleonHub(url, hubs))) return null;
+  const resolvedKey = resolveCategoryKeyAlias(rawRule.categoryKey);
+  const rule = resolvedKey === rawRule.categoryKey ? rawRule : { ...rawRule, categoryKey: resolvedKey };
   return { rule, confidence: rule.pinned ? 'pinned' : rule.hitCount >= minHits ? 'high' : 'learned' };
 }
 
@@ -338,8 +349,8 @@ export function matchDomainRuleSync(
 export async function matchDomainRule(
   url: string, taxonomy: TaxonomyEnvelope, options?: { minConfidenceHits?: number },
 ): Promise<DomainRuleMatch | null> {
-  const [rules, customHubs] = await Promise.all([listDomainRules(taxonomy), readCustomHubsSafe()]);
-  return matchDomainRuleSync(url, rules, getEnabledCategoryKeys(taxonomy), options?.minConfidenceHits ?? 2, customHubs);
+  const [rules, customHubs] = await Promise.all([listDomainRules(taxonomy, 'tabs'), readCustomHubsSafe()]);
+  return matchDomainRuleSync(url, rules, getScopedCategoryKeys(taxonomy, 'tabs'), options?.minConfidenceHits ?? 2, customHubs);
 }
 
 /**

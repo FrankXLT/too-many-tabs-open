@@ -203,6 +203,8 @@ describe('organizePipeline', () => {
       makeTab(22, 'https://solar.example.com/mppt', { index: 2, title: 'MPPT Charge Controller' }),
       makeTab(23, 'https://displays.example.com/oled', { index: 3, title: '32in OLED Monitor' }),
       makeTab(24, 'https://displays.example.com/arm', { index: 4, title: 'Monitor Arm' }),
+      makeTab(25, 'https://solar.example.com/battery', { index: 5, title: 'LiFePO4 Battery' }),
+      makeTab(26, 'https://displays.example.com/stand', { index: 6, title: 'Desk Riser' }),
     ]);
     const taxonomy = await getTaxonomy();
     await pinDomainRule('github.com', 'productivity', taxonomy);
@@ -219,8 +221,8 @@ describe('organizePipeline', () => {
             target: 'shopping',
             tabs: [],
             intents: [
-              { label: 'Solar Setup', tabs: [2, 3] },
-              { label: 'Desk Displays', tabs: [4, 5] },
+              { label: 'Solar Setup', tabs: [2, 3, 6] },
+              { label: 'Desk Displays', tabs: [4, 5, 7] },
             ],
           },
         ],
@@ -237,7 +239,7 @@ describe('organizePipeline', () => {
     expect(phases).toEqual(['local_rules', 'sending', 'waiting', 'complete']);
     expect(res.engine).toBe('ai');
     expect(res.modelUsed).toBe('gemini-4-helium');
-    expect(res.metrics).toMatchObject({ localCount: 1, aiCount: 4, modelId: 'gemini-4-helium', mode: 'group_and_split' });
+    expect(res.metrics).toMatchObject({ localCount: 1, aiCount: 6, modelId: 'gemini-4-helium', mode: 'group_and_split' });
 
     const win = (await getVirtualTree()).windows['1']!;
     expect(Object.values(win.subgroups).map((s) => s.title).sort()).toEqual(['Desk Displays', 'Solar Setup']);
@@ -266,12 +268,13 @@ describe('organizePipeline', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(skipped.metrics).toMatchObject({ geminiMs: 0, modelId: 'local-rules', mode: 'group_and_split' });
 
-    // Offline fallback (no API key) with >=4 tabs in one category and >=2 sharing a registrable domain
+    // Offline fallback (no API key) with >=4 tabs in one category and >=3 sharing a registrable domain
     setupChromeEnv([
       makeTab(40, 'https://solar.org/1', { index: 0, title: 'Solar 1' }),
       makeTab(41, 'https://solar.org/2', { index: 1, title: 'Solar 2' }),
-      makeTab(42, 'https://alpha.org/x', { index: 2, title: 'Alpha X' }),
-      makeTab(43, 'https://beta.org/y', { index: 3, title: 'Beta Y' }),
+      makeTab(42, 'https://solar.org/3', { index: 2, title: 'Solar 3' }),
+      makeTab(43, 'https://alpha.org/x', { index: 3, title: 'Alpha X' }),
+      makeTab(44, 'https://alpha.org/y', { index: 4, title: 'Alpha Y' }),
     ]);
     const offline = await organizeWithPipeline({ scopeMode: 'clean_window', freedomMode: 'balanced', activeWindowId: 1, withIntents: true });
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -280,6 +283,9 @@ describe('organizePipeline', () => {
     expect(offline.metrics).toMatchObject({ geminiMs: 0, modelId: 'local-rules', mode: 'group_and_split' });
     const win = (await getVirtualTree()).windows['1']!;
     expect(Object.values(win.subgroups).some((s) => s.title === 'Solar' && s.origin === 'local')).toBe(true);
+    expect(Object.values(win.subgroups).some((s) => s.title === 'Alpha')).toBe(false);
+    expect(win.assignments['43']?.subgroupId).toBeNull();
+    expect(win.assignments['44']?.subgroupId).toBeNull();
   });
 
   it('4b. Organize + Intents runs Gemini once for >=4 matched local tabs and scrubs secret on error fallback', async () => {
@@ -354,6 +360,7 @@ describe('organizePipeline', () => {
     setupChromeEnv([
       makeTab(70, 'https://auth.example.com/1', { index: 0, title: `Token ${apiKey}` }),
       makeTab(71, 'https://auth.example.com/2', { index: 1, title: `Session ${jwt}` }),
+      makeTab(72, 'https://auth.example.com/3', { index: 2, title: 'Auth Docs' }),
     ]);
     await saveSecrets({ geminiApiKey: 'AIzaTestCombinedSecret012345678', geminiModel: 'gemini-4-helium' });
 
@@ -365,7 +372,7 @@ describe('organizePipeline', () => {
       expect(payload.tabs[0].title).toBe('Token redacted');
       expect(payload.tabs[1].title).toBe('Session redacted');
       return geminiJsonResponse({
-        groups: [{ target: 'productivity', tabs: [], intents: [{ label: `Key ${apiKey} ${jwt}`, tabs: [1, 2] }] }],
+        groups: [{ target: 'productivity', tabs: [], intents: [{ label: `Key ${apiKey} ${jwt}`, tabs: [1, 2, 3] }] }],
       });
     });
     vi.stubGlobal('fetch', fetchMock);

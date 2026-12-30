@@ -242,10 +242,11 @@ describe('buildLocalGroupPlan', () => {
     expect(plan.groups.every((g) => !g.isStandingBase)).toBe(true);
   });
 
-  it('creates invented clusters of >= 2 tabs in flexible mode without singletons', () => {
+  it('creates invented clusters of >= 3 tabs in flexible mode while leaving 2-tab and singleton clusters unclustered', () => {
     const categories = makeEnabledCategories();
     const tabs = makeClusterTabs();
     const plan = buildLocalGroupPlan(makePlanInput(tabs, categories, { freedomMode: 'flexible' }), tabs, categories);
-    expect(plan.groups.map((g) => g.title)).toEqual(['Alpha', 'Bravo', 'Charlie', 'Delta']);
+    expect(plan.groups.map((g) => g.title)).toEqual(['Alpha', 'Bravo', 'Charlie']);
+    expect(plan.groups.flatMap((g) => g.tabIndices)).not.toContain(10);
   });
 });

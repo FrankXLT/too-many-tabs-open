@@ -17,6 +17,7 @@ import { createViewRouter, type ViewRouter } from './viewRouter';
 import { buildWave3Callbacks, wireOrganizeMenu, type OrganizeSelection, type Wave3Callbacks } from './wave3Menu';
 import { createWave5Controller, type Wave5Controller } from './wave5Wiring';
 import { createWave6Controller, type Wave6Controller } from './wave6Wiring';
+import { createWave7Controller, type Wave7Controller } from './wave7Wiring';
 
 const TOAST_DISMISS_MS = 6_000;
 const LIVE_DEBOUNCE_MS = 120;
@@ -47,7 +48,8 @@ function queryElements() {
     statusFooterLabel: reqEl('status-footer-label'), statusFooterTimer: reqEl('status-footer-timer'),
     viewSettings: reqEl('view-settings'), btnSettingsBack: btn('btn-settings-back'),
     bookmarksOrgSlot: sel('#bookmarks-org-slot'), btnBmReorg: btn('btn-bm-reorg'), reorgSheet: reqEl('reorg-sheet'),
-    proposalBar: div('proposal-bar'), graduationBanner: div('graduation-banner'),
+    proposalBar: div('proposal-bar'), graduationBanner: div('graduation-banner'), splitBannerEl: div('split-suggestion-banner'),
+    firstRunBannerEl: div('onboarding-first-run-banner'), tunerSlotEl: div('onboarding-tuner-slot'), tuneBtnEl: btn('btn-tune-categories'), hierarchySlotEl: div('hierarchy-prefs-slot'),
   };
 }
 
@@ -61,7 +63,7 @@ interface PanelCtx {
   bookmarksViewState: BookmarksViewState; viewRouter: ViewRouter;
   searchCtrl: { open: () => void; close: (clear: boolean, restoreFocus: boolean) => void };
   treeCb: TreeCallbacks; csCb: CrossSourceCallbacks; bmCb: BookmarksViewCallbacks;
-  wave3: Wave3Callbacks; wave5: Wave5Controller; wave6: Wave6Controller;
+  wave3: Wave3Callbacks; wave5: Wave5Controller; wave6: Wave6Controller; wave7: Wave7Controller;
 }
 
 function injectStaticIcons(el: PanelElements): void {
@@ -135,7 +137,7 @@ function renderAll(ctx: PanelCtx, data: PanelData): void {
   ctx.el.nativeGroupsBanner.hidden = !data.hasNativeGroups;
   ctx.statusFooter.update(data.activeRun);
   renderTreeAndRollup(ctx, data); renderBookmarksPanel(ctx, data);
-  ctx.wave6.renderBanner(data);
+  ctx.wave6.renderBanner(data); ctx.wave7.renderFromSnapshot(data.wave7);
   if (ctx.el.rollupBar.hidden !== wasRollupHidden) updateRollupOffset(ctx.el);
   ctx.settingsCtrl.syncFromData(data);
 }
@@ -399,7 +401,7 @@ function bindControlsAndShortcuts(ctx: PanelCtx): void {
     if (!(ev.relatedTarget instanceof Node && el.undoToast.contains(ev.relatedTarget)) && !el.undoToast.matches(':hover')) ctx.toastTimer.resume();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { ctx.viewRouter.handleEscape(e); return; }
+    if (e.key === 'Escape') { if (ctx.wave7.handleEscape()) { e.preventDefault(); return; } ctx.viewRouter.handleEscape(e); return; }
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
     if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
     e.preventDefault(); void handleUndo(ctx);
@@ -436,7 +438,7 @@ async function init(): Promise<void> {
     renderOptions: { searchQuery: '', expandedCrossSource: new Set(), selectedCheckboxes: new Map(), busyCategoryKey: null },
     bookmarksViewState: createBookmarksViewState(), viewRouter: {} as ViewRouter, searchCtrl: { open: () => undefined, close: () => undefined },
     treeCb: {} as TreeCallbacks, csCb: {} as CrossSourceCallbacks, bmCb: {} as BookmarksViewCallbacks,
-    wave3: {} as Wave3Callbacks, wave5: {} as Wave5Controller, wave6: {} as Wave6Controller,
+    wave3: {} as Wave3Callbacks, wave5: {} as Wave5Controller, wave6: {} as Wave6Controller, wave7: {} as Wave7Controller,
   };
   ctx.viewRouter = createViewRouter({
     shell: el.panelShell, btnBookmarks: el.btnBookmarks, btnBookmarksBack: el.btnBookmarksBack, btnSettings: el.btnSettings,
@@ -456,36 +458,32 @@ async function init(): Promise<void> {
     hasOpenBookmarkPicker: () => hasOpenBookmarkPicker(ctx.bookmarksViewState), closeBookmarkPicker: () => { if (closeBookmarkPicker(ctx.bookmarksViewState) && ctx.latestData) renderBookmarksPanel(ctx, ctx.latestData); },
     hasOpenOrganizeMenu: () => Boolean(el.organizeMenu.matches?.(':popover-open')), closeOrganizeMenu: () => { try { el.organizeMenu.hidePopover?.(); } catch { /* popover unsupported */ } },
   });
-  ctx.wave3 = buildWave3Callbacks({
-    runBgAction: (req, fmt, onOk) => runBgAction(ctx, req, fmt, onOk),
-    withWindow: (fn) => withWin(ctx, fn), onInvalidDomain: (msg) => showToast(ctx, msg, false),
-  });
+  ctx.wave3 = buildWave3Callbacks({ runBgAction: (req, fmt, onOk) => runBgAction(ctx, req, fmt, onOk), withWindow: (fn) => withWin(ctx, fn), onInvalidDomain: (msg) => showToast(ctx, msg, false) });
   ctx.wave5 = createWave5Controller({
     btnReorg: el.btnBmReorg, reorgSheet: el.reorgSheet, proposalBar: el.proposalBar, statusFooter: el.statusFooter,
-    bookmarksViewState: ctx.bookmarksViewState, getLatestData: () => ctx.latestData,
-    isBookmarksView: () => ctx.viewRouter.getMode() === 'bookmarks',
-    onRerenderBookmarks: () => { if (ctx.latestData) renderBookmarksPanel(ctx, ctx.latestData); },
-    onRefresh: () => refresh(ctx), onToast: (msg, undo) => showToast(ctx, msg, Boolean(undo)),
-    onUpdateOffsets: () => updateRollupOffset(el),
+    bookmarksViewState: ctx.bookmarksViewState, getLatestData: () => ctx.latestData, isBookmarksView: () => ctx.viewRouter.getMode() === 'bookmarks',
+    onRerenderBookmarks: () => { if (ctx.latestData) renderBookmarksPanel(ctx, ctx.latestData); }, onRefresh: () => refresh(ctx),
+    onToast: (msg, undo) => showToast(ctx, msg, Boolean(undo)), onUpdateOffsets: () => updateRollupOffset(el),
+    onPromoteSplit: (s) => ctx.wave7.promoteSplit(s), onDismissSplit: (s) => ctx.wave7.dismissSplit(s.id),
   });
   ctx.wave5.injectIcons();
-  ctx.wave6 = createWave6Controller({
-    bannerEl: el.graduationBanner, getActiveView: () => ctx.viewRouter.getMode(), getLatestData: () => ctx.latestData,
-    runAction: sendBg, onRefresh: () => refresh(ctx), onToast: (msg) => showToast(ctx, msg, false),
-  });
+  ctx.wave6 = createWave6Controller({ bannerEl: el.graduationBanner, getActiveView: () => ctx.viewRouter.getMode(), getLatestData: () => ctx.latestData, runAction: sendBg, onRefresh: () => refresh(ctx), onToast: (msg) => showToast(ctx, msg, false) });
+  ctx.wave7 = createWave7Controller(
+    { splitBannerEl: el.splitBannerEl, firstRunBannerEl: el.firstRunBannerEl, tunerSlotEl: el.tunerSlotEl, tuneBtnEl: el.tuneBtnEl, hierarchySlotEl: el.hierarchySlotEl },
+    { onChanged: async () => { await refresh(ctx); ctx.wave5.refreshHierarchyDefaults(); }, showStatus: (msg) => showToast(ctx, msg, false), openSettingsToCategories: () => { if (ctx.viewRouter.getMode() !== 'settings') ctx.viewRouter.openSettings(); reqEl('tab-btn-settings').click(); } },
+  );
   ctx.treeCb = buildTreeCallbacks(ctx, ctx.wave3.treeWave3); ctx.csCb = buildCrossSourceCallbacks(ctx, ctx.wave3.crossSourceFocus);
   ctx.bmCb = buildBookmarksCallbacks(ctx);
   ctx.settingsCtrl.bind({
     onReload: () => refresh(ctx), onStatus: (msg) => showToast(ctx, msg, false),
     onSyncNow: async () => { await runBgAction(ctx, { type: 'tmto:syncNow' }, () => ({ message: 'Sync complete.' })); },
     onVerifyModels: async () => { await runBgAction(ctx, { type: 'tmto:verifyModels' }, () => ({ message: 'Verified Gemini 4 models.' })); },
-    onReorderCategories: (keys) => ctx.treeCb.onReorderCategories(keys), ...ctx.wave3.domainRules, wave6: ctx.wave6.callbacks,
+    onReorderCategories: (keys) => ctx.treeCb.onReorderCategories(keys), onToggleCategoryScope: (k, t, b) => { void ctx.wave7.handleCategoryScopeToggle(k, t, b); },
+    ...ctx.wave3.domainRules, wave6: ctx.wave6.callbacks,
   });
-  ctx.organizeMenu = wireOrganizeMenu({
-    primaryBtn: el.btnOrganizePrimary, caretBtn: el.btnOrganizeCaret, menu: el.organizeMenu, getSelection: () => ctx.organizeSel,
+  ctx.organizeMenu = wireOrganizeMenu({ primaryBtn: el.btnOrganizePrimary, caretBtn: el.btnOrganizeCaret, menu: el.organizeMenu, getSelection: () => ctx.organizeSel,
     onSelect: (sel) => { ctx.organizeSel = sel; void savePreferences({ scopeMode: sel.scope === 'all' ? 'clean_all_windows' : 'clean_window', organizeScopeAll: sel.scope === 'all', organizeWithIntents: sel.withIntents }).catch(() => undefined); },
-    onRun: (sel) => runOrganize(ctx, sel),
-  });
+    onRun: (sel) => runOrganize(ctx, sel) });
   bindControlsAndShortcuts(ctx); registerLiveListeners(ctx);
   if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(() => updateRollupOffset(el)); ro.observe(el.rollupBar); ro.observe(el.statusFooter); ro.observe(el.proposalBar); }
   updateRollupOffset(el);
@@ -493,6 +491,6 @@ async function init(): Promise<void> {
 }
 
 if (typeof document !== 'undefined') {
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { void init().catch(() => undefined); });
-  else void init().catch(() => undefined);
+  const boot = () => { void init().catch(() => undefined); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 }

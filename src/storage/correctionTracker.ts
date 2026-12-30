@@ -12,6 +12,7 @@ import { pinDomainRule } from './domainRuleStore';
 import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
 import { ensureDeviceInfo, getPreferences, savePreferences } from './localStore';
 import { getCustomChameleonHubs, listScopedRules, pinScopedRule } from './scopedRuleStore';
+import { isTabCategoryEnabled, resolveCategoryKeyAlias } from './taxonomyMigration';
 
 type Wave6CorrectionLedgerEnvelope = CorrectionLedgerEnvelope & {
   graduations?: Record<string, GraduationSignature>;
@@ -71,8 +72,9 @@ const runPrefsOp = <T>(fn: () => Promise<T>): Promise<T> =>
   runLockedOp(enqueuePrefsOp, STORAGE_KEYS.local.preferences, fn);
 
 function findEnabledCategory(taxonomy: TaxonomyEnvelope, categoryKey: string): CategoryEntry | null {
+  const canonicalKey = resolveCategoryKeyAlias(categoryKey).toLowerCase();
   for (const cat of taxonomy.categories) {
-    if (cat.enabled && cat.categoryKey === categoryKey) return cat;
+    if (isTabCategoryEnabled(cat) && resolveCategoryKeyAlias(cat.categoryKey).toLowerCase() === canonicalKey) return cat;
   }
   return null;
 }
@@ -239,8 +241,8 @@ export function deriveGraduationSignature(
 
   const base = {
     fromCategoryKey: fromCategoryKey ?? null,
-    toCategoryKey,
-    toCategoryLabel: targetCategory.label || toCategoryKey,
+    toCategoryKey: targetCategory.categoryKey,
+    toCategoryLabel: targetCategory.label || targetCategory.categoryKey,
     count: 0,
     lastSeenAt: '',
     dismissed: false,
@@ -252,7 +254,7 @@ export function deriveGraduationSignature(
     const candidate = extractScopedCandidate(tabUrl, tabTitle, customHubs);
     if (!candidate) return null;
     const signatureKey =
-      `scoped::${candidate.hubHost}::${candidate.scopeKind}::${candidate.scopeValue.toLowerCase()}::${toCategoryKey}`;
+      `scoped::${candidate.hubHost}::${candidate.scopeKind}::${candidate.scopeValue.toLowerCase()}::${targetCategory.categoryKey}`;
     return {
       ...base,
       signatureKey,
@@ -272,7 +274,7 @@ export function deriveGraduationSignature(
 
   return {
     ...base,
-    signatureKey: `host::${host}::${toCategoryKey}`,
+    signatureKey: `host::${host}::${targetCategory.categoryKey}`,
     isChameleonHub: false,
     hubLabel: '',
     host,
@@ -341,7 +343,7 @@ export async function recordManualDragCorrection(
       titleTokens: extractEntityTokens(tabTitle, tabUrl),
       openerQuery: '',
       fromCategoryKey: fromCategoryKey ?? '',
-      toCategoryKey,
+      toCategoryKey: derived.toCategoryKey,
       count: nextCount,
       lastSeenAt: nowIso,
       graduatedToRule,
@@ -417,7 +419,7 @@ export async function resolveGraduationAction(
         sig,
         'Failed to save scoped rule.',
         async () => {
-          const res = await pinScopedRule(sig.host, scopeKind, scopeValue, sig.toCategoryKey, taxonomy);
+          const res = await pinScopedRule(sig.host, scopeKind, scopeValue, findEnabledCategory(taxonomy, sig.toCategoryKey)?.categoryKey ?? sig.toCategoryKey, taxonomy);
           return {
             ok: res.ok,
             savedRuleLabel: res.rule?.displayLabel ?? sig.displayPattern,
@@ -438,7 +440,7 @@ export async function resolveGraduationAction(
         sig,
         'Failed to save domain rule.',
         async () => {
-          const res = await pinDomainRule(sig.host, sig.toCategoryKey, taxonomy);
+          const res = await pinDomainRule(sig.host, findEnabledCategory(taxonomy, sig.toCategoryKey)?.categoryKey ?? sig.toCategoryKey, taxonomy);
           return res.ok
             ? { ok: true, savedRuleLabel: sig.host }
             : { ok: false, savedRuleLabel: sig.host, error: res.error };
