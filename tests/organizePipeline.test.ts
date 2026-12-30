@@ -120,11 +120,12 @@ describe('organizePipeline', () => {
     const env = setupChromeEnv([
       makeTab(1, 'https://mail.google.com', { index: 0, pinned: true }),
       makeTab(2, 'https://amazon.com/dp/123', { index: 1, title: 'Amazon Cart' }),
-      makeTab(3, 'https://github.com/org/repo', { index: 2, title: 'GitHub Repo' }),
+      makeTab(3, 'https://rust-lang.org/learn', { index: 2, title: 'Rust Docs' }),
     ]);
     const taxonomy = await getTaxonomy();
     await pinDomainRule('amazon.com', 'shopping', taxonomy);
-    await recordDomainLearn([{ urlOrDomain: 'github.com', categoryKey: 'productivity', source: 'drag' }], taxonomy);
+    expect(await recordDomainLearn([{ urlOrDomain: 'github.com', categoryKey: 'productivity', source: 'drag' }], taxonomy)).toBe(0);
+    await recordDomainLearn([{ urlOrDomain: 'rust-lang.org', categoryKey: 'productivity', source: 'drag' }], taxonomy);
     await saveSecrets({ geminiApiKey: 'AIzaTestKey1234567890123456', geminiModel: 'gemini-4-helium' });
 
     const fetchSpy = vi.fn();

@@ -1,11 +1,16 @@
 import {
-  ALARM_NAMES, DOMAIN_RULES_MAX, DOMAIN_RULES_MAX_SHARDS, SCHEMA_VERSION, STORAGE_KEYS,
-  SYNC_CHUNK_SAFE_BYTES, SYNC_DEBOUNCE_MINUTES, SYNC_ITEM_MAX_BYTES, SYNC_QUOTA_BYTES,
+  ALARM_NAMES, CUSTOM_HUBS_MAX, DOMAIN_RULES_MAX, DOMAIN_RULES_MAX_SHARDS, SCHEMA_VERSION,
+  STORAGE_KEYS, SYNC_CHUNK_SAFE_BYTES, SYNC_DEBOUNCE_MINUTES, SYNC_ITEM_MAX_BYTES, SYNC_QUOTA_BYTES,
 } from '../config/constants';
+import {
+  getRuleIdentityKey, isAuthSink, isChameleonHub, isNeutralLaunchpad,
+  normalizeCustomHubHost, parseAnyRuleTuple,
+} from '../grouping/chameleonHubs';
 import type { TaxonomyEnvelope } from '../models/types';
 import type {
   DomainRule, DomainRuleMatch, DomainRulePinResult, DomainRulesEnvelope, DomainRulesSummary, DomainRuleTuple,
 } from '../models/wave3Types';
+import type { AnyRuleTuple } from '../models/wave6Types';
 import { isPlainObject, parseEnvelope } from './envelope';
 import { utf8ByteLength } from './syncStore';
 
@@ -14,40 +19,39 @@ const LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const RAW_FORBIDDEN_RE = /[\x00-\x1f\x7f\s@?#/:\\[\]]/;
 const PIN_CAPPED_ERROR = 'All 350 domain rule slots are pinned. Remove a pinned rule first.';
 
-function createSerialQueue() {
+type StoredRulesEnvelope = { schemaVersion: 1; updatedAt: string; rules: AnyRuleTuple[]; [key: string]: unknown };
+export type RulesSyncMode = 'none' | 'schedule' | 'bestEffort' | 'bestEffortNoMerge';
+
+function createLockedRunner(lockName: string) {
   let tail: Promise<void> = Promise.resolve();
   return async <T>(fn: () => Promise<T>): Promise<T> => {
     const prev = tail;
     let release!: () => void;
     tail = new Promise<void>((resolve) => { release = resolve; });
     await prev;
-    try { return await fn(); } finally { release(); }
+    try {
+      return typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function'
+        ? await navigator.locks.request(lockName, fn)
+        : await fn();
+    } finally { release(); }
   };
 }
 
-const enqueueRulesOp = createSerialQueue();
-const enqueueRulesSyncOp = createSerialQueue();
-
-const runLocked = <T>(lockName: string, enqueue: typeof enqueueRulesOp, fn: () => Promise<T>): Promise<T> =>
-  enqueue(async () =>
-    typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function'
-      ? navigator.locks.request(lockName, fn)
-      : fn(),
-  );
-
-const runRulesOp = <T>(fn: () => Promise<T>): Promise<T> => runLocked('tmto:domainRules', enqueueRulesOp, fn);
-const runRulesSyncOp = <T>(fn: () => Promise<T>): Promise<T> => runLocked('tmto:domainRulesSync', enqueueRulesSyncOp, fn);
+const runRulesOp = createLockedRunner('tmto:domainRules');
+const runRulesSyncOp = createLockedRunner('tmto:domainRulesSync');
 
 const toEpochMin = (nowMs: number = Date.now()): number => Math.max(0, Math.floor(nowMs / 60_000));
 const hasSyncStorage = (): boolean =>
   typeof chrome !== 'undefined' && typeof chrome.storage?.sync?.get === 'function' && typeof chrome.storage?.sync?.set === 'function';
 const chunkKeyValueSize = (key: string, value: unknown): number => utf8ByteLength(key) + utf8ByteLength(JSON.stringify(value) ?? '');
 const isRulesSyncKey = (key: string): boolean => key === STORAGE_KEYS.sync.rulesMeta || key.startsWith(STORAGE_KEYS.sync.rulesChunkPrefix);
-const defaultEnvelope = (nowMs: number = Date.now()): DomainRulesEnvelope => ({ schemaVersion: SCHEMA_VERSION, updatedAt: new Date(nowMs).toISOString(), rules: [] });
+const defaultEnvelope = (nowMs: number = Date.now()): StoredRulesEnvelope => ({ schemaVersion: SCHEMA_VERSION, updatedAt: new Date(nowMs).toISOString(), rules: [] });
+const isHostTuple = (t: AnyRuleTuple): t is DomainRuleTuple => t.length === 5;
 const tupleToRule = (t: DomainRuleTuple): DomainRule => ({ domain: t[0], categoryKey: t[1], hitCount: t[2], lastUsedEpochMin: t[3], pinned: t[4] === 1 });
 const ruleToTuple = (r: DomainRule): DomainRuleTuple => [r.domain, r.categoryKey, r.hitCount, r.lastUsedEpochMin, r.pinned ? 1 : 0];
 
-function getEnabledCategoryKeys(taxonomy: TaxonomyEnvelope): Set<string> {
+/** Returns the set of enabled category keys in `taxonomy`. */
+export function getEnabledCategoryKeys(taxonomy: TaxonomyEnvelope): Set<string> {
   const keys = new Set<string>();
   for (const cat of taxonomy.categories) if (cat.enabled && typeof cat.categoryKey === 'string' && cat.categoryKey.length > 0) keys.add(cat.categoryKey);
   return keys;
@@ -82,109 +86,155 @@ export function normalizeRuleDomain(rawUrlOrHost: string): string | null {
   return RAW_FORBIDDEN_RE.test(trimmed) ? null : finalizeHost(trimmed);
 }
 
+const scoreTuple = (t: AnyRuleTuple, nowEpochMin: number = toEpochMin()): number => {
+  if (t[4] === 1) return Number.POSITIVE_INFINITY;
+  const ageDays = Math.max(0, (nowEpochMin - t[3]) / 1440);
+  return t[2] + 2 / (1 + ageDays / 7);
+};
+
 /**
  * Computes the retention score for a domain rule. Pinned rules return `Infinity`
  * and never get evicted by unpinned learning; unpinned rules combine LFU and 7-day LRU decay.
  */
 export function scoreDomainRule(rule: DomainRule, nowEpochMin: number = toEpochMin()): number {
-  if (rule.pinned) return Number.POSITIVE_INFINITY;
-  const ageDays = Math.max(0, (nowEpochMin - rule.lastUsedEpochMin) / 1440);
-  return rule.hitCount + 2 / (1 + ageDays / 7);
+  return scoreTuple(ruleToTuple(rule), nowEpochMin);
 }
 
-function sanitizeTuple(raw: unknown): DomainRuleTuple | null {
-  if (!Array.isArray(raw) || raw.length !== 5) return null;
-  const [rawDomain, rawCat, rawHits, rawEpoch, rawPinned] = raw;
-  const domain = typeof rawDomain === 'string' ? normalizeRuleDomain(rawDomain) : null;
-  if (!domain || typeof rawCat !== 'string' || rawCat.trim().length === 0 || rawCat.length > 64) return null;
-  if (typeof rawHits !== 'number' || !Number.isInteger(rawHits) || rawHits < 0) return null;
-  if (typeof rawEpoch !== 'number' || !Number.isInteger(rawEpoch) || rawEpoch < 0) return null;
-  if (rawPinned !== 0 && rawPinned !== 1) return null;
-  return [domain, rawCat, rawHits, rawEpoch, rawPinned];
+function sanitizeTuple(raw: unknown): AnyRuleTuple | null {
+  const parsed = parseAnyRuleTuple(raw);
+  if (!parsed) return null;
+  if (parsed.length === 5) {
+    const domain = normalizeRuleDomain(parsed[0]);
+    if (!domain || parsed[1].trim().length === 0 || parsed[1].length > 64 || !Number.isInteger(parsed[3])) return null;
+    return [domain, parsed[1], parsed[2], parsed[3], parsed[4]];
+  }
+  return parsed;
 }
 
-function sortRulesByPriority(rules: DomainRule[], nowEpochMin: number = toEpochMin()): DomainRule[] {
-  return [...rules].sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    if (a.pinned && b.pinned) return b.lastUsedEpochMin - a.lastUsedEpochMin || a.domain.localeCompare(b.domain);
-    const diff = scoreDomainRule(b, nowEpochMin) - scoreDomainRule(a, nowEpochMin);
-    return Math.abs(diff) > 1e-9 ? diff : (b.lastUsedEpochMin - a.lastUsedEpochMin || a.domain.localeCompare(b.domain));
+function sortTuplesByPriority(tuples: readonly AnyRuleTuple[], nowEpochMin: number = toEpochMin()): AnyRuleTuple[] {
+  return [...tuples].sort((a, b) => {
+    if (a[4] !== b[4]) return a[4] === 1 ? -1 : 1;
+    if (a[4] === 1 && b[4] === 1) return b[3] - a[3] || getRuleIdentityKey(a).localeCompare(getRuleIdentityKey(b));
+    const diff = scoreTuple(b, nowEpochMin) - scoreTuple(a, nowEpochMin);
+    return Math.abs(diff) > 1e-9 ? diff : (b[3] - a[3] || getRuleIdentityKey(a).localeCompare(getRuleIdentityKey(b)));
   });
 }
 
-function evictToCap(tuples: DomainRuleTuple[], cap: number, nowEpochMin: number): { kept: DomainRuleTuple[]; evictedDomains: string[] } {
+function evictToCap(tuples: AnyRuleTuple[], cap: number, nowEpochMin: number): { kept: AnyRuleTuple[]; evictedDomains: string[] } {
   if (tuples.length <= cap) return { kept: tuples, evictedDomains: [] };
   const pinned = tuples.filter((t) => t[4] === 1);
-  const unpinned = sortRulesByPriority(tuples.filter((t) => t[4] === 0).map(tupleToRule), nowEpochMin).map(ruleToTuple);
+  const unpinned = sortTuplesByPriority(tuples.filter((t) => t[4] === 0), nowEpochMin);
   const keepUnpinned = Math.max(0, cap - pinned.length);
   const keptUnpinned = unpinned.slice(0, keepUnpinned);
   const evictedDomains = unpinned.slice(keepUnpinned).map((t) => t[0]);
   let keptPinned = pinned;
   if (keptPinned.length > cap) {
-    keptPinned = [...pinned].sort((a, b) => b[3] - a[3] || a[0].localeCompare(b[0]));
+    keptPinned = [...pinned].sort((a, b) => b[3] - a[3] || getRuleIdentityKey(a).localeCompare(getRuleIdentityKey(b)));
     evictedDomains.push(...keptPinned.slice(cap).map((t) => t[0]));
     keptPinned = keptPinned.slice(0, cap);
   }
   return { kept: [...keptPinned, ...keptUnpinned], evictedDomains };
 }
 
-function resolveTupleConflict(local: DomainRuleTuple, remote: DomainRuleTuple): DomainRuleTuple {
+function resolveTupleConflict(local: AnyRuleTuple, remote: AnyRuleTuple): AnyRuleTuple {
   if (local[4] !== remote[4]) return local[4] === 1 ? local : remote;
   if (local[4] === 1) return remote[3] > local[3] ? remote : local;
-  if (remote[2] !== local[2]) return remote[2] > local[2] ? remote : local;
-  return remote[3] > local[3] ? remote : local;
+  return remote[2] !== local[2] ? (remote[2] > local[2] ? remote : local) : (remote[3] > local[3] ? remote : local);
 }
 
-function insertValidatedTuple(byDomain: Map<string, DomainRuleTuple>, raw: unknown): void {
+function insertValidatedTuple(byKey: Map<string, AnyRuleTuple>, raw: unknown): void {
   const tuple = sanitizeTuple(raw);
   if (!tuple) return;
-  const existing = byDomain.get(tuple[0]);
-  byDomain.set(tuple[0], existing ? resolveTupleConflict(existing, tuple) : tuple);
+  const key = getRuleIdentityKey(tuple);
+  const prev = byKey.get(key);
+  byKey.set(key, prev ? resolveTupleConflict(prev, tuple) : tuple);
 }
 
-function parseStoredEnvelope(raw: unknown): DomainRulesEnvelope {
-  const parsed = parseEnvelope<DomainRulesEnvelope>(raw, defaultEnvelope());
-  const byDomain = new Map<string, DomainRuleTuple>();
-  if (Array.isArray(parsed.rules)) for (const item of parsed.rules) insertValidatedTuple(byDomain, item);
-  parsed.rules = Array.from(byDomain.values());
+function parseStoredEnvelope(raw: unknown): StoredRulesEnvelope {
+  const parsed = parseEnvelope<StoredRulesEnvelope>(raw, defaultEnvelope());
+  const byKey = new Map<string, AnyRuleTuple>();
+  if (Array.isArray(parsed.rules)) for (const item of parsed.rules) insertValidatedTuple(byKey, item);
+  parsed.rules = Array.from(byKey.values());
   if (typeof parsed.updatedAt !== 'string') parsed.updatedAt = new Date().toISOString();
   return parsed;
 }
 
-async function readEnvelopeUnlocked(): Promise<DomainRulesEnvelope> {
-  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.domainRules);
-  return parseStoredEnvelope(stored[STORAGE_KEYS.local.domainRules]);
-}
+const readEnvelopeUnlocked = async (): Promise<StoredRulesEnvelope> =>
+  parseStoredEnvelope((await chrome.storage.local.get(STORAGE_KEYS.local.domainRules))[STORAGE_KEYS.local.domainRules]);
 
-async function writeEnvelopeUnlocked(base: DomainRulesEnvelope, rules: DomainRuleTuple[], nowMs: number = Date.now()): Promise<DomainRulesEnvelope> {
-  const next: DomainRulesEnvelope = { ...base, schemaVersion: SCHEMA_VERSION, updatedAt: new Date(nowMs).toISOString(), rules };
+async function writeEnvelopeUnlocked(base: StoredRulesEnvelope, rules: AnyRuleTuple[], nowMs: number = Date.now()): Promise<StoredRulesEnvelope> {
+  const next: StoredRulesEnvelope = { ...base, schemaVersion: SCHEMA_VERSION, updatedAt: new Date(nowMs).toISOString(), rules };
   await chrome.storage.local.set({ [STORAGE_KEYS.local.domainRules]: next });
   return next;
 }
 
-async function syncBestEffort(options?: { mergeRemote?: boolean }): Promise<void> {
+const syncBestEffort = async (options?: { mergeRemote?: boolean }): Promise<void> => {
   try { await syncDomainRulesToCloud(options); } catch { /* offline/quota best-effort */ }
+};
+
+/** Fail-soft reader for user-configured custom Chameleon Hub hosts (`tmto:chameleonHubs`). */
+export async function readCustomHubsSafe(): Promise<string[]> {
+  try {
+    if (typeof chrome === 'undefined' || typeof chrome.storage?.local?.get !== 'function') return [];
+    const raw = (await chrome.storage.local.get(STORAGE_KEYS.local.chameleonHubs))[STORAGE_KEYS.local.chameleonHubs];
+    if (!isPlainObject(raw) || !Array.isArray(raw.hubs)) return [];
+    const hubs: string[] = [];
+    for (const item of raw.hubs) {
+      const host = typeof item === 'string' ? normalizeCustomHubHost(item) : null;
+      if (host && !hubs.includes(host)) hubs.push(host);
+      if (hubs.length >= CUSTOM_HUBS_MAX) break;
+    }
+    return hubs;
+  } catch { return []; }
+}
+
+/** Reads all validated 5-tuple and 7-tuple rules from the local rules envelope. */
+export async function readDomainRulesRaw(): Promise<AnyRuleTuple[]> {
+  return (await readEnvelopeUnlocked()).rules;
+}
+
+/** Runs an atomic read-modify-write mutation under the shared `tmto:domainRules` lock and serial queue. */
+export async function mutateDomainRulesRaw<T>(
+  mutator: (tuples: AnyRuleTuple[], nowEpochMin: number) => { next?: AnyRuleTuple[]; sync?: RulesSyncMode; result: T },
+  nowMs: number = Date.now(),
+): Promise<T> {
+  const outcome = await runRulesOp(async () => {
+    const envelope = await readEnvelopeUnlocked();
+    const res = mutator(envelope.rules, toEpochMin(nowMs));
+    if (res.next) await writeEnvelopeUnlocked(envelope, evictToCap(res.next, DOMAIN_RULES_MAX, toEpochMin(nowMs)).kept, nowMs);
+    return res;
+  });
+  if (outcome.next) {
+    if (outcome.sync === 'schedule') await scheduleDomainRulesSync();
+    else if (outcome.sync === 'bestEffort') await syncBestEffort();
+    else if (outcome.sync === 'bestEffortNoMerge') await syncBestEffort({ mergeRemote: false });
+  }
+  return outcome.result;
 }
 
 /** Reads the local domain rules envelope (`tmto:domainRules`), preserving unknown fields. */
 export async function getDomainRulesEnvelope(): Promise<DomainRulesEnvelope> {
-  return readEnvelopeUnlocked();
+  const envelope = await readEnvelopeUnlocked();
+  return { ...envelope, rules: envelope.rules.filter(isHostTuple) };
 }
 
-/** Lists hydrated domain rules, optionally filtered to enabled categories in `taxonomy`. */
+/** Lists hydrated host domain rules, optionally filtered to enabled categories in `taxonomy`. */
 export async function listDomainRules(taxonomy?: TaxonomyEnvelope): Promise<DomainRule[]> {
   const envelope = await readEnvelopeUnlocked();
   const validKeys = taxonomy ? getEnabledCategoryKeys(taxonomy) : null;
-  return sortRulesByPriority(envelope.rules.map(tupleToRule).filter((r) => !validKeys || validKeys.has(r.categoryKey)));
+  return sortTuplesByPriority(envelope.rules.filter(isHostTuple))
+    .filter(isHostTuple).map(tupleToRule).filter((r) => !validKeys || validKeys.has(r.categoryKey));
 }
 
-/** Returns UI summary stats and sync shard byte usage for stored domain rules. */
+/** Returns UI summary stats and sync shard byte usage across all stored host and scoped rules. */
 export async function getDomainRulesSummary(taxonomy?: TaxonomyEnvelope): Promise<DomainRulesSummary> {
-  const rules = await listDomainRules(taxonomy);
-  const packed = packDomainRuleShards(rules.map(ruleToTuple));
-  const pinnedCount = rules.filter((r) => r.pinned).length;
+  const validKeys = taxonomy ? getEnabledCategoryKeys(taxonomy) : null;
+  const allTuples = (await readDomainRulesRaw()).filter((t) => !validKeys || validKeys.has(t[1]));
+  const rules = sortTuplesByPriority(allTuples.filter(isHostTuple)).filter(isHostTuple).map(tupleToRule);
+  const packed = packDomainRuleShards(allTuples);
+  const pinnedCount = allTuples.filter((t) => t[4] === 1).length;
   return {
-    totalCount: rules.length, pinnedCount, learnedCount: rules.length - pinnedCount,
+    totalCount: allTuples.length, pinnedCount, learnedCount: allTuples.length - pinnedCount,
     maxRules: DOMAIN_RULES_MAX, shardCount: packed.shards.length, totalSyncBytes: packed.totalBytes, rules,
   };
 }
@@ -200,187 +250,155 @@ export async function pinDomainRule(
   const domain = normalizeRuleDomain(urlOrDomain);
   if (!domain) throw new Error('Invalid URL or domain for domain rule.');
   if (!getEnabledCategoryKeys(taxonomy).has(categoryKey)) throw new Error(`Category "${categoryKey}" is not an enabled taxonomy category.`);
-
   const nowEpochMin = toEpochMin(nowMs);
   const outcome = await runRulesOp<DomainRulePinResult>(async () => {
     const envelope = await readEnvelopeUnlocked();
-    const existingIdx = envelope.rules.findIndex((t) => t[0] === domain);
+    const existingIdx = envelope.rules.findIndex((t) => t.length === 5 && t[0] === domain);
     const existing = existingIdx >= 0 ? envelope.rules[existingIdx] : undefined;
-    const pinnedCount = envelope.rules.filter((t) => t[4] === 1).length;
-    if ((!existing || existing[4] === 0) && pinnedCount >= DOMAIN_RULES_MAX) {
+    if ((!existing || existing[4] === 0) && envelope.rules.filter((t) => t[4] === 1).length >= DOMAIN_RULES_MAX) {
       return { ok: false, capped: true, error: PIN_CAPPED_ERROR };
     }
-    const updatedTuple: DomainRuleTuple = [domain, categoryKey, existing ? Math.max(1, existing[2]) : 1, nowEpochMin, 1];
+    const updated: DomainRuleTuple = [domain, categoryKey, existing ? Math.max(1, existing[2]) : 1, nowEpochMin, 1];
     const nextList = [...envelope.rules];
-    if (existingIdx >= 0) nextList[existingIdx] = updatedTuple;
-    else nextList.push(updatedTuple);
+    if (existingIdx >= 0) nextList[existingIdx] = updated; else nextList.push(updated);
     const { kept, evictedDomains } = evictToCap(nextList, DOMAIN_RULES_MAX, nowEpochMin);
     await writeEnvelopeUnlocked(envelope, kept, nowMs);
-    return { ok: true, rule: tupleToRule(updatedTuple), evictedDomain: evictedDomains[0] ?? null };
+    return { ok: true, rule: tupleToRule(updated), evictedDomain: evictedDomains[0] ?? null };
   });
-
   if (outcome.ok) await syncBestEffort();
   return outcome;
 }
 
-/** Removes a domain rule (pinned or learned) by URL or domain. */
+/** Removes a host domain rule (pinned or learned) by URL or domain. */
 export async function removeDomainRule(domainOrUrl: string): Promise<boolean> {
   const domain = normalizeRuleDomain(domainOrUrl);
   if (!domain) return false;
-  const removed = await runRulesOp(async () => {
-    const envelope = await readEnvelopeUnlocked();
-    const next = envelope.rules.filter((t) => t[0] !== domain);
-    if (next.length === envelope.rules.length) return false;
-    await writeEnvelopeUnlocked(envelope, next);
-    return true;
+  return mutateDomainRulesRaw((tuples) => {
+    const next = tuples.filter((t) => !(t.length === 5 && t[0] === domain));
+    return next.length === tuples.length ? { result: false } : { next, sync: 'bestEffortNoMerge', result: true };
   });
-  if (removed) await syncBestEffort({ mergeRemote: false });
-  return removed;
 }
 
 /** Removes all unpinned learned rules while retaining every pinned rule, syncing best-effort. */
 export async function clearLearnedDomainRules(): Promise<number> {
-  const removedCount = await runRulesOp(async () => {
-    const envelope = await readEnvelopeUnlocked();
-    const pinnedOnly = envelope.rules.filter((t) => t[4] === 1);
-    const removed = envelope.rules.length - pinnedOnly.length;
-    if (removed === 0) return 0;
-    await writeEnvelopeUnlocked(envelope, pinnedOnly);
-    return removed;
+  return mutateDomainRulesRaw((tuples) => {
+    const pinnedOnly = tuples.filter((t) => t[4] === 1);
+    const removed = tuples.length - pinnedOnly.length;
+    return removed === 0 ? { result: 0 } : { next: pinnedOnly, sync: 'bestEffortNoMerge', result: removed };
   });
-  if (removedCount > 0) await syncBestEffort({ mergeRemote: false });
-  return removedCount;
 }
 
 /**
- * Records learned domain associations from `organize` (+1 hit) or manual `drag`
- * (`max(existing + 1, 2)` hits for immediate high confidence). Never overwrites
- * a pinned rule's category; users must explicitly unpin or repin.
+ * Records learned host domain associations from `organize` (+1 hit) or manual `drag`
+ * (`max(existing + 1, 2)` hits). Quarantines Chameleon Hubs, Neutral Launchpads, and Auth Sinks.
  */
 export async function recordDomainLearn(
   entries: Array<{ urlOrDomain: string; categoryKey: string; source: 'organize' | 'drag' }>,
-  taxonomy: TaxonomyEnvelope,
-  nowMs: number = Date.now(),
+  taxonomy: TaxonomyEnvelope, nowMs: number = Date.now(), customHubs?: readonly string[],
 ): Promise<number> {
   if (entries.length === 0) return 0;
   const validKeys = getEnabledCategoryKeys(taxonomy);
-  const nowEpochMin = toEpochMin(nowMs);
-
-  const applied = await runRulesOp(async () => {
-    const envelope = await readEnvelopeUnlocked();
-    const byDomain = new Map<string, DomainRuleTuple>(envelope.rules.map((t) => [t[0], t]));
+  const hubs = customHubs ?? await readCustomHubsSafe();
+  return mutateDomainRulesRaw((tuples, nowEpochMin) => {
+    const byKey = new Map<string, AnyRuleTuple>(tuples.map((t) => [getRuleIdentityKey(t), t]));
     let count = 0;
     for (const entry of entries) {
       if (!validKeys.has(entry.categoryKey)) continue;
+      if (isChameleonHub(entry.urlOrDomain, hubs) || isNeutralLaunchpad(entry.urlOrDomain) || isAuthSink(entry.urlOrDomain)) continue;
       const domain = normalizeRuleDomain(entry.urlOrDomain);
       if (!domain) continue;
-      const existing = byDomain.get(domain);
+      const key = `host::${domain}`;
+      const existing = byKey.get(key);
       if (existing && existing[4] === 1 && existing[1] !== entry.categoryKey) continue;
-      const categoryFlipped = Boolean(existing && existing[4] === 0 && existing[1] !== entry.categoryKey);
-      const prevHits = !existing || categoryFlipped ? 0 : existing[2];
+      const prevHits = !existing || (existing[4] === 0 && existing[1] !== entry.categoryKey) ? 0 : existing[2];
       const nextHits = entry.source === 'drag' ? Math.max(prevHits + 1, 2) : prevHits + 1;
-      byDomain.set(domain, [domain, existing?.[4] === 1 ? existing[1] : entry.categoryKey, nextHits, nowEpochMin, existing?.[4] ?? 0]);
+      byKey.set(key, [domain, existing?.[4] === 1 ? existing[1] : entry.categoryKey, nextHits, nowEpochMin, existing?.[4] ?? 0]);
       count += 1;
     }
-    if (count === 0) return 0;
-    const { kept } = evictToCap(Array.from(byDomain.values()), DOMAIN_RULES_MAX, nowEpochMin);
-    await writeEnvelopeUnlocked(envelope, kept, nowMs);
-    return count;
-  });
-
-  if (applied > 0) await scheduleDomainRulesSync();
-  return applied;
+    return count === 0 ? { result: 0 } : { next: Array.from(byKey.values()), sync: 'schedule', result: count };
+  }, nowMs);
 }
 
-/** Synchronous in-memory domain rule lookup for batch pipeline matching. */
+/** Synchronous in-memory domain rule lookup with Chameleon Hub quarantine for unpinned bare host rules. */
 export function matchDomainRuleSync(
-  url: string, rules: readonly DomainRule[], validCategoryKeys: ReadonlySet<string>, minConfidenceHits: number = 2,
+  url: string, rules: readonly DomainRule[], validKeysOrTaxonomy?: ReadonlySet<string> | TaxonomyEnvelope,
+  minHitsOrCustomHubs: number | readonly string[] = 2, customHubs?: readonly string[],
 ): DomainRuleMatch | null {
   const domain = normalizeRuleDomain(url);
   if (!domain) return null;
-  const rule = rules.find((r) => r.domain === domain && validCategoryKeys.has(r.categoryKey));
-  if (!rule) return null;
-  const confidence: DomainRuleMatch['confidence'] = rule.pinned ? 'pinned' : rule.hitCount >= minConfidenceHits ? 'high' : 'learned';
-  return { rule, confidence };
+  const validKeys = !validKeysOrTaxonomy ? null : 'categories' in validKeysOrTaxonomy ? getEnabledCategoryKeys(validKeysOrTaxonomy) : validKeysOrTaxonomy;
+  const minHits = typeof minHitsOrCustomHubs === 'number' ? minHitsOrCustomHubs : 2;
+  const hubs = Array.isArray(minHitsOrCustomHubs) ? minHitsOrCustomHubs : customHubs;
+  const rule = rules.find((r) => r.domain === domain && (!validKeys || validKeys.has(r.categoryKey)));
+  if (!rule || (!rule.pinned && isChameleonHub(url, hubs))) return null;
+  return { rule, confidence: rule.pinned ? 'pinned' : rule.hitCount >= minHits ? 'high' : 'learned' };
 }
 
-/** Matches a URL against stored domain rules enabled in `taxonomy`. */
+/** Matches a URL against stored domain rules enabled in `taxonomy`, honoring Chameleon Hub quarantine. */
 export async function matchDomainRule(
   url: string, taxonomy: TaxonomyEnvelope, options?: { minConfidenceHits?: number },
 ): Promise<DomainRuleMatch | null> {
-  const rules = await listDomainRules(taxonomy);
-  return matchDomainRuleSync(url, rules, getEnabledCategoryKeys(taxonomy), options?.minConfidenceHits ?? 2);
+  const [rules, customHubs] = await Promise.all([listDomainRules(taxonomy), readCustomHubsSafe()]);
+  return matchDomainRuleSync(url, rules, getEnabledCategoryKeys(taxonomy), options?.minConfidenceHits ?? 2, customHubs);
 }
 
 /**
- * Partitions domain rule tuples into at most `maxShards` (3) valid JSON array strings,
+ * Partitions 5- and 7-tuple rules into at most `maxShards` (3) valid JSON array strings,
  * each strictly `<= maxBytes` (7600) UTF-8 bytes, dropping lowest-ranked unpinned rules on overflow.
  */
 export function packDomainRuleShards(
-  tuples: DomainRuleTuple[], maxShards: number = DOMAIN_RULES_MAX_SHARDS, maxBytes: number = SYNC_CHUNK_SAFE_BYTES,
-): { shards: string[]; packedTuples: DomainRuleTuple[]; totalBytes: number } {
+  tuples: readonly AnyRuleTuple[], maxShards: number = DOMAIN_RULES_MAX_SHARDS, maxBytes: number = SYNC_CHUNK_SAFE_BYTES,
+): { shards: string[]; packedTuples: AnyRuleTuple[]; totalBytes: number } {
   if (tuples.length === 0 || maxShards <= 0 || maxBytes < 2) return { shards: [], packedTuples: [], totalBytes: 0 };
-  const prioritized = sortRulesByPriority(tuples.map(tupleToRule)).map(ruleToTuple);
+  const prioritized = sortTuplesByPriority(tuples.map(sanitizeTuple).filter((t): t is AnyRuleTuple => t !== null));
   const shards: string[] = [];
-  const packedTuples: DomainRuleTuple[] = [];
-  let current: DomainRuleTuple[] = [];
-
+  const packedTuples: AnyRuleTuple[] = [];
+  let current: AnyRuleTuple[] = [];
+  const flush = () => { if (current.length > 0 && shards.length < maxShards) { shards.push(JSON.stringify(current)); packedTuples.push(...current); } current = []; };
   for (const tuple of prioritized) {
     const candidate = [...current, tuple];
-    if (current.length > 0 && utf8ByteLength(JSON.stringify(candidate)) > maxBytes) {
-      shards.push(JSON.stringify(current));
-      packedTuples.push(...current);
-      if (shards.length >= maxShards) { current = []; break; }
+    if (utf8ByteLength(JSON.stringify(candidate)) > maxBytes) {
+      if (current.length === 0) continue;
+      flush();
+      if (shards.length >= maxShards) break;
       current = [tuple];
-    } else if (current.length === 0 && utf8ByteLength(JSON.stringify(candidate)) > maxBytes) {
-      continue;
-    } else {
-      current = candidate;
-    }
+    } else current = candidate;
   }
-  if (current.length > 0 && shards.length < maxShards) {
-    shards.push(JSON.stringify(current));
-    packedTuples.push(...current);
-  }
+  flush();
   return { shards, packedTuples, totalBytes: shards.reduce((sum, s) => sum + utf8ByteLength(s), 0) };
 }
 
-/** Strictly validates metadata and chunk arrays/strings into clean `DomainRuleTuple[]`. */
-export function unpackDomainRuleShards(meta: unknown, chunkValues: unknown[]): DomainRuleTuple[] {
-  if (!isPlainObject(meta)) return [];
-  if (meta.schemaVersion !== undefined && meta.schemaVersion !== SCHEMA_VERSION) return [];
+/** Strictly validates metadata and chunk arrays/strings into clean 5- and 7-element rule tuples. */
+export function unpackDomainRuleShards(meta: unknown, chunkValues: unknown[]): AnyRuleTuple[] {
+  if (!isPlainObject(meta) || (meta.schemaVersion !== undefined && meta.schemaVersion !== SCHEMA_VERSION)) return [];
   let shardLimit = Math.min(DOMAIN_RULES_MAX_SHARDS, chunkValues.length);
   if (meta.shardCount !== undefined) {
     if (typeof meta.shardCount !== 'number' || !Number.isInteger(meta.shardCount) || meta.shardCount < 0) return [];
     shardLimit = Math.min(meta.shardCount, shardLimit);
   }
-
-  const merged = new Map<string, DomainRuleTuple>();
+  const merged = new Map<string, AnyRuleTuple>();
   for (let i = 0; i < shardLimit; i += 1) {
-    const rawChunk = chunkValues[i];
-    let parsed: unknown = rawChunk;
-    if (typeof rawChunk === 'string') {
-      try { parsed = JSON.parse(rawChunk); } catch { continue; }
-    }
+    let parsed: unknown = chunkValues[i];
+    if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { continue; } }
     if (Array.isArray(parsed)) for (const entry of parsed) insertValidatedTuple(merged, entry);
   }
   return Array.from(merged.values());
 }
 
 /**
- * Merges local and remote rule tuples: pinned wins over unpinned; both pinned prefers
- * newer `lastUsedEpochMin`; both unpinned prefers higher `hitCount` then newer `lastUsedEpochMin`.
+ * Merges local and remote 5-/7-tuple rules by identity key: pinned wins over unpinned;
+ * pinned ties prefer newer `lastUsedEpochMin`; unpinned ties prefer higher `hitCount` then newer `lastUsedEpochMin`.
  */
 export function mergeDomainRuleTuples(
-  local: DomainRuleTuple[], remote: DomainRuleTuple[], nowEpochMin: number = toEpochMin(),
-): DomainRuleTuple[] {
-  const byDomain = new Map<string, DomainRuleTuple>();
-  for (const raw of local) insertValidatedTuple(byDomain, raw);
-  for (const raw of remote) insertValidatedTuple(byDomain, raw);
-  return evictToCap(Array.from(byDomain.values()), DOMAIN_RULES_MAX, nowEpochMin).kept;
+  local: readonly AnyRuleTuple[], remote: readonly AnyRuleTuple[], nowEpochMin: number = toEpochMin(),
+): AnyRuleTuple[] {
+  const byKey = new Map<string, AnyRuleTuple>();
+  for (const raw of local) insertValidatedTuple(byKey, raw);
+  for (const raw of remote) insertValidatedTuple(byKey, raw);
+  return evictToCap(Array.from(byKey.values()), DOMAIN_RULES_MAX, nowEpochMin).kept;
 }
 
-function buildSyncPayload(tuples: DomainRuleTuple[], updatedAt: string, maxShardBytes: number) {
+function buildSyncPayload(tuples: readonly AnyRuleTuple[], updatedAt: string, maxShardBytes: number) {
   const packed = packDomainRuleShards(tuples, DOMAIN_RULES_MAX_SHARDS, maxShardBytes);
   const meta = { schemaVersion: SCHEMA_VERSION, updatedAt, shardCount: packed.shards.length, ruleCount: packed.packedTuples.length };
   const payload: Record<string, unknown> = { [STORAGE_KEYS.sync.rulesMeta]: meta };
@@ -393,52 +411,43 @@ function buildSyncPayload(tuples: DomainRuleTuple[], updatedAt: string, maxShard
   return { payload, payloadBytes, shardCount: packed.shards.length, totalBytes: packed.totalBytes, ruleCount: packed.packedTuples.length };
 }
 
-function extractRemoteTuples(allSync: Record<string, unknown>): DomainRuleTuple[] {
-  const chunkValues = Array.from({ length: DOMAIN_RULES_MAX_SHARDS }, (_, i) => allSync[`${STORAGE_KEYS.sync.rulesChunkPrefix}${i}`]);
-  return unpackDomainRuleShards(allSync[STORAGE_KEYS.sync.rulesMeta], chunkValues);
-}
+const extractRemoteTuples = (allSync: Record<string, unknown>): AnyRuleTuple[] =>
+  unpackDomainRuleShards(allSync[STORAGE_KEYS.sync.rulesMeta], Array.from({ length: DOMAIN_RULES_MAX_SHARDS }, (_, i) => allSync[`${STORAGE_KEYS.sync.rulesChunkPrefix}${i}`]));
 
-function tuplesEqual(a: DomainRuleTuple[], b: DomainRuleTuple[]): boolean {
+function tuplesEqual(a: readonly AnyRuleTuple[], b: readonly AnyRuleTuple[]): boolean {
   if (a.length !== b.length) return false;
-  const byDomain = new Map(a.map((t) => [t[0], t]));
-  for (const t of b) {
-    const prev = byDomain.get(t[0]);
-    if (!prev || prev[1] !== t[1] || prev[2] !== t[2] || prev[3] !== t[3] || prev[4] !== t[4]) return false;
-  }
-  return true;
+  const byKey = new Map(a.map((t) => [getRuleIdentityKey(t), t]));
+  return b.every((t) => {
+    const prev = byKey.get(getRuleIdentityKey(t));
+    if (!prev || prev.length !== t.length || prev[1] !== t[1] || prev[2] !== t[2] || prev[3] !== t[3] || prev[4] !== t[4]) return false;
+    return t.length === 5 || (prev.length === 7 && prev[5] === t[5] && prev[6] === t[6]);
+  });
 }
 
-async function mergeRemoteIntoLocal(remoteTuples: DomainRuleTuple[]): Promise<DomainRulesEnvelope> {
-  return runRulesOp(async () => {
+const mergeRemoteIntoLocal = (remoteTuples: readonly AnyRuleTuple[]): Promise<StoredRulesEnvelope> =>
+  runRulesOp(async () => {
     const envelope = await readEnvelopeUnlocked();
     if (remoteTuples.length === 0) return envelope;
     const merged = mergeDomainRuleTuples(envelope.rules, remoteTuples);
     return tuplesEqual(envelope.rules, merged) ? envelope : writeEnvelopeUnlocked(envelope, merged);
   });
-}
 
-/** Packs and writes domain rules to `chrome.storage.sync` (`meta` + `c0..c2`), merging remote shards unless `mergeRemote: false`. */
-export async function syncDomainRulesToCloud(
-  options?: { mergeRemote?: boolean },
-): Promise<{ shardCount: number; totalBytes: number; ruleCount: number }> {
+/** Packs and writes 5-/7-tuple rules to `chrome.storage.sync` (`meta` + `c0..c2`), merging remote shards unless `mergeRemote: false`. */
+export async function syncDomainRulesToCloud(options?: { mergeRemote?: boolean }): Promise<{ shardCount: number; totalBytes: number; ruleCount: number }> {
   return runRulesSyncOp(async () => {
     if (!hasSyncStorage()) return { shardCount: 0, totalBytes: 0, ruleCount: 0 };
     const allSync = await chrome.storage.sync.get(null);
-    const remoteTuples = options?.mergeRemote === false ? [] : extractRemoteTuples(allSync);
-    const envelope = await mergeRemoteIntoLocal(remoteTuples);
+    const envelope = await mergeRemoteIntoLocal(options?.mergeRemote === false ? [] : extractRemoteTuples(allSync));
     const otherKeys = Object.keys(allSync).filter((k) => !isRulesSyncKey(k));
-    const otherUsed = otherKeys.length === 0
-      ? 0
-      : typeof chrome.storage.sync.getBytesInUse === 'function'
-        ? await chrome.storage.sync.getBytesInUse(otherKeys)
-        : otherKeys.reduce((sum, k) => sum + chunkKeyValueSize(k, allSync[k]), 0);
+    const otherUsed = otherKeys.length === 0 ? 0
+      : typeof chrome.storage.sync.getBytesInUse === 'function' ? await chrome.storage.sync.getBytesInUse(otherKeys)
+      : otherKeys.reduce((sum, k) => sum + chunkKeyValueSize(k, allSync[k]), 0);
     const remainingBudget = Math.max(0, SYNC_QUOTA_BYTES - otherUsed);
 
-    let candidates = sortRulesByPriority(envelope.rules.map(tupleToRule)).map(ruleToTuple);
+    let candidates = sortTuplesByPriority(envelope.rules);
     let maxShardBytes = SYNC_CHUNK_SAFE_BYTES;
     let built = buildSyncPayload(candidates, envelope.updatedAt, maxShardBytes);
-    const exceedsItem = () => Object.entries(built.payload).some(([k, v]) => chunkKeyValueSize(k, v) > SYNC_ITEM_MAX_BYTES);
-    while (exceedsItem() && maxShardBytes > 4000) {
+    while (Object.entries(built.payload).some(([k, v]) => chunkKeyValueSize(k, v) > SYNC_ITEM_MAX_BYTES) && maxShardBytes > 4000) {
       maxShardBytes -= 400;
       built = buildSyncPayload(candidates, envelope.updatedAt, maxShardBytes);
     }
@@ -449,12 +458,7 @@ export async function syncDomainRulesToCloud(
     if (built.payloadBytes > remainingBudget) return { shardCount: 0, totalBytes: 0, ruleCount: 0 };
 
     const writtenSet = new Set(Object.keys(built.payload));
-    const staleSet = new Set<string>(Object.keys(allSync).filter((k) => isRulesSyncKey(k) && !writtenSet.has(k)));
-    for (let i = built.shardCount; i < DOMAIN_RULES_MAX_SHARDS; i += 1) {
-      const key = `${STORAGE_KEYS.sync.rulesChunkPrefix}${i}`;
-      if (key in allSync) staleSet.add(key);
-    }
-    const staleKeys = Array.from(staleSet);
+    const staleKeys = Object.keys(allSync).filter((k) => isRulesSyncKey(k) && !writtenSet.has(k));
     const staleBytes = staleKeys.reduce((sum, k) => sum + chunkKeyValueSize(k, allSync[k]), 0);
     if (otherUsed + built.payloadBytes + staleBytes > SYNC_QUOTA_BYTES && staleKeys.length > 0) {
       await chrome.storage.sync.remove(staleKeys);
@@ -467,12 +471,11 @@ export async function syncDomainRulesToCloud(
   });
 }
 
-/** Pulls synced domain rule shards, merges them with the local mirror, and persists the result. */
+/** Pulls synced rule shards, merges them with the local mirror, and returns hydrated host rules. */
 export async function pullDomainRulesFromCloud(taxonomy?: TaxonomyEnvelope): Promise<DomainRule[]> {
   if (!hasSyncStorage()) return listDomainRules(taxonomy);
   await runRulesSyncOp(async () => {
-    const allSync = await chrome.storage.sync.get(null);
-    const remoteTuples = extractRemoteTuples(allSync);
+    const remoteTuples = extractRemoteTuples(await chrome.storage.sync.get(null));
     if (remoteTuples.length > 0) await mergeRemoteIntoLocal(remoteTuples);
   });
   return listDomainRules(taxonomy);

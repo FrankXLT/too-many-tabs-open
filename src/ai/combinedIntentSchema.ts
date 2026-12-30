@@ -2,8 +2,14 @@ import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN } from '../config/constants';
 import { matchTabToCategory } from '../grouping/domainMatcher';
 import type { CategoryEntry, EligibleTabInfo, GeminiThinkingLevel, TaxonomyEnvelope } from '../models/types';
 import type { CombinedCategoryProposal, CombinedGroupingPlan, CombinedIntentProposal } from '../models/wave3Types';
+import type { Wave6ProvenanceHint } from '../models/wave6Types';
 import { scrubSecretsFromText } from '../utils/urlUtils';
 import { GeminiError, requestGeminiRawJson } from './geminiAdapter';
+import {
+  applyWave6HintToSignal,
+  buildTetheredLocalIntentClusters,
+  isQuarantinedFromDomainCluster,
+} from './intentHintBuilder';
 import {
   buildFourSignalTabs,
   truncateAtWordBoundary,
@@ -98,6 +104,9 @@ export function buildCombinedSystemInstruction(categories: CategoryEntry[]): str
     `File every 1-based tab index (1..N) into exactly one standing target categoryKey from: [${keys}].`,
     'If a tab has pinnedTo (pinnedCategoryKey), you MUST place it in that exact categoryKey.',
     'Use title, subdomainHost, pathStem, currentGroup, parentOpenerGroup, strip neighbors, and category descriptions/excludeHints.',
+    'Tabs with isChameleonHub: true (Google Drive, Docs, GitHub, YouTube, Reddit, Notion, Amazon, LAN:port, etc.) MUST NOT be grouped solely by shared hostname; group them by topic/intent, tetherGroupId, parentSearchQuery, or coDwellPeerIndex.',
+    'Tabs sharing the same tetherGroupId or coDwellPeerIndex belong together in the same named Intent Subgroup unless clearly unrelated.',
+    'Tabs with isLaunchpad: true (email/chat/auth) stay separate from links opened from them.',
     `For any category with >= ${INTENT_SPLIT_MIN_TABS} tabs spanning distinct tasks, group cohesive multi-tab tasks (>= 2 tabs) into intents (max ${MAX_INTENTS_PER_CATEGORY} per category) with specific ${GROUP_TITLE_MIN_LEN}..${GROUP_TITLE_MAX_LEN} char noun labels, and put unclustered tabs in tabs.`,
     `For categories with < ${INTENT_SPLIT_MIN_TABS} tabs or one topic, put all tabs in tabs and set intents to [].`,
   ].join('\n');
@@ -127,13 +136,16 @@ function buildNeighborMap(tabs: RawTabForSignals[], stripNeighbors?: StripNeighb
   return byWindow;
 }
 
-/** Builds a compact four-signal JSON prompt with 1-based tab indices and optional pinnedTo hints. */
-export function buildCombinedPromptText(input: {
-  tabs: RawTabForSignals[];
-  stripNeighbors?: StripNeighborTab[];
-  categories: CategoryEntry[];
-  pinnedByTabId?: Record<number, string>;
-}): string {
+/** Builds a compact four-signal JSON prompt with 1-based tab indices and optional pinnedTo/Wave 6 hints. */
+export function buildCombinedPromptText(
+  input: {
+    tabs: RawTabForSignals[];
+    stripNeighbors?: StripNeighborTab[];
+    categories: CategoryEntry[];
+    pinnedByTabId?: Record<number, string>;
+  },
+  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+): string {
   const signals = buildFourSignalTabs(input.tabs, buildNeighborMap(input.tabs, input.stripNeighbors), new Map());
   const categories = resolveEnabledCategories(input.categories).map((cat) => ({
     categoryKey: cat.categoryKey,
@@ -153,7 +165,7 @@ export function buildCombinedPromptText(input: {
     }
     const pinnedTo = raw ? input.pinnedByTabId?.[raw.tabId]?.trim() : undefined;
     if (pinnedTo) entry.pinnedTo = pinnedTo;
-    return entry;
+    return raw ? applyWave6HintToSignal(entry, wave6Hints?.get(raw.tabId)) : entry;
   });
 
   return `Organize and optionally split these tabs (1-based index i) into standing categories and return strict JSON.\n${JSON.stringify({ categories, tabs })}`;
@@ -308,43 +320,67 @@ function formatDomainStemLabel(domain: string): string {
   return truncateAtWordBoundary(scrubSecretsFromText(stem.charAt(0).toUpperCase() + stem.slice(1)), GROUP_TITLE_MAX_LEN);
 }
 
-function buildLocalBucketProposal(target: string, bucketTabs: EligibleTabInfo[]): CombinedCategoryProposal {
+function buildLocalBucketProposal(
+  target: string,
+  bucketTabs: EligibleTabInfo[],
+  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+  customHubs?: readonly string[],
+): CombinedCategoryProposal {
   if (bucketTabs.length < INTENT_SPLIT_MIN_TABS) {
     return { target, tabs: bucketTabs.map((t) => t.tabId), intents: [] };
   }
+  const existingLabels = Array.from(
+    new Set(bucketTabs.map((tab) => tab.currentGroupTitle?.trim() ?? '').filter(Boolean)),
+  );
+  const { clusters: tetheredClusters, unclustered } = buildTetheredLocalIntentClusters(
+    bucketTabs,
+    wave6Hints,
+    existingLabels,
+    customHubs,
+  );
   const byDomain = new Map<string, number[]>();
   const directTabs: number[] = [];
-  for (const tab of bucketTabs) {
-    const domain = tab.registrableDomain.trim().toLowerCase();
+  for (const tab of unclustered) {
+    const domain = !isQuarantinedFromDomainCluster(tab.url, customHubs)
+      ? tab.registrableDomain.trim().toLowerCase()
+      : '';
     if (!domain) { directTabs.push(tab.tabId); continue; }
     const list = byDomain.get(domain) ?? [];
     list.push(tab.tabId);
     byDomain.set(domain, list);
   }
 
-  const clusters: Array<{ label: string; tabIds: number[] }> = [];
+  const domainClusters: Array<{ label: string; tabIds: number[] }> = [];
   for (const [domain, tabIds] of byDomain.entries()) {
     const label = formatDomainStemLabel(domain);
-    if (tabIds.length >= 2 && label.length >= GROUP_TITLE_MIN_LEN) clusters.push({ label, tabIds });
+    if (tabIds.length >= 2 && label.length >= GROUP_TITLE_MIN_LEN) domainClusters.push({ label, tabIds });
     else directTabs.push(...tabIds);
   }
 
-  clusters.sort((a, b) => b.tabIds.length - a.tabIds.length);
+  tetheredClusters.sort((a, b) => b.tabIds.length - a.tabIds.length);
+  domainClusters.sort((a, b) => b.tabIds.length - a.tabIds.length);
   const intents: CombinedIntentProposal[] = [];
-  for (const cluster of clusters) {
-    const existing = intents.find((item) => item.label.toLowerCase() === cluster.label.toLowerCase());
+  for (const cluster of [...tetheredClusters, ...domainClusters]) {
+    const label = truncateAtWordBoundary(scrubSecretsFromText(cluster.label), GROUP_TITLE_MAX_LEN);
+    if (label.length < GROUP_TITLE_MIN_LEN) {
+      directTabs.push(...cluster.tabIds);
+      continue;
+    }
+    const existing = intents.find((item) => item.label.toLowerCase() === label.toLowerCase());
     if (existing) existing.tabs.push(...cluster.tabIds);
-    else if (intents.length < MAX_INTENTS_PER_CATEGORY) intents.push({ label: cluster.label, tabs: cluster.tabIds });
+    else if (intents.length < MAX_INTENTS_PER_CATEGORY) intents.push({ label, tabs: [...cluster.tabIds] });
     else directTabs.push(...cluster.tabIds);
   }
   return { target, tabs: directTabs, intents };
 }
 
-/** Deterministic offline fallback combining domain rules, fallback matchers, and domain intent clustering. */
+/** Deterministic offline fallback combining domain rules, fallback matchers, and Wave 6 tethered + domain intent clustering. */
 export function buildLocalCombinedPlan(
   eligibleTabs: EligibleTabInfo[],
   taxonomy: TaxonomyEnvelope,
   localCategoryByTabId: ReadonlyMap<number, string>,
+  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
+  customHubs?: readonly string[],
 ): CombinedGroupingPlan {
   if (eligibleTabs.length === 0) return { groups: [], droppedNotes: [] };
   const lookups = resolveCategoryLookups(taxonomy);
@@ -365,7 +401,7 @@ export function buildLocalCombinedPlan(
   for (const cat of lookups.enabledCategories) {
     const bucketTabs = byCategory.get(cat.categoryKey);
     if (bucketTabs && bucketTabs.length > 0) {
-      groups.push(buildLocalBucketProposal(cat.categoryKey, bucketTabs));
+      groups.push(buildLocalBucketProposal(cat.categoryKey, bucketTabs, wave6Hints, customHubs));
       byCategory.delete(cat.categoryKey);
     }
   }
@@ -380,6 +416,8 @@ export interface RequestCombinedGroupingOptions {
   stripNeighbors?: StripNeighborTab[];
   taxonomy: TaxonomyEnvelope;
   pinnedByTabId?: ReadonlyMap<number, string>;
+  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>;
+  customHubs?: readonly string[];
   timeoutMs?: number;
   onPhase?: (phase: 'sending' | 'waiting') => void;
   fetchImpl?: typeof fetch;
@@ -399,9 +437,12 @@ export async function requestCombinedGroupingPlan(
     apiKey: options.apiKey,
     modelId: options.modelId,
     systemInstruction: buildCombinedSystemInstruction(options.taxonomy.categories),
-    promptText: buildCombinedPromptText({
-      tabs: rawTabs, stripNeighbors: options.stripNeighbors, categories: options.taxonomy.categories, pinnedByTabId: pinnedRecord,
-    }),
+    promptText: buildCombinedPromptText(
+      {
+        tabs: rawTabs, stripNeighbors: options.stripNeighbors, categories: options.taxonomy.categories, pinnedByTabId: pinnedRecord,
+      },
+      options.wave6Hints,
+    ),
     responseJsonSchema: COMBINED_GROUP_AND_SPLIT_SCHEMA,
     timeoutMs: options.timeoutMs,
     onPhase: options.onPhase,

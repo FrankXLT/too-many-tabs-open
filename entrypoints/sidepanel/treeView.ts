@@ -3,6 +3,7 @@
  * cross-source drawers, HTML5 drag-and-drop, and unopened-category rollup bar.
  */
 import { GROUP_TITLE_MIN_LEN, TAB_GROUP_COLOR_HEX } from '../../src/config/constants';
+import { classifyChameleonHub } from '../../src/grouping/chameleonHubs';
 import { filterCrossSourceMatches, matchesSearchQuery } from '../../src/grouping/crossSourceMatcher';
 import { mobileScopeKey } from '../../src/grouping/mobileGroupBridge';
 import type {
@@ -124,7 +125,12 @@ function renderTabRow(
     const domain = normalizeRuleDomain(tab.url);
     if (domain !== null) {
       const isPinnedHere = options.pinnedDomains?.get(domain) === categoryKey;
-      const pinLabel = isPinnedHere ? `Remove Always Open Here for ${domain}` : `Always open ${domain} in this category`;
+      const hub = classifyChameleonHub(tab.url);
+      const pinLabel = isPinnedHere
+        ? `Remove Always Open Here for ${domain}`
+        : hub !== null
+          ? `Pin scoped rule for ${hub.shortLabel}`
+          : `Always open ${domain} in this category`;
       const pinBtn = createIconBtn(
         createPinIcon(), isPinnedHere ? 'tab-pin-btn is-pinned' : 'tab-pin-btn',
         pinLabel, pinLabel, () => treeCb.onTogglePinDomain?.(tab.url, categoryKey, isPinnedHere),

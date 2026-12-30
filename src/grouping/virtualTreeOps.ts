@@ -3,13 +3,16 @@ import type {
   CategoryEntry, EligibleTabInfo, FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan,
   GroupProposal, OrganizeRunResult, RestoreBookmarkResult, ScopeMode, SplitCategoryResult,
   UndoTabRecord, VirtualSubgroup, VirtualTabAssignment, VirtualTreeState, VirtualTreeWindowState,
+  Wave6ProvenanceHint,
 } from '../models/types';
 import { extractUrlSignals, isGroupableUrl, slugifyCategoryKey } from '../utils/urlUtils';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
+import { buildTetheredLocalIntentClusters, isQuarantinedFromDomainCluster } from '../ai/intentHintBuilder';
 import { buildFourSignalTabs, validateGroupPlan, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
 import { consumeBookmarkItems, getBookmarkItemById, getBundleByFolderId } from '../bookmarks/bookmarkStore';
 import { acquireMutationLock, generateUuid, getModelCache, getProvenance, getSecrets, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
 import { cloneVirtualTree, ensureWindowState, markExpectLooseTab, mutateVirtualTree, normalizeSubgroupTitle, pruneEmptySubgroups, reconcileTreeWithTabs } from '../storage/virtualTreeStore';
+import { readCustomHubsSafe } from '../storage/domainRuleStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
 import { buildLocalGroupPlan } from './domainMatcher';
 import { isTabProtected } from './groupExecutor';
@@ -133,17 +136,21 @@ async function assignOpenedTabsAndSort(
 }
 
 /** Deterministic offline fallback for Split into Intents when Gemini is unavailable. */
-export function buildLocalSplitPlan(parentCategory: CategoryEntry, tabs: EligibleTabInfo[]): GroupingPlan {
+export function buildLocalSplitPlan(parentCategory: CategoryEntry, tabs: EligibleTabInfo[], wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>, customHubs?: readonly string[]): GroupingPlan {
   if (tabs.length === 0) return { groups: [] };
-  const byDomain = new Map<string, number[]>();
-  tabs.forEach((t, i) => {
-    const d = t.registrableDomain || t.subdomainHost || extractUrlSignals(t.url).registrableDomain;
-    if (d) byDomain.set(d, [...(byDomain.get(d) ?? []), i]);
-  });
   const clusters: Array<{ title: string; indices: number[]; note: string }> = [];
   const used = new Set<number>();
+  if (wave6Hints?.size) {
+    const idxById = new Map(tabs.map((t, i) => [t.tabId, i]));
+    for (const tc of buildTetheredLocalIntentClusters(tabs, wave6Hints, undefined, customHubs).clusters) {
+      const idxs = tc.tabIds.map((id) => idxById.get(id)).filter((i): i is number => i !== undefined);
+      const title = tc.label.slice(0, GROUP_TITLE_MAX_LEN).trim();
+      if (idxs.length >= 2 && title.length >= GROUP_TITLE_MIN_LEN) { clusters.push({ title, indices: idxs, note: 'Tethered intent cluster.' }); idxs.forEach((i) => used.add(i)); }
+    }
+  }
+  const byDomain = new Map<string, number[]>();
+  tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) { const d = t.registrableDomain || t.subdomainHost || extractUrlSignals(t.url).registrableDomain; if (d) byDomain.set(d, [...(byDomain.get(d) ?? []), i]); } });
   const domClusters = pickMultiClusters(byDomain, tabs.length);
-
   if (domClusters.length > 0) {
     for (const [domain, idxs] of domClusters) {
       const first = domain.split('.')[0] ?? domain;
@@ -153,7 +160,7 @@ export function buildLocalSplitPlan(parentCategory: CategoryEntry, tabs: Eligibl
     }
   } else if (byDomain.size <= 1) {
     const bySeg = new Map<string, number[]>();
-    tabs.forEach((t, i) => { const seg = extractPathSegment(t.pathStem || extractUrlSignals(t.url).pathStem); if (seg) bySeg.set(seg, [...(bySeg.get(seg) ?? []), i]); });
+    tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) { const seg = extractPathSegment(t.pathStem || extractUrlSignals(t.url).pathStem); if (seg) bySeg.set(seg, [...(bySeg.get(seg) ?? []), i]); } });
     for (const [seg, idxs] of pickMultiClusters(bySeg, tabs.length)) {
       const title = formatTitle(seg);
       if (title.length >= GROUP_TITLE_MIN_LEN) { clusters.push({ title, indices: idxs, note: `Tabs under /${seg}.` }); idxs.forEach((i) => used.add(i)); }
@@ -239,7 +246,7 @@ export async function organizeVirtualWindows(options: {
 
 /** Splits tabs in one virtual Category into named Level-2 Intent Subgroups (Gemini or local fallback). */
 export async function splitCategoryIntoIntents(options: { windowId: number; categoryKey: string; fetchImpl?: typeof fetch }): Promise<SplitCategoryResult> {
-  const [taxonomy, allLiveTabs, windowTabs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), chrome.tabs.query({ windowId: options.windowId })]);
+  const [taxonomy, allLiveTabs, windowTabs, customHubs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), chrome.tabs.query({ windowId: options.windowId }), readCustomHubsSafe()]);
   const tree = await reconcileTreeWithTabs(allLiveTabs);
   const category: CategoryEntry = taxonomy.categories.find((c) => c.categoryKey === options.categoryKey) ?? {
     categoryKey: options.categoryKey, label: options.categoryKey, enabled: true, description: '', excludeHints: [], color: 'blue', bookmarkFolderPath: '', matchDomains: [], keywords: [], lastActiveAt: null,
@@ -252,7 +259,7 @@ export async function splitCategoryIntoIntents(options: { windowId: number; cate
     categories: [{ categoryKey: category.categoryKey, label: category.label, description: category.description, excludeHints: category.excludeHints }],
     existingManualGroups: [], recentCorrections: [], tabs: eligibleTabs.map((t) => t.signal),
   };
-  const ai = await resolvePlanWithAi(input, eligibleTabs, true, () => buildLocalSplitPlan(category, eligibleTabs), options.fetchImpl);
+  const ai = await resolvePlanWithAi(input, eligibleTabs, true, () => buildLocalSplitPlan(category, eligibleTabs, undefined, customHubs), options.fetchImpl);
   if (ai.plan.groups.length <= 1 && ai.plan.groups.every((g) => g.isStandingBase)) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: ai.fallbackReason ?? 'No distinct intent clusters found.' };
   const lockToken = await acquireMutationLock();
   if (!lockToken) return { engine: ai.engine, subgroupsCreated: 0, movedTabs: 0, fallbackReason: LOCK_BUSY_MSG };

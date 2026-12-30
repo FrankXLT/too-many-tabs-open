@@ -8,6 +8,7 @@ import { createCloseXIcon, createDragGripIcon, createPencilIcon } from '../../sr
 import { slugifyCategoryKey } from '../../src/utils/urlUtils';
 import { renderDomainRulesSection } from './domainRulesView';
 import { createEl, formatActivityTime, formatRelativeTime, splitActivityMessage, type PanelData } from './panelState';
+import type { ScopedRulesUiCallbacks } from './scopedRulesUi';
 import { wireSettingsCategoryListDrag } from './treeDragDrop';
 
 /** Callbacks invoked by the Settings & Activity view to notify the Side Panel shell. */
@@ -20,6 +21,7 @@ export interface SettingsCallbacks {
   onRemoveRule: (domain: string) => void;
   onClearLearned: () => void;
   onStatus: (msg: string, tone?: 'neutral' | 'success' | 'error') => void;
+  wave6?: ScopedRulesUiCallbacks;
 }
 
 /** Public controller API for binding and refreshing the Settings & Activity view. */
@@ -448,7 +450,8 @@ export function createSettingsController(): SettingsController {
         onPinRule: (domain, categoryKey) => ctx.callbacks?.onPinRule(domain, categoryKey),
         onRemoveRule: (domain) => ctx.callbacks?.onRemoveRule(domain),
         onClearLearned: () => ctx.callbacks?.onClearLearned(),
-      });
+        wave6: ctx.callbacks?.wave6,
+      }, data.wave6);
       renderActivity(ctx.el, data);
     },
     bind(callbacks: SettingsCallbacks): void {

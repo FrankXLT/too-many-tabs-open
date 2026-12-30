@@ -1,17 +1,20 @@
 import type {
   ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, ModelCache,
 } from '../models/types';
+import type { GraduationSignature } from '../models/wave6Types';
 import { DEFAULT_PREFERENCES } from '../config/constants';
 import { GeminiError, redactSecret, verifyAndLoadModels } from '../ai/geminiAdapter';
 import {
   appendActivity, getActiveRun, getActivityLog, setActiveRun, updateActiveRunPhase,
 } from '../storage/activityLog';
+import { recordManualDragCorrection } from '../storage/correctionTracker';
 import {
   clearLearnedDomainRules, getDomainRulesSummary, pinDomainRule, pullDomainRulesFromCloud,
   recordDomainLearn, removeDomainRule, syncDomainRulesToCloud,
 } from '../storage/domainRuleStore';
 import { isPlainObject } from '../storage/envelope';
 import { commitVerifiedModelsIfKeyMatches, getSecrets, getTaxonomy, peekUndoStack } from '../storage/localStore';
+import { clearSessionDragLock, setSessionDragLock } from '../storage/provenanceTracker';
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, syncTaxonomyToCloud } from '../storage/syncStore';
 import { getVirtualTree } from '../storage/virtualTreeStore';
 import {
@@ -33,6 +36,7 @@ import {
 } from './virtualTreeOps';
 import { handleWave4Message } from './wave4MessageHandler';
 import { handleWave5Message } from './wave5MessageHandler';
+import { handleWave6Message } from './wave6MessageHandler';
 
 const STALE_RUN_MS = 150_000;
 const IDLE_RUN: ActiveRunState = { running: false, kind: null, startedAt: null };
@@ -242,6 +246,52 @@ async function executeCloseTab(raw: Record<string, unknown>): Promise<Background
   });
 }
 
+async function executeMoveTab(raw: Record<string, unknown>): Promise<BackgroundResponse<unknown>> {
+  const windowId = parseWindowId(raw.windowId), tabId = parseTabId(raw.tabId);
+  const categoryKey = parseNullStr(raw.categoryKey), subgroupId = parseNullStr(raw.subgroupId);
+  const targetIndex = raw.targetIndex === undefined ? undefined : parseIntVal(raw.targetIndex);
+  if (windowId === undefined || tabId === undefined || categoryKey === undefined || subgroupId === undefined || (raw.targetIndex !== undefined && targetIndex === undefined)) {
+    return invalidReq('Invalid moveTab parameters.');
+  }
+  return runInstantOp(async () => {
+    let prevCategoryKey: string | null = null;
+    let liveTab: chrome.tabs.Tab | null = null;
+    try {
+      const [tree, tab] = await Promise.all([getVirtualTree().catch(() => null), chrome.tabs.get(tabId).catch(() => null)]);
+      prevCategoryKey = tree?.windows[String(windowId)]?.assignments[String(tabId)]?.categoryKey ?? null;
+      liveTab = tab ?? null;
+    } catch (err: unknown) {
+      await safeLog(`Drag pre-read failed: ${err instanceof Error ? err.message : 'unknown error'}`, 'warning');
+    }
+    await moveTabToTarget(windowId, tabId, categoryKey, subgroupId, targetIndex);
+    let pendingGraduation: GraduationSignature | null = null;
+    if (categoryKey === null) {
+      try { await clearSessionDragLock(tabId); } catch (err: unknown) {
+        await safeLog(`Clear drag lock failed: ${err instanceof Error ? err.message : 'unknown error'}`, 'warning');
+      }
+    } else {
+      try { await setSessionDragLock(tabId, categoryKey, subgroupId ?? null, liveTab); } catch (err: unknown) {
+        await safeLog(`Set drag lock failed: ${err instanceof Error ? err.message : 'unknown error'}`, 'warning');
+      }
+      const tabUrl = liveTab?.url || liveTab?.pendingUrl || '';
+      if (prevCategoryKey !== categoryKey && tabUrl) {
+        try {
+          const taxonomy = await getTaxonomy();
+          const res = await recordManualDragCorrection({
+            tabUrl, tabTitle: liveTab?.title ?? '', fromCategoryKey: prevCategoryKey, toCategoryKey: categoryKey, taxonomy,
+          });
+          pendingGraduation = res.pendingGraduation;
+          await recordDomainLearn([{ urlOrDomain: tabUrl, categoryKey, source: 'drag' }], taxonomy);
+        } catch (err: unknown) {
+          await safeLog(`Drag learning failed: ${err instanceof Error ? err.message : 'unknown error'}`, 'warning');
+        }
+      }
+    }
+    scheduleWindowFingerprintSave(windowId);
+    return { ok: true, data: { moved: true, ...(pendingGraduation ? { pendingGraduation } : {}) } };
+  });
+}
+
 async function handleInstantTreeMessage(raw: Record<string, unknown>, type: string): Promise<BackgroundResponse<unknown> | null> {
   if (type === 'tmto:dissolveSubgroup') {
     const windowId = parseWindowId(raw.windowId), subgroupId = parseReqStr(raw.subgroupId);
@@ -258,26 +308,7 @@ async function handleInstantTreeMessage(raw: Record<string, unknown>, type: stri
     if (windowId === undefined || !subgroupId || !title) return invalidReq('Invalid renameSubgroup parameters.');
     return runInstantOp(async () => ({ ok: true, data: await renameSubgroup(windowId, subgroupId, title) }));
   }
-  if (type === 'tmto:moveTab') {
-    const windowId = parseWindowId(raw.windowId), tabId = parseTabId(raw.tabId);
-    const categoryKey = parseNullStr(raw.categoryKey), subgroupId = parseNullStr(raw.subgroupId);
-    const targetIndex = raw.targetIndex === undefined ? undefined : parseIntVal(raw.targetIndex);
-    if (windowId === undefined || tabId === undefined || categoryKey === undefined || subgroupId === undefined || (raw.targetIndex !== undefined && targetIndex === undefined)) {
-      return invalidReq('Invalid moveTab parameters.');
-    }
-    return runInstantOp(async () => {
-      await moveTabToTarget(windowId, tabId, categoryKey, subgroupId, targetIndex);
-      if (categoryKey !== null) {
-        try {
-          const [tab, taxonomy] = await Promise.all([chrome.tabs.get(tabId), getTaxonomy()]);
-          const tabUrl = tab?.url || tab?.pendingUrl;
-          if (tabUrl) await recordDomainLearn([{ urlOrDomain: tabUrl, categoryKey, source: 'drag' }], taxonomy);
-        } catch { /* best-effort domain learning on drag */ }
-      }
-      scheduleWindowFingerprintSave(windowId);
-      return { ok: true, data: { moved: true } };
-    });
-  }
+  if (type === 'tmto:moveTab') return executeMoveTab(raw);
   if (type === 'tmto:reorderCategories') {
     const windowId = parseWindowId(raw.windowId);
     const rawKeys = parseStrArr(raw.orderedCategoryKeys);
@@ -412,6 +443,7 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
   }
   return (await handleWave4Message(raw, { runWithActive: runWithActiveState }))
     ?? (await handleWave5Message(raw, { runWithActive: runWithActiveState }))
+    ?? (await handleWave6Message(raw))
     ?? (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))

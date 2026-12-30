@@ -291,6 +291,7 @@ function normalizePreferences(raw: unknown): Preferences {
   return {
     freedomMode,
     scopeMode,
+    learnFromDrags: typeof raw.learnFromDrags === 'boolean' ? raw.learnFromDrags : true,
     ...(typeof raw.organizeScopeAll === 'boolean' ? { organizeScopeAll: raw.organizeScopeAll } : {}),
     ...(typeof raw.organizeWithIntents === 'boolean' ? { organizeWithIntents: raw.organizeWithIntents } : {}),
   };

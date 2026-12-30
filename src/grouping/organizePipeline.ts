@@ -1,21 +1,26 @@
 import { DEFAULT_GEMINI_MODEL, GROUP_TITLE_MIN_LEN } from '../config/constants';
 import type {
-  ActiveRunKind, ActiveRunPhase, ActiveRunState, CategoryEntry, CombinedGroupingPlan, DomainRule, EligibleTabInfo,
+  ActiveRunKind, ActiveRunPhase, ActiveRunState, CategoryEntry, CombinedGroupingPlan, EligibleTabInfo,
   FreedomMode, GeminiThinkingLevel, GroupPlanInput, GroupingPlan, OrganizeRunResult, OrganizeTimingMetrics,
-  ProtectedConfig, ScopeMode, TaxonomyEnvelope, UndoSnapshotKind, UndoTabRecord, VirtualTreeState, VirtualTreeWindowState,
+  PrecedenceDecision, ProtectedConfig, ScopeMode, TaxonomyEnvelope, UndoSnapshotKind, UndoTabRecord,
+  VirtualTabAssignment, VirtualTreeState, VirtualTreeWindowState,
 } from '../models/types';
 import { extractUrlSignals, isGroupableUrl, slugifyCategoryKey } from '../utils/urlUtils';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
 import { buildFourSignalTabs, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
 import { buildLocalCombinedPlan, requestCombinedGroupingPlan } from '../ai/combinedIntentSchema';
-import { listDomainRules, matchDomainRule, matchDomainRuleSync, normalizeRuleDomain, recordDomainLearn } from '../storage/domainRuleStore';
+import { buildWave6HintsForTabs } from '../ai/intentHintBuilder';
+import { listDomainRules, readCustomHubsSafe, recordDomainLearn } from '../storage/domainRuleStore';
 import { acquireMutationLock, generateUuid, getModelCache, getProvenance, getSecrets, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
+import { computeActiveTetherGroups, createEmptyDwellProvenanceState, flushQualifiedDwell, getDwellProvenance, type ActiveTetherSummary } from '../storage/provenanceTracker';
+import { listScopedRules } from '../storage/scopedRuleStore';
 import { cloneVirtualTree, ensureWindowState, getVirtualTree, mutateVirtualTree, normalizeSubgroupTitle, pruneEmptySubgroups, reconcileTreeWithTabs } from '../storage/virtualTreeStore';
 import { appendActivity, updateActiveRunPhase } from '../storage/activityLog';
 import { isReopenInProgress, saveWindowFingerprint, scheduleWindowFingerprintSave } from '../storage/windowPersistence';
 import { scheduleDeviceSync } from '../storage/syncStore';
 import { applyCurrentGroupGravity, buildLocalGroupPlan } from './domainMatcher';
 import { isTabProtected } from './groupExecutor';
+import { buildBatchStandardSignals, classifyTabsWithPrecedence, collectTreeLearnEntries, hasLargeCategoryBucket, resolveAutoRouteDecision, toCategoryKeyMap, type PrecedenceClassification } from './precedenceResolver';
 import { sortWindowTabsContiguously } from './reorderOps';
 
 const LOCK_BUSY_MSG = 'Another tab operation is already in progress. Try again in a moment.';
@@ -33,12 +38,7 @@ export interface OrganizePipelineOptions {
   onPhase?: (phase: ActiveRunPhase, detail?: string) => void;
 }
 
-interface RuleClassification {
-  pinnedByTabId: Map<number, string>;
-  localCategoryByTabId: Map<number, string>;
-  unmatchedTabs: EligibleTabInfo[];
-  hasLargeLocalBucket: boolean;
-}
+type StandardAssignment = { categoryKey: string; assignedBy: 'rule' | 'ai' | 'user' | 'opener'; subgroupId?: string | null };
 
 interface PipelineResolution {
   engine: 'ai' | 'local';
@@ -48,7 +48,7 @@ interface PipelineResolution {
   geminiMs: number;
   fallbackReason?: string;
   thinkingLevel?: GeminiThinkingLevel;
-  standardAssignments?: Map<number, { categoryKey: string; assignedBy: 'rule' | 'ai' }>;
+  standardAssignments?: Map<number, StandardAssignment>;
   combinedPlan?: CombinedGroupingPlan;
 }
 
@@ -90,6 +90,7 @@ async function queryParticipatingTabs(
 function buildPipelineEligibleTabs(
   participatingTabs: readonly chrome.tabs.Tab[], tree: VirtualTreeState,
   categories: readonly CategoryEntry[], protectedTabs: ProtectedConfig, scopeMode: ScopeMode,
+  tetherSummary: ActiveTetherSummary, customHubs: readonly string[],
 ): { eligibleTabs: EligibleTabInfo[]; stripNeighbors: StripNeighborTab[]; skippedProtectedCount: number } {
   const catByKey = new Map(categories.map((c) => [c.categoryKey, c]));
   const idByKey = new Map<string, number>(), groupTitleById = new Map<number, string>();
@@ -112,7 +113,7 @@ function buildPipelineEligibleTabs(
     rawEligible.push({ tabId: tab.id, windowId: tab.windowId, index: tab.index, url, title: tab.title?.trim() || (sig.subdomainHost ? `${sig.subdomainHost}${sig.pathStem === '/' ? '' : sig.pathStem}` : url), groupId: vgId, openerTabId: tab.openerTabId });
   }
 
-  const signals = buildFourSignalTabs(rawEligible, byWin, groupTitleById);
+  const signals = buildFourSignalTabs(rawEligible, byWin, groupTitleById, buildWave6HintsForTabs(rawEligible, tetherSummary, customHubs));
   const eligibleTabs: EligibleTabInfo[] = [];
   rawEligible.forEach((raw, idx) => {
     const signal = signals[idx];
@@ -128,26 +129,10 @@ function buildPipelineEligibleTabs(
   return { eligibleTabs, stripNeighbors, skippedProtectedCount };
 }
 
-function classifyRulesForTabs(
-  eligibleTabs: readonly EligibleTabInfo[], rules: readonly DomainRule[], validCategoryKeys: ReadonlySet<string>,
-): RuleClassification {
-  const pinnedByTabId = new Map<number, string>(), localCategoryByTabId = new Map<number, string>();
-  const unmatchedTabs: EligibleTabInfo[] = [], bucketCounts = new Map<string, number>();
-  for (const tab of eligibleTabs) {
-    const match = matchDomainRuleSync(tab.url, rules, validCategoryKeys);
-    if (match && (match.confidence === 'pinned' || match.confidence === 'high')) {
-      if (match.confidence === 'pinned') pinnedByTabId.set(tab.tabId, match.rule.categoryKey);
-      localCategoryByTabId.set(tab.tabId, match.rule.categoryKey);
-      bucketCounts.set(match.rule.categoryKey, (bucketCounts.get(match.rule.categoryKey) ?? 0) + 1);
-    } else unmatchedTabs.push(tab);
-  }
-  return { pinnedByTabId, localCategoryByTabId, unmatchedTabs, hasLargeLocalBucket: Array.from(bucketCounts.values()).some((n) => n >= INTENT_SPLIT_MIN_TABS) };
-}
-
 function mapStandardPlanAssignments(
   plan: GroupingPlan, unmatchedTabs: readonly EligibleTabInfo[], enabledCats: readonly CategoryEntry[], assignedBy: 'rule' | 'ai',
-): Map<number, { categoryKey: string; assignedBy: 'rule' | 'ai' }> {
-  const out = new Map<number, { categoryKey: string; assignedBy: 'rule' | 'ai' }>();
+): Map<number, StandardAssignment> {
+  const out = new Map<number, StandardAssignment>();
   const catLookup = new Map(enabledCats.flatMap((c) => [[c.categoryKey.toLowerCase(), c.categoryKey], [c.label.toLowerCase(), c.categoryKey]]));
   for (const prop of plan.groups) {
     const targetKey = catLookup.get(prop.categoryKey.trim().toLowerCase()) ?? catLookup.get(prop.title.trim().toLowerCase()) ?? (prop.categoryKey.trim() || slugifyCategoryKey(prop.title));
@@ -160,21 +145,24 @@ function mapStandardPlanAssignments(
 }
 
 async function resolveStandardOrganize(
-  options: OrganizePipelineOptions, classification: RuleClassification, enabledCats: CategoryEntry[], onNetPhase: (p: 'sending' | 'waiting') => void,
+  options: OrganizePipelineOptions, classification: PrecedenceClassification, enabledCats: CategoryEntry[],
+  tetherSummary: ActiveTetherSummary, customHubs: readonly string[], onNetPhase: (p: 'sending' | 'waiting') => void,
 ): Promise<PipelineResolution> {
-  const standardAssignments = new Map<number, { categoryKey: string; assignedBy: 'rule' | 'ai' }>();
-  for (const [id, categoryKey] of classification.localCategoryByTabId.entries()) standardAssignments.set(id, { categoryKey, assignedBy: 'rule' });
-  const { unmatchedTabs } = classification;
+  const standardAssignments = new Map<number, StandardAssignment>();
+  for (const [id, d] of classification.pinnedByTabId.entries()) {
+    standardAssignments.set(id, { categoryKey: d.categoryKey, assignedBy: d.assignedBy, ...(d.tier === 1 ? { subgroupId: d.subgroupId } : {}) });
+  }
+  const unmatchedTabs = classification.unpinnedTabs;
   if (unmatchedTabs.length === 0) return { engine: 'local', modelId: 'local-rules', localCount: standardAssignments.size, aiCount: 0, geminiMs: 0, standardAssignments };
 
   const input: GroupPlanInput = {
     mode: 'group', scopeMode: options.scopeMode, freedomMode: options.freedomMode, parentCategoryKey: null,
     categories: enabledCats.map(({ categoryKey, label, description, excludeHints }) => ({ categoryKey, label, description, excludeHints })),
-    existingManualGroups: [], recentCorrections: [], tabs: unmatchedTabs.map((t, idx) => ({ ...t.signal, i: idx })),
+    existingManualGroups: [], recentCorrections: [], tabs: buildBatchStandardSignals(unmatchedTabs, tetherSummary, customHubs),
   };
   const { apiKey, modelId } = await readGeminiCreds();
   const fallbackLocal = (reason: string, geminiMs: number): PipelineResolution => {
-    for (const [id, entry] of mapStandardPlanAssignments(buildLocalGroupPlan(input, [...unmatchedTabs], enabledCats), unmatchedTabs, enabledCats, 'rule').entries()) standardAssignments.set(id, entry);
+    for (const [id, entry] of mapStandardPlanAssignments(buildLocalGroupPlan(input, [...unmatchedTabs], enabledCats, customHubs), unmatchedTabs, enabledCats, 'rule').entries()) standardAssignments.set(id, entry);
     return { engine: 'local', modelId: 'local-rules', localCount: standardAssignments.size, aiCount: 0, geminiMs, fallbackReason: reason, standardAssignments };
   };
   if (!apiKey) return fallbackLocal('No Gemini API key saved — used local rules.', 0);
@@ -186,7 +174,7 @@ async function resolveStandardOrganize(
     const geminiMs = Math.max(0, Math.round(performance.now() - tG0));
     const aiMatched = mapStandardPlanAssignments(applyCurrentGroupGravity([...unmatchedTabs], rawPlan, options.scopeMode, enabledCats), unmatchedTabs, enabledCats, 'ai');
     for (const [id, entry] of aiMatched.entries()) standardAssignments.set(id, entry);
-    return { engine: 'ai', modelId, localCount: classification.localCategoryByTabId.size, aiCount: aiMatched.size, geminiMs, thinkingLevel, standardAssignments };
+    return { engine: 'ai', modelId, localCount: classification.pinnedByTabId.size, aiCount: aiMatched.size, geminiMs, thinkingLevel, standardAssignments };
   } catch (error) {
     const raw = error instanceof Error && error.message.trim() ? error.message.trim() : 'Gemini grouping unavailable.';
     return fallbackLocal(redactSecret(raw, apiKey), Math.max(0, Math.round(performance.now() - tG0)));
@@ -195,25 +183,29 @@ async function resolveStandardOrganize(
 
 async function resolveCombinedOrganize(
   eligibleTabs: EligibleTabInfo[], stripNeighbors: StripNeighborTab[], taxonomy: TaxonomyEnvelope,
-  classification: RuleClassification, onNetPhase: (p: 'sending' | 'waiting') => void,
+  classification: PrecedenceClassification, customHubs: readonly string[], onNetPhase: (p: 'sending' | 'waiting') => void,
 ): Promise<PipelineResolution> {
-  if (classification.unmatchedTabs.length === 0 && !classification.hasLargeLocalBucket) {
+  const localCategoryByTabId = toCategoryKeyMap(classification.pinnedByTabId);
+  const hasLargeLocalBucket = hasLargeCategoryBucket(classification.pinnedByTabId, INTENT_SPLIT_MIN_TABS);
+  if (classification.unpinnedTabs.length === 0 && !hasLargeLocalBucket && classification.tetheredUnpinnedTabIds.size === 0) {
     return {
-      engine: 'local', modelId: 'local-rules', localCount: classification.localCategoryByTabId.size, aiCount: 0, geminiMs: 0,
-      combinedPlan: buildLocalCombinedPlan(eligibleTabs, taxonomy, classification.localCategoryByTabId),
+      engine: 'local', modelId: 'local-rules', localCount: localCategoryByTabId.size, aiCount: 0, geminiMs: 0,
+      combinedPlan: buildLocalCombinedPlan(eligibleTabs, taxonomy, localCategoryByTabId, classification.wave6Hints, customHubs),
     };
   }
   const { apiKey, modelId } = await readGeminiCreds();
   const fallbackLocal = (reason: string, geminiMs: number): PipelineResolution => ({
     engine: 'local', modelId: 'local-rules', localCount: eligibleTabs.length, aiCount: 0, geminiMs,
-    fallbackReason: reason, combinedPlan: buildLocalCombinedPlan(eligibleTabs, taxonomy, classification.localCategoryByTabId),
+    fallbackReason: reason, combinedPlan: buildLocalCombinedPlan(eligibleTabs, taxonomy, localCategoryByTabId, classification.wave6Hints, customHubs),
   });
   if (!apiKey) return fallbackLocal('No Gemini API key saved — used local rules.', 0);
 
   const tG0 = performance.now();
   try {
-    const res = await requestCombinedGroupingPlan({ apiKey, modelId, eligibleTabs, stripNeighbors, taxonomy, pinnedByTabId: classification.pinnedByTabId, onPhase: onNetPhase });
-    const localCount = classification.localCategoryByTabId.size;
+    const res = await requestCombinedGroupingPlan({
+      apiKey, modelId, eligibleTabs, stripNeighbors, taxonomy, pinnedByTabId: localCategoryByTabId, wave6Hints: classification.wave6Hints, onPhase: onNetPhase,
+    });
+    const localCount = localCategoryByTabId.size;
     return {
       engine: 'ai', modelId: res.modelId, localCount, aiCount: Math.max(0, eligibleTabs.length - localCount),
       geminiMs: Math.max(0, Math.round(performance.now() - tG0)), thinkingLevel: res.thinkingLevel, combinedPlan: res.plan,
@@ -226,7 +218,7 @@ async function resolveCombinedOrganize(
 
 function assignTabInWindow(
   tree: VirtualTreeState, win: VirtualTreeWindowState, tabId: number, windowId: number,
-  categoryKey: string, subgroupId: string | null, assignedBy: 'rule' | 'ai', nowIso: string, preserveSubgroup: boolean,
+  categoryKey: string, subgroupId: string | null, assignedBy: VirtualTabAssignment['assignedBy'], nowIso: string, preserveSubgroup: boolean,
 ): { changed: boolean; createdGroup: boolean } {
   const existing = win.assignments[String(tabId)];
   tree.detachedTabIds = tree.detachedTabIds.filter((id) => id !== tabId);
@@ -243,7 +235,7 @@ function assignTabInWindow(
 
 function applyCombinedToTree(
   tree: VirtualTreeState, plan: CombinedGroupingPlan, verifiedTabWin: Map<number, number>,
-  taxonomy: TaxonomyEnvelope, localCatByTabId: ReadonlyMap<number, string>, engine: 'ai' | 'local', nowIso: string,
+  taxonomy: TaxonomyEnvelope, classification: PrecedenceClassification, engine: 'ai' | 'local', nowIso: string,
 ): { groupedCount: number; newGroupsCreated: number; subgroupsCreated: number; touchedWins: Set<number> } {
   const catLabels = new Map(taxonomy.categories.map((c) => [c.categoryKey, c.label]));
   const touchedWins = new Set<number>();
@@ -264,8 +256,13 @@ function applyCombinedToTree(
     if (winId === undefined) return;
     const win = ensureWindowState(tree, winId);
     touchedWins.add(winId);
-    const assignedBy = localCatByTabId.get(tabId) === catKey && !subId ? 'rule' : (engine === 'ai' ? 'ai' : 'rule');
-    const res = assignTabInWindow(tree, win, tabId, winId, catKey, subId, assignedBy, nowIso, false);
+    const d = classification.pinnedByTabId.get(tabId);
+    const targetCat = d?.tier === 1 ? d.categoryKey : catKey;
+    const targetSub = d?.tier === 1 ? (d.subgroupId && win.subgroups[d.subgroupId] ? d.subgroupId : null) : subId;
+    const assignedBy: VirtualTabAssignment['assignedBy'] = d?.tier === 1
+      ? 'user'
+      : (d && d.categoryKey === catKey && !subId ? d.assignedBy : (engine === 'ai' ? 'ai' : 'rule'));
+    const res = assignTabInWindow(tree, win, tabId, winId, targetCat, targetSub, assignedBy, nowIso, false);
     if (res.changed) groupedCount += 1;
     if (res.createdGroup) newGroupsCreated += 1;
   };
@@ -273,7 +270,11 @@ function applyCombinedToTree(
   for (const group of plan.groups) {
     for (const intent of group.intents) {
       const byWin = new Map<number, number[]>();
-      for (const id of intent.tabs) { const w = verifiedTabWin.get(id); if (w !== undefined) byWin.set(w, [...(byWin.get(w) ?? []), id]); }
+      for (const id of intent.tabs) {
+        if (classification.dragLockedTabIds.has(id)) { place(id, group.target, null); continue; }
+        const w = verifiedTabWin.get(id);
+        if (w !== undefined) byWin.set(w, [...(byWin.get(w) ?? []), id]);
+      }
       for (const [winId, winTabIds] of byWin.entries()) {
         const subId = winTabIds.length >= 2 ? findOrCreateSub(ensureWindowState(tree, winId), group.target, intent.label) : null;
         for (const tabId of winTabIds) place(tabId, group.target, subId);
@@ -285,7 +286,7 @@ function applyCombinedToTree(
 }
 
 function applyStandardToTree(
-  tree: VirtualTreeState, assignments: ReadonlyMap<number, { categoryKey: string; assignedBy: 'rule' | 'ai' }>,
+  tree: VirtualTreeState, assignments: ReadonlyMap<number, StandardAssignment>,
   verifiedTabWin: Map<number, number>, nowIso: string,
 ): { groupedCount: number; newGroupsCreated: number; touchedWins: Set<number> } {
   const touchedWins = new Set<number>();
@@ -294,7 +295,10 @@ function applyStandardToTree(
     const winId = verifiedTabWin.get(tabId);
     if (winId === undefined) continue;
     touchedWins.add(winId);
-    const res = assignTabInWindow(tree, ensureWindowState(tree, winId), tabId, winId, entry.categoryKey, null, entry.assignedBy, nowIso, true);
+    const win = ensureWindowState(tree, winId);
+    const isLocked = entry.assignedBy === 'user';
+    const subId = isLocked && entry.subgroupId && win.subgroups[entry.subgroupId] ? entry.subgroupId : null;
+    const res = assignTabInWindow(tree, win, tabId, winId, entry.categoryKey, subId, entry.assignedBy, nowIso, !isLocked);
     if (res.changed) groupedCount += 1;
     if (res.createdGroup) newGroupsCreated += 1;
   }
@@ -303,7 +307,7 @@ function applyStandardToTree(
 
 async function commitUnderLock(
   options: OrganizePipelineOptions, eligibleTabs: readonly EligibleTabInfo[],
-  classification: RuleClassification, resolution: PipelineResolution,
+  classification: PrecedenceClassification, resolution: PipelineResolution, customHubs: readonly string[],
 ): Promise<{ groupedCount: number; newlyProtected: number; newGroupsCreated: number; verifiedCount: number; lockFailed?: boolean }> {
   const lockToken = await acquireMutationLock();
   if (!lockToken) return { groupedCount: 0, newlyProtected: 0, newGroupsCreated: 0, verifiedCount: eligibleTabs.length, lockFailed: true };
@@ -324,7 +328,7 @@ async function commitUnderLock(
       const prevTree = cloneVirtualTree(latest);
       if (resolution.combinedPlan) {
         ({ groupedCount, newGroupsCreated, subgroupsCreated, touchedWins } = applyCombinedToTree(
-          latest, resolution.combinedPlan, verifiedTabWin, freshTaxonomy, classification.localCategoryByTabId, resolution.engine, nowIso));
+          latest, resolution.combinedPlan, verifiedTabWin, freshTaxonomy, classification, resolution.engine, nowIso));
       } else if (resolution.standardAssignments) {
         ({ groupedCount, newGroupsCreated, touchedWins } = applyStandardToTree(latest, resolution.standardAssignments, verifiedTabWin, nowIso));
       }
@@ -350,27 +354,10 @@ async function commitUnderLock(
       await sortWindowTabsContiguously(winId, savedTree, order, freshTaxonomy.protectedTabs);
       await saveWindowFingerprint(winId, undefined, savedTree);
     }
-    const domainCounts = new Map<string, Map<string, number>>();
-    for (const [tabId, winId] of verifiedTabWin.entries()) {
-      if (classification.pinnedByTabId.has(tabId)) continue;
-      const liveUrl = liveById.get(tabId)?.url;
-      const domain = isHttpOrHttpsUrl(liveUrl) ? normalizeRuleDomain(liveUrl) : null;
-      const assigned = savedTree.windows[String(winId)]?.assignments[String(tabId)];
-      if (!domain || !assigned) continue;
-      const counts = domainCounts.get(domain) ?? new Map<string, number>();
-      counts.set(assigned.categoryKey, (counts.get(assigned.categoryKey) ?? 0) + 1);
-      domainCounts.set(domain, counts);
-    }
-    const learnEntries: Array<{ urlOrDomain: string; categoryKey: string; source: 'organize' }> = [];
-    for (const [domain, counts] of domainCounts.entries()) {
-      let total = 0, bestKey = '', bestCount = 0;
-      for (const [catKey, count] of counts.entries()) {
-        total += count;
-        if (count > bestCount) { bestCount = count; bestKey = catKey; }
-      }
-      if (bestKey && bestCount * 2 > total) learnEntries.push({ urlOrDomain: domain, categoryKey: bestKey, source: 'organize' });
-    }
-    if (learnEntries.length > 0) await recordDomainLearn(learnEntries, freshTaxonomy);
+    const learnEntries = collectTreeLearnEntries(
+      verifiedTabWin, savedTree, classification.pinnedByTabId, liveById, customHubs, classification.tetheredUnpinnedTabIds,
+    );
+    if (learnEntries.length > 0) await recordDomainLearn(learnEntries, freshTaxonomy, undefined, customHubs);
     return { groupedCount, newlyProtected, newGroupsCreated, verifiedCount: verifiedTabWin.size };
   } finally { await releaseMutationLock(lockToken); }
 }
@@ -399,12 +386,14 @@ export async function organizeWithPipeline(options: OrganizePipelineOptions): Pr
 
   try {
     await setPhase('local_rules');
-    const [taxonomy, allLiveTabs] = await Promise.all([getTaxonomy(), chrome.tabs.query({})]);
+    const [taxonomy, allLiveTabs, customHubs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), readCustomHubsSafe()]);
+    const dwellState = await flushQualifiedDwell(undefined, customHubs).catch(() => createEmptyDwellProvenanceState());
+    const tetherSummary = computeActiveTetherGroups(allLiveTabs, dwellState);
     const participatingTabs = await queryParticipatingTabs(options.scopeMode, allLiveTabs, options.activeWindowId, options.tabIds);
     const tree = await reconcileTreeWithTabs(allLiveTabs);
     const enabledCats = taxonomy.categories.filter((c) => c.enabled);
     const { eligibleTabs, stripNeighbors, skippedProtectedCount } = buildPipelineEligibleTabs(
-      participatingTabs, tree, taxonomy.categories, taxonomy.protectedTabs, options.scopeMode);
+      participatingTabs, tree, taxonomy.categories, taxonomy.protectedTabs, options.scopeMode, tetherSummary, customHubs);
 
     if (eligibleTabs.length === 0) {
       const localRulesMs = Math.max(0, Math.round(performance.now() - t0));
@@ -412,14 +401,14 @@ export async function organizeWithPipeline(options: OrganizePipelineOptions): Pr
       return finish({ engine: 'local', scopeMode: options.scopeMode, freedomMode: options.freedomMode, groupedCount: 0, skippedProtectedCount, unchangedCount: 0, newGroupsCreated: 0, emptyReason: 'No eligible tabs to organize.', elapsedMs: localRulesMs, metrics }, undefined, 'No eligible tabs to organize.');
     }
 
-    const rules = await listDomainRules(taxonomy);
-    const classification = classifyRulesForTabs(eligibleTabs, rules, new Set(enabledCats.map((c) => c.categoryKey)));
+    const [hostRules, scopedRules] = await Promise.all([listDomainRules(taxonomy), listScopedRules(taxonomy).catch(() => [])]);
+    const classification = classifyTabsWithPrecedence(eligibleTabs, hostRules, scopedRules, taxonomy, tetherSummary, customHubs);
     const localRulesMs = Math.max(0, Math.round(performance.now() - t0));
     const resolution = options.withIntents
-      ? await resolveCombinedOrganize(eligibleTabs, stripNeighbors, taxonomy, classification, onNetPhase)
-      : await resolveStandardOrganize(options, classification, enabledCats, onNetPhase);
+      ? await resolveCombinedOrganize(eligibleTabs, stripNeighbors, taxonomy, classification, customHubs, onNetPhase)
+      : await resolveStandardOrganize(options, classification, enabledCats, tetherSummary, customHubs, onNetPhase);
 
-    const committed = await commitUnderLock(options, eligibleTabs, classification, resolution);
+    const committed = await commitUnderLock(options, eligibleTabs, classification, resolution, customHubs);
     const totalMs = Math.max(0, Math.round(performance.now() - t0));
     const metrics: OrganizeTimingMetrics = { localRulesMs, geminiMs: resolution.geminiMs, totalMs, localCount: resolution.localCount, aiCount: resolution.aiCount, modelId: resolution.modelId, mode };
 
@@ -445,9 +434,19 @@ export async function organizeWithPipeline(options: OrganizePipelineOptions): Pr
   }
 }
 
+async function resolveTabAutoRoute(
+  tab: chrome.tabs.Tab, taxonomy: TaxonomyEnvelope, liveTabs: readonly chrome.tabs.Tab[],
+): Promise<PrecedenceDecision | null> {
+  const [hostRules, scopedRules, customHubs, dwellState] = await Promise.all([
+    listDomainRules(taxonomy), listScopedRules(taxonomy).catch(() => []),
+    readCustomHubsSafe(), getDwellProvenance().catch(() => createEmptyDwellProvenanceState()),
+  ]);
+  return resolveAutoRouteDecision(tab, hostRules, scopedRules, taxonomy, computeActiveTetherGroups(liveTabs, dwellState), customHubs);
+}
+
 /**
- * Auto-routes a tab matching a Pinned ("Always Open Here") domain rule in 0 ms,
- * respecting protected/pinned/detached tabs and manual `user` drags unless URL changed.
+ * Auto-routes a tab matching a Tier 2 scoped rule or Tier 4 pinned broad rule in 0 ms,
+ * respecting Tier 1 drag locks, protected/pinned/detached tabs, and manual drags unless URL changed.
  */
 export async function maybeAutoRoutePinnedTab(tab: chrome.tabs.Tab, options?: { urlChanged?: boolean }): Promise<boolean> {
   if (typeof tab.id !== 'number' || tab.id <= 0 || typeof tab.windowId !== 'number' || tab.pinned || !isHttpOrHttpsUrl(tab.url) || isReopenInProgress(tab.windowId)) return false;
@@ -455,11 +454,10 @@ export async function maybeAutoRoutePinnedTab(tab: chrome.tabs.Tab, options?: { 
   const [taxonomy, tree] = await Promise.all([getTaxonomy(), getVirtualTree()]);
   if (isTabProtected(tab, taxonomy.protectedTabs) || tree.detachedTabIds.includes(tabId)) return false;
 
-  const match = await matchDomainRule(tab.url, taxonomy);
-  if (match?.confidence !== 'pinned') return false;
-  const targetKey = match.rule.categoryKey;
+  const decision = await resolveTabAutoRoute(tab, taxonomy, [tab]);
+  if (!decision) return false;
   const pre = tree.windows[String(windowId)]?.assignments[String(tabId)];
-  if (pre?.categoryKey === targetKey || (pre?.assignedBy === 'user' && !options?.urlChanged)) return false;
+  if (pre?.categoryKey === decision.categoryKey || (pre?.assignedBy === 'user' && !options?.urlChanged)) return false;
 
   const lockToken = await acquireMutationLock();
   if (!lockToken) return false;
@@ -469,9 +467,9 @@ export async function maybeAutoRoutePinnedTab(tab: chrome.tabs.Tab, options?: { 
     const [freshTaxonomy, liveTabs] = await Promise.all([getTaxonomy(), chrome.tabs.query({ windowId })]);
     const liveTab = liveTabs.find((t) => t.id === tabId);
     if (!liveTab || liveTab.pinned || !isHttpOrHttpsUrl(liveTab.url) || isTabProtected(liveTab, freshTaxonomy.protectedTabs)) return false;
-    const freshMatch = await matchDomainRule(liveTab.url, freshTaxonomy);
-    if (freshMatch?.confidence !== 'pinned') return false;
-    const liveKey = freshMatch.rule.categoryKey;
+    const freshDecision = await resolveTabAutoRoute(liveTab, freshTaxonomy, liveTabs);
+    if (!freshDecision) return false;
+    const liveKey = freshDecision.categoryKey;
     const savedTree = await mutateVirtualTree((latest) => {
       if (latest.detachedTabIds.includes(tabId)) return latest;
       const win = ensureWindowState(latest, windowId), cur = win.assignments[String(tabId)];

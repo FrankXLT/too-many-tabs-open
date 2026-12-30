@@ -7,6 +7,10 @@ import { pullDomainRulesFromCloud, syncDomainRulesToCloud } from '../src/storage
 import {
   acquireMutationLock, ensureDeviceInfo, getTaxonomy, releaseMutationLock,
 } from '../src/storage/localStore';
+import {
+  onTabActivatedProvenance, onTabCreatedProvenance, onTabRemovedProvenance,
+  onTabUpdatedProvenance, onWindowFocusChangedProvenance,
+} from '../src/storage/provenanceTracker';
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, scheduleDeviceSync } from '../src/storage/syncStore';
 import { getVirtualTree, recordOpenerInheritance, removeTabFromTree } from '../src/storage/virtualTreeStore';
 import {
@@ -14,6 +18,14 @@ import {
 } from '../src/storage/windowPersistence';
 
 const HTTP_URL_RE = /^https?:\/\//i;
+
+function runSafe(fn: () => Promise<unknown>): void {
+  void (async () => {
+    try {
+      await fn();
+    } catch { /* ignore transient service-worker listener errors */ }
+  })();
+}
 
 function ensureSidePanelBehavior(): void {
   chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => undefined);
@@ -43,7 +55,14 @@ async function bootstrapDefaults(): Promise<void> {
 
 async function handleTabCreated(tab: chrome.tabs.Tab): Promise<void> {
   try {
-    const inherited = await recordOpenerInheritance(tab);
+    let blockOpenerInheritance = false;
+    try {
+      const openerTab = typeof tab.openerTabId === 'number'
+        ? await chrome.tabs.get(tab.openerTabId).catch(() => null)
+        : null;
+      ({ blockOpenerInheritance } = await onTabCreatedProvenance(tab, openerTab));
+    } catch { /* ignore transient provenance errors */ }
+    const inherited = blockOpenerInheritance ? false : await recordOpenerInheritance(tab);
     if (inherited && !tab.pinned) {
       const lockToken = await acquireMutationLock();
       if (lockToken) {
@@ -68,13 +87,46 @@ async function handleTabCreated(tab: chrome.tabs.Tab): Promise<void> {
   } catch { /* ignore transient tab creation errors */ }
 }
 
-async function handleTabUpdated(tab: chrome.tabs.Tab, urlChanged: boolean): Promise<void> {
+async function handleTabActivated(activeInfo: { tabId: number; windowId: number }): Promise<void> {
   try {
-    await tryRehydrateWindow(tab.windowId).catch(() => undefined);
-    await maybeAutoRoutePinnedTab(tab, { urlChanged }).catch(() => false);
+    let tab: chrome.tabs.Tab | null = null;
+    try {
+      tab = await chrome.tabs.get(activeInfo.tabId);
+    } catch {
+      tab = null;
+    }
+    await onTabActivatedProvenance(activeInfo, tab);
+  } catch { /* ignore transient tab activation errors */ }
+}
+
+async function handleTabUpdated(
+  tabId: number,
+  changeInfo: { url?: string; title?: string; status?: string },
+  tab: chrome.tabs.Tab,
+): Promise<void> {
+  try {
+    await onTabUpdatedProvenance(tabId, changeInfo, tab).catch(() => undefined);
+    if (changeInfo.url || changeInfo.status === 'complete') {
+      await tryRehydrateWindow(tab.windowId).catch(() => undefined);
+      await maybeAutoRoutePinnedTab(tab, { urlChanged: Boolean(changeInfo.url) }).catch(() => false);
+    }
     scheduleWindowFingerprintSave(tab.windowId);
     await scheduleDeviceSync();
   } catch { /* ignore transient tab update errors */ }
+}
+
+async function handleTabRemoved(
+  tabId: number,
+  removeInfo: { windowId: number; isWindowClosing: boolean },
+): Promise<void> {
+  try {
+    await Promise.all([
+      removeTabFromTree(tabId, removeInfo.windowId).catch(() => undefined),
+      onTabRemovedProvenance(tabId, removeInfo.windowId).catch(() => undefined),
+    ]);
+    if (!removeInfo.isWindowClosing) scheduleWindowFingerprintSave(removeInfo.windowId);
+    await scheduleDeviceSync();
+  } catch { /* ignore transient tab removal errors */ }
 }
 
 export default defineBackground(() => {
@@ -93,50 +145,54 @@ export default defineBackground(() => {
 
   chrome.windows?.onCreated?.addListener((win) => {
     if (typeof win.id === 'number' && win.id > 0 && (win.type === undefined || win.type === 'normal')) {
-      void tryRehydrateWindow(win.id).catch(() => undefined);
+      const winId = win.id;
+      runSafe(() => tryRehydrateWindow(winId));
     }
   });
 
   chrome.windows?.onRemoved?.addListener((windowId) => {
-    if (windowId > 0) void recordWindowClosed(windowId).catch(() => undefined);
+    if (windowId > 0) runSafe(() => recordWindowClosed(windowId));
+  });
+
+  chrome.windows?.onFocusChanged?.addListener((windowId) => {
+    runSafe(() => onWindowFocusChangedProvenance(windowId));
   });
 
   chrome.tabs.onCreated.addListener((tab) => {
     void handleTabCreated(tab);
   });
 
-  chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
-    void removeTabFromTree(tabId, removeInfo.windowId)
-      .then(() => {
-        if (!removeInfo.isWindowClosing) scheduleWindowFingerprintSave(removeInfo.windowId);
-        return scheduleDeviceSync();
-      })
-      .catch(() => undefined);
+  chrome.tabs.onActivated?.addListener((activeInfo) => {
+    void handleTabActivated(activeInfo);
   });
 
-  chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-    if (changeInfo.url || changeInfo.status === 'complete') {
-      void handleTabUpdated(tab, Boolean(changeInfo.url));
-    } else if (changeInfo.title) {
-      scheduleWindowFingerprintSave(tab.windowId);
-      void scheduleDeviceSync().catch(() => undefined);
+  chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
+    void handleTabRemoved(tabId, removeInfo);
+  });
+
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
+      void handleTabUpdated(tabId, changeInfo, tab);
     }
   });
 
   chrome.tabGroups?.onRemoved?.addListener((group) => {
     if (typeof group?.windowId !== 'number' || group.windowId <= 0) return;
-    void chrome.tabGroups.query({ windowId: group.windowId })
-      .then((liveGroups) => reconcileMobileGroups(group.windowId, liveGroups))
-      .catch(() => undefined);
+    const windowId = group.windowId;
+    runSafe(async () => {
+      const liveGroups = await chrome.tabGroups.query({ windowId });
+      await reconcileMobileGroups(windowId, liveGroups);
+    });
   });
 
   chrome.alarms?.onAlarm.addListener((alarm) => {
     if (alarm.name === ALARM_NAMES.syncFlush) {
-      void Promise.all([chrome.tabs.query({}), getVirtualTree()])
-        .then(([allTabs, tree]) => flushDeviceSnapshot(allTabs, tree))
-        .catch(() => undefined);
+      runSafe(async () => {
+        const [allTabs, tree] = await Promise.all([chrome.tabs.query({}), getVirtualTree()]);
+        await flushDeviceSnapshot(allTabs, tree);
+      });
     } else if (alarm.name === ALARM_NAMES.rulesSyncFlush) {
-      void syncDomainRulesToCloud().catch(() => undefined);
+      runSafe(() => syncDomainRulesToCloud());
     }
   });
 });

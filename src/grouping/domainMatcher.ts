@@ -4,6 +4,7 @@ import type {
 } from '../models/types';
 import { slugifyCategoryKey } from '../utils/urlUtils';
 import { truncateAtWordBoundary, validateGroupPlan } from '../ai/promptBuilder';
+import { isAuthSink, isChameleonHub, isNeutralLaunchpad } from './chameleonHubs';
 
 export interface BuiltinCategoryRule {
   domains: readonly string[];
@@ -330,6 +331,7 @@ export function buildLocalGroupPlan(
   input: GroupPlanInput,
   tabs: EligibleTabInfo[],
   enabledCategories: CategoryEntry[],
+  customHubs?: readonly string[],
 ): GroupingPlan {
   const catByKey = new Map<string, CategoryEntry>(enabledCategories.map((c) => [c.categoryKey, c]));
   const acc = createGroupAccumulator();
@@ -346,7 +348,12 @@ export function buildLocalGroupPlan(
       acc.add(tab.currentGroupKey ?? slugifyCategoryKey(tab.currentGroupTitle), tab.currentGroupTitle, Boolean(tab.currentGroupKey), 'Kept in existing group.', idx);
       return;
     }
-    if (tab.registrableDomain) {
+    if (
+      tab.registrableDomain
+      && !isChameleonHub(tab.url, customHubs)
+      && !isNeutralLaunchpad(tab.url)
+      && !isAuthSink(tab.url)
+    ) {
       const bucket = leftoverByDomain.get(tab.registrableDomain) ?? [];
       bucket.push(idx);
       leftoverByDomain.set(tab.registrableDomain, bucket);

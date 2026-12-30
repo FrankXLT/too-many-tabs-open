@@ -54,6 +54,7 @@ export const STORAGE_KEYS = {
     syncQueue: 'tmto:syncQueue',
     domainRules: 'tmto:domainRules',
     windowFingerprints: 'tmto:windowFingerprints',
+    chameleonHubs: 'tmto:chameleonHubs',
   },
   session: {
     provenance: 'tmto:provenance',
@@ -63,6 +64,7 @@ export const STORAGE_KEYS = {
     activeRun: 'tmto:activeRun',
     virtualTree: 'tmto:virtualTree',
     looseTabWindow: 'tmto:looseTabWindow',
+    dwellProvenance: 'tmto:dwellProvenance',
   },
   sync: {
     taxonomy: 'tmto:sync:taxonomy',
@@ -109,6 +111,15 @@ export const STATUS_COMPLETE_HOLD_MS = 5_000;
 /** Maximum number of bookmark tabs opened at once when opening a bookmark folder. */
 export const BOOKMARK_FOLDER_OPEN_MAX = 40;
 
+/** Wave 6 (v0.6.0) Chameleon Hubs, drag-graduation, and co-dwell provenance bounds. */
+export const CO_DWELL_WINDOW_MS = 600_000;
+export const CO_DWELL_MAX_SWITCHES = 24;
+export const DRAG_GRADUATION_THRESHOLD = 3;
+export const CUSTOM_HUBS_MAX = 64;
+export const PROVENANCE_MAX_TABS = 250;
+export const PROVENANCE_MAX_BONDS = 64;
+export const WAVE6_QUALIFIED_DWELL_MS = DWELL_MS;
+
 /** All 9 valid Chrome tab group colors (`chrome.tabGroups.ColorEnum`). */
 export const TAB_GROUP_COLORS: readonly TabGroupColor[] = [
   'grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange',
@@ -134,10 +145,11 @@ export const DEFAULT_PROTECTED_TABS: ProtectedConfig = {
   protectedDomains: ['router.lan', 'ha-dev.lan', '*.internal'],
 };
 
-/** Default freedom and scope preferences. */
+/** Default freedom, scope, and Wave 6 (v0.6.0) drag-learning preferences. */
 export const DEFAULT_PREFERENCES: Preferences = {
   freedomMode: 'balanced',
   scopeMode: 'organize_ungrouped',
+  learnFromDrags: true,
 };
 
 const DEFAULT_CATEGORY_SPECS: ReadonlyArray<

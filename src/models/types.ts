@@ -10,6 +10,7 @@ import type {
   ReorgProposal,
   ToolbarSliceRequest,
 } from './wave5Types';
+import type { GraduationAction, ScopedRuleKind } from './wave6Types';
 
 /** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
 export type TabGroupColor =
@@ -172,6 +173,7 @@ export interface Preferences {
   scopeMode: ScopeMode;
   organizeWithIntents?: boolean;
   organizeScopeAll?: boolean;
+  learnFromDrags?: boolean;
 }
 
 /** Per-tab assignment provenance tracked in `chrome.storage.session` (`tmto:provenance`). */
@@ -220,6 +222,7 @@ export type {
 
 export * from './wave3Types';
 export * from './wave5Types';
+export * from './wave6Types';
 
 /** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
 export interface MutationLock {
@@ -241,6 +244,12 @@ export interface TabSignalContext {
   rightNeighborGroup: string | null;
   rightNeighborDomain: string | null;
   isBaseline: boolean;
+  tetherGroupId?: string;
+  parentSearchQuery?: string;
+  coDwellPeerIndex?: number;
+  isChameleonHub?: boolean;
+  isLaunchpad?: boolean;
+  entityTokens?: string[];
 }
 
 /** Existing user-created manual tab group exposed as a first-class grouping target. */
@@ -434,7 +443,15 @@ export type BackgroundRequest =
   | ({ type: 'tmto:setBookmarkToolbarState' } & ToolbarSliceRequest)
   | { type: 'tmto:previewBookmarkReorg'; mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance: string }
   | { type: 'tmto:tweakBookmarkReorg'; proposal: ReorgProposal; instruction: string }
-  | { type: 'tmto:acceptBookmarkReorg'; proposal: ReorgProposal };
+  | { type: 'tmto:acceptBookmarkReorg'; proposal: ReorgProposal }
+  | { type: 'tmto:getWave6State' }
+  | { type: 'tmto:pinScopedRule'; hubHost: string; scopeKind: ScopedRuleKind; scopeValue: string; categoryKey: string }
+  | { type: 'tmto:removeScopedRule'; hubHost: string; scopeKind: ScopedRuleKind; scopeValue: string }
+  | { type: 'tmto:setLearnFromDrags'; enabled: boolean }
+  | { type: 'tmto:clearPendingCorrections' }
+  | { type: 'tmto:resolveGraduation'; signatureKey: string; action: GraduationAction }
+  | { type: 'tmto:addCustomChameleonHub'; hubHost: string }
+  | { type: 'tmto:removeCustomChameleonHub'; hubHost: string };
 
 /** Standard response envelope returned by the background service worker. */
 export type BackgroundResponse<T = unknown> =

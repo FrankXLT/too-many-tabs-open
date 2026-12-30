@@ -2,7 +2,9 @@ import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN, PURPOSE_NOTE_MAX_LEN } from '
 import type {
   GroupPlanInput, GroupProposal, GroupingPlan, PromptCategoryInput, TabGroupColor, TabSignalContext,
 } from '../models/types';
+import type { Wave6ProvenanceHint } from '../models/wave6Types';
 import { extractUrlSignals, redactUrl, scrubSecretsFromText, slugifyCategoryKey, type UrlSignals } from '../utils/urlUtils';
+import { applyWave6HintToSignal } from './intentHintBuilder';
 
 const TAB_TITLE_MAX_LEN = 160;
 const MAX_GROUPS_TOTAL = 20;
@@ -64,7 +66,7 @@ export function getSchemaForMode(mode: GroupPlanInput['mode']) {
 }
 
 /** Minimal raw tab shape required to construct four-signal contexts. */
-export interface RawTabForSignals {
+export interface RawTabForSignals extends Wave6ProvenanceHint {
   tabId: number;
   windowId: number;
   index: number;
@@ -73,6 +75,7 @@ export interface RawTabForSignals {
   groupId: number;
   openerTabId?: number;
   isBaseline?: boolean;
+  wave6Hint?: Wave6ProvenanceHint;
 }
 
 /** Minimal strip neighbor shape used to resolve adjacent tabs in a window. */
@@ -164,10 +167,10 @@ export function buildFourSignalTabs(
   eligibleTabs: RawTabForSignals[],
   allWindowTabsByWindow: Map<number, StripNeighborTab[]>,
   groupTitleById: Map<number, string>,
+  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
 ): TabSignalContext[] {
   const sortedByWindow = new Map<number, StripNeighborTab[]>();
   const tabGroupByTabId = new Map<number, number>();
-
   for (const [windowId, tabs] of allWindowTabsByWindow.entries()) {
     const sorted = [...tabs].sort((a, b) => a.index - b.index);
     sortedByWindow.set(windowId, sorted);
@@ -176,13 +179,11 @@ export function buildFourSignalTabs(
   for (const tab of eligibleTabs) {
     if (!tabGroupByTabId.has(tab.tabId)) tabGroupByTabId.set(tab.tabId, tab.groupId);
   }
-
   return eligibleTabs.map((tab, i) => {
     const urlSignals = extractUrlSignals(tab.url);
     const { left, right } = findStripNeighbors(tab, sortedByWindow.get(tab.windowId) ?? []);
     const openerGroupId = tab.openerTabId !== undefined ? tabGroupByTabId.get(tab.openerTabId) : undefined;
-
-    return {
+    const base: TabSignalContext = {
       i,
       title: sanitizeTabTitle(tab.title, tab.url, urlSignals),
       subdomainHost: urlSignals.subdomainHost,
@@ -196,6 +197,8 @@ export function buildFourSignalTabs(
       rightNeighborDomain: right ? resolveNeighborDomain(right.url) : null,
       isBaseline: Boolean(tab.isBaseline),
     };
+    const hint = wave6Hints?.get(tab.tabId) ?? tab.wave6Hint ?? tab;
+    return applyWave6HintToSignal(base as unknown as Record<string, unknown>, hint) as unknown as TabSignalContext;
   });
 }
 
@@ -236,14 +239,12 @@ function compactTabSignal(
   const isDuplicateHost = tab.subdomainHost.length > 0
     && normalizeHostForCompare(cleanTitle) === normalizeHostForCompare(tab.subdomainHost);
   if (cleanTitle.trim() !== '' && !isDuplicateHost) compact.title = cleanTitle;
-
   const isContiguousLeft = prev !== undefined
     && prev.windowId === currentWindowId
     && prev.stripIndex === tab.stripIndex - 1;
   const isContiguousRight = next !== undefined
     && next.windowId === currentWindowId
     && next.stripIndex === tab.stripIndex + 1;
-
   const optionalStrings = [
     'subdomainHost', 'pathStem',
     'currentGroup', 'parentOpenerGroup',
@@ -257,7 +258,7 @@ function compactTabSignal(
     if (typeof value === 'string' && value !== '') compact[key] = value;
   }
   if (tab.isBaseline === true) compact.isBaseline = true;
-  return compact;
+  return applyWave6HintToSignal(compact, tab);
 }
 
 function serializeGroupModeInput(input: GroupPlanInput, tabWindowIds?: readonly number[]): Record<string, unknown> {
@@ -450,7 +451,6 @@ function validateSplitMode(candidates: CandidateGroup[], seenIndices: Set<number
   for (let i = 0; i < input.tabs.length; i += 1) {
     if (!seenIndices.has(i)) unassigned.push(i);
   }
-
   let baseIndex = limited.findIndex((group) => group.isStandingBase);
   const proposals: GroupProposal[] = limited.map((group, idx) => {
     const isBase = idx === baseIndex;
@@ -465,7 +465,6 @@ function validateSplitMode(candidates: CandidateGroup[], seenIndices: Set<number
       tabIndices: [...group.tabIndices],
     };
   }).filter((group) => group.title.length >= GROUP_TITLE_MIN_LEN && group.tabIndices.length > 0);
-
   baseIndex = proposals.findIndex((group) => group.isStandingBase);
   if (baseIndex === -1) {
     const fallbackTitle = truncateAtWordBoundary(parentLabel, GROUP_TITLE_MAX_LEN);
@@ -480,7 +479,6 @@ function validateSplitMode(candidates: CandidateGroup[], seenIndices: Set<number
     if (proposals[0]) proposals[0].isStandingBase = true;
     baseIndex = 0;
   }
-
   const baseGroup = proposals[baseIndex];
   if (baseGroup && unassigned.length > 0) baseGroup.tabIndices.push(...unassigned);
   return proposals.slice(0, MAX_SPLIT_GROUPS);

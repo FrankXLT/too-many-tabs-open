@@ -4,12 +4,14 @@ import type {
   DomainRulesSummary, ModelCache, PanelTabItem, Preferences, SavedBookmarkBundle,
   SecretsStore, TaxonomyEnvelope, VirtualTreeState,
 } from '../../src/models/types';
+import type { Wave6SettingsSnapshot } from '../../src/models/wave6Types';
 import { listSavedBundles } from '../../src/bookmarks/bookmarkStore';
 import { listChromeBookmarkRootsExcludingSaved } from '../../src/bookmarks/bookmarkTree';
 import { buildCrossSourceMatches, getUnopenedRollupCategories } from '../../src/grouping/crossSourceMatcher';
 import { isTabProtected } from '../../src/grouping/groupExecutor';
 import { hasNonMobileNativeGroups } from '../../src/grouping/mobileGroupBridge';
 import { getActiveRun, getActivityLog } from '../../src/storage/activityLog';
+import { getWave6SettingsSnapshot } from '../../src/storage/correctionTracker';
 import { getDomainRulesSummary } from '../../src/storage/domainRuleStore';
 import {
   ensureDeviceInfo, getModelCache, getPreferences, getSecrets, getTaxonomy, peekUndoStack,
@@ -44,6 +46,7 @@ export interface PanelData {
   closedWindows: ClosedWindowSnapshot[];
   pinnedDomains: Map<string, string>;
   activeWindowMobileGroups: Record<string, number>;
+  wave6: Wave6SettingsSnapshot | null;
 }
 
 /** UI interaction callbacks for the two-level virtual tab tree. */
@@ -219,10 +222,11 @@ export async function loadPanelData(): Promise<PanelData> {
     getVirtualTree(), peekUndoStack(), getActiveRun(), getActivityLog(),
     listRecentlyClosedWindows().catch(() => []),
   ]);
-  const [remoteSnapshots, savedBundlesByCategory, bookmarkRoots, domainRules] = await Promise.all([
+  const [remoteSnapshots, savedBundlesByCategory, bookmarkRoots, domainRules, wave6] = await Promise.all([
     readAllDeviceSnapshots(device.deviceId), listSavedBundles(taxonomy.categories),
     listChromeBookmarkRootsExcludingSaved().catch(() => []),
     getDomainRulesSummary(taxonomy).catch(() => null),
+    getWave6SettingsSnapshot(taxonomy).catch(() => null),
   ]);
   const { currentTabs, openCounts } = buildCurrentTabItems(allTabs, currentWindowId, taxonomy, tree);
   const crossSourceByCategory = buildCrossSourceMatches({
@@ -242,5 +246,6 @@ export async function loadPanelData(): Promise<PanelData> {
     activeRun, activityLog, remoteDeviceCount: remoteSnapshots.length,
     domainRules, closedWindows, pinnedDomains: buildPinnedDomainsMap(domainRules),
     activeWindowMobileGroups: { ...(activeWinState?.mobileGroups ?? {}) },
+    wave6,
   };
 }

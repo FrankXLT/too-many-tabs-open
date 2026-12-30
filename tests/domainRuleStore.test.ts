@@ -225,27 +225,28 @@ describe('domainRuleStore', () => {
       const tax = makeTaxonomy(['travel']);
       const t0 = 1_750_000_000_000;
       await pinDomainRule('chase.com', 'finance', tax, t0);
-
       const applied = await recordDomainLearn(
         [
           { urlOrDomain: 'https://news.ycombinator.com/item?id=1', categoryKey: 'research', source: 'organize' },
-          { urlOrDomain: 'https://www.amazon.com/dp/B001', categoryKey: 'shopping', source: 'drag' },
+          { urlOrDomain: 'https://www.bestbuy.com/site/123', categoryKey: 'shopping', source: 'drag' },
           { urlOrDomain: 'https://chase.com/accounts', categoryKey: 'shopping', source: 'drag' },
           { urlOrDomain: 'https://expedia.com', categoryKey: 'travel', source: 'organize' },
+          { urlOrDomain: 'https://amazon.com/dp/B001', categoryKey: 'shopping', source: 'drag' },
         ],
         tax,
         t0 + 120_000,
       );
       expect(applied).toBe(2);
       expect(alarmCreateSpy).toHaveBeenCalledWith(ALARM_NAMES.rulesSyncFlush, { delayInMinutes: SYNC_DEBOUNCE_MINUTES });
+      expect(await matchDomainRule('https://amazon.com/cart', tax)).toBeNull();
 
       const hnMatch = await matchDomainRule('https://news.ycombinator.com/newest', tax);
       expect(hnMatch?.confidence).toBe('learned');
       expect(hnMatch?.rule.hitCount).toBe(1);
 
-      const amazonMatch = await matchDomainRule('https://amazon.com/cart', tax);
-      expect(amazonMatch?.confidence).toBe('high');
-      expect(amazonMatch?.rule.hitCount).toBe(2);
+      const bestbuyMatch = await matchDomainRule('https://bestbuy.com/cart', tax);
+      expect(bestbuyMatch?.confidence).toBe('high');
+      expect(bestbuyMatch?.rule.hitCount).toBe(2);
 
       const chaseMatch = await matchDomainRule('https://chase.com', tax);
       expect(chaseMatch?.confidence).toBe('pinned');
@@ -261,7 +262,6 @@ describe('domainRuleStore', () => {
       const cleared = await clearLearnedDomainRules();
       expect(cleared).toBe(2);
       expect((await listDomainRules(tax)).map((r) => r.domain)).toEqual(['chase.com']);
-
       expect(await removeDomainRule('https://chase.com')).toBe(true);
       expect(await removeDomainRule('https://chase.com')).toBe(false);
     });
@@ -439,9 +439,9 @@ describe('domainRuleStore', () => {
         unknownTop: { keep: true },
         unknownTag: 'v9',
       };
-
       await pinDomainRule('docs.google.com', 'productivity', tax);
-      await recordDomainLearn([{ urlOrDomain: 'reddit.com', categoryKey: 'social', source: 'drag' }], tax);
+      expect(await recordDomainLearn([{ urlOrDomain: 'reddit.com', categoryKey: 'social', source: 'drag' }], tax)).toBe(0);
+      await recordDomainLearn([{ urlOrDomain: 'nytimes.com', categoryKey: 'research', source: 'drag' }], tax);
       await clearLearnedDomainRules();
       await removeDomainRule('docs.google.com');
 

@@ -29,6 +29,8 @@ export interface ViewRouterCallbacks {
   closeOrganizeMenu: () => void;
   hasOpenReorgSheet?: () => boolean;
   closeReorgSheet?: () => void;
+  hasOpenGraduationBanner?: () => boolean;
+  closeGraduationBanner?: () => void;
 }
 
 export interface ViewRouter {
@@ -134,6 +136,11 @@ export function createViewRouter(el: ViewRouterElements, cb: ViewRouterCallbacks
       event.preventDefault();
       cb.onCloseSearch();
       el.btnSearchToggle.focus();
+      return true;
+    }
+    if (cb.hasOpenGraduationBanner?.()) {
+      event.preventDefault();
+      cb.closeGraduationBanner?.();
       return true;
     }
     if (mode === 'settings') { event.preventDefault(); closeSettings(); el.btnSettings.focus(); return true; }
