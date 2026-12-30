@@ -6,6 +6,7 @@ import {
   WAVE7_HIERARCHY,
 } from '../config/constants';
 import type { CategoryEntry, Preferences, TabGroupColor, TaxonomyEnvelope } from '../models/types';
+import { normalizeSubgroupBounds } from '../grouping/hierarchyPolicy';
 import { slugifyCategoryKey as baseSlugifyCategoryKey } from '../utils/urlUtils';
 
 const DEFAULT_ENTERTAINMENT_DESC =
@@ -170,18 +171,15 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-/** Normalizes and clamps Wave 7 depth and minimum-subgroup-item preferences. */
+/** Normalizes and clamps Wave 7 depth and subgroup-size preferences. */
 export function normalizeWave7Prefs(prefs: Preferences): Preferences {
+  const bounds = normalizeSubgroupBounds(prefs.minSubgroupItems, prefs.softMaxSubgroupItems);
   return {
     ...prefs,
     liveTabsMaxDepth: clampInt(prefs.liveTabsMaxDepth, 1, 2, WAVE7_HIERARCHY.DEFAULT_LIVE_MAX_DEPTH) as 1 | 2,
     bookmarksMaxDepth: clampInt(prefs.bookmarksMaxDepth, 1, 3, WAVE7_HIERARCHY.DEFAULT_BOOKMARKS_MAX_DEPTH) as 1 | 2 | 3,
-    minSubgroupItems: clampInt(
-      prefs.minSubgroupItems,
-      WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR,
-      WAVE7_HIERARCHY.MIN_SUBGROUP_MAX,
-      WAVE7_HIERARCHY.DEFAULT_MIN_SUBGROUP_ITEMS,
-    ),
+    minSubgroupItems: bounds.minSubgroupItems,
+    softMaxSubgroupItems: bounds.softMaxSubgroupItems,
   };
 }
 

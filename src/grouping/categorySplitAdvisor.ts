@@ -71,7 +71,7 @@ export function makePersistenceKey(categoryKey: string, subcategoryLabel: string
 }
 
 const isBookmarksSurface = (surface: SplitSuggestionSurface): boolean =>
-  surface === 'bookmarks' || surface === 'onboarding';
+  surface === 'bookmarks';
 
 /** Returns true when loose items cross Stage 1 overflow (Layer-2 sub-grouping, not a split). */
 export function isStage1Overflow(surface: SplitSuggestionSurface, looseItemCount: number): boolean {
@@ -173,7 +173,7 @@ function collectQualifiedDrafts(
   const minSlice = isBookmarks
     ? CATEGORY_SPLIT_GUARDRAIL.STAGE2_BOOKMARK_MIN_SLICE_ITEMS
     : CATEGORY_SPLIT_GUARDRAIL.STAGE2_LIVE_MIN_SLICE_ITEMS;
-  const surfacePrefix = input.surface === 'tabs' ? 'tabs' : input.surface === 'bookmarks' ? 'bm' : 'onb';
+  const surfacePrefix = input.surface === 'tabs' ? 'tabs' : 'bm';
   const drafts: QualifiedDraft[] = [];
 
   for (const cat of input.categories) {

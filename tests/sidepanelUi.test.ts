@@ -252,8 +252,8 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
   });
   it('enforces Wave 7 CSS hygiene contracts', () => {
     const wave7Css = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/wave7.css'), 'utf8');
-    expect(wave7Css).not.toMatch(/!important|\.group-swatch|<style/);
-    for (const token of ['.cat-header-actions', '.tuner-consolidation-note']) expect(wave7Css).toContain(token);
+    expect(wave7Css).not.toMatch(/!important|\.group-swatch|<style|\.tuner-consolidation-|\.onboarding-|\.cat-pill-dot|\.scope-chip/);
+    for (const token of ['.cat-header-actions', '.category-pill-toggle', '.category-scope-note', '.cat-applies-to', '.subgroup-size-pair']) expect(wave7Css).toContain(token);
   });
 });
 

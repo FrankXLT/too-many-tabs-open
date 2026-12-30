@@ -20,7 +20,7 @@ import {
 import { getSecrets } from '../storage/localStore';
 import { acceptBookmarkReorganization } from './bookmarkReorgExecutor';
 import { previewBookmarkReorganization, tweakBookmarkReorganization } from './bookmarkReorgPlanner';
-import { clampMaxDepth, clampMinSubgroupItems } from './hierarchyPolicy';
+import { clampMaxDepth, normalizeSubgroupBounds } from './hierarchyPolicy';
 import { invalidReq, parseIntVal, parseReqStr, parseStrArr } from './messageValidators';
 
 const MAX_REORG_TEXT_LEN = 500;
@@ -36,6 +36,7 @@ const ALLOWED_SCOPE_KEYS: ReadonlySet<string> = new Set([
   ...SCOPE_KEYS,
   'maxDepth',
   'minSubgroupItems',
+  'softMaxSubgroupItems',
 ]);
 const TOOLBAR_ID_ARRAY_KEYS = [
   'barBookmarkIds',
@@ -100,12 +101,25 @@ function parseReorgScope(value: unknown): BookmarkReorgScopeOptions | undefined 
     if (rawDepth === undefined || rawDepth < 1 || rawDepth > 3) return undefined;
     maxDepth = clampMaxDepth(rawDepth, 'bookmarks');
   }
-  let minSubgroupItems: number | undefined;
+  let rawMin: number | undefined;
   if (value.minSubgroupItems !== undefined) {
-    const rawMin = parseIntVal(value.minSubgroupItems);
-    if (rawMin === undefined) return undefined;
-    minSubgroupItems = clampMinSubgroupItems(rawMin);
+    rawMin = parseIntVal(value.minSubgroupItems);
+    if (rawMin === undefined || rawMin < 0) return undefined;
   }
+  let rawSoftMax: number | undefined;
+  if (value.softMaxSubgroupItems !== undefined) {
+    if (
+      typeof value.softMaxSubgroupItems !== 'number'
+      || !Number.isFinite(value.softMaxSubgroupItems)
+      || value.softMaxSubgroupItems < 0
+    ) {
+      return undefined;
+    }
+    rawSoftMax = value.softMaxSubgroupItems;
+  }
+  const bounds = rawMin !== undefined || rawSoftMax !== undefined
+    ? normalizeSubgroupBounds(rawMin, rawSoftMax)
+    : undefined;
   return {
     drainLoose: value.drainLoose as boolean,
     mergeDuplicates: value.mergeDuplicates as boolean,
@@ -114,7 +128,8 @@ function parseReorgScope(value: unknown): BookmarkReorgScopeOptions | undefined 
     includeBookmarksBar: value.includeBookmarksBar as boolean,
     includeMobile: value.includeMobile as boolean,
     ...(maxDepth !== undefined ? { maxDepth } : {}),
-    ...(minSubgroupItems !== undefined ? { minSubgroupItems } : {}),
+    ...(bounds && rawMin !== undefined ? { minSubgroupItems: bounds.minSubgroupItems } : {}),
+    ...(bounds && rawSoftMax !== undefined ? { softMaxSubgroupItems: bounds.softMaxSubgroupItems } : {}),
   };
 }
 

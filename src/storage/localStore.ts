@@ -8,11 +8,11 @@ import type {
 } from '../models/types';
 import { filterCachedModels, isUsableGeminiTextModel } from '../ai/geminiAdapter';
 import { isPlainObject, parseEnvelope, updateEnvelope } from './envelope';
+import { normalizeSubgroupBounds } from '../grouping/hierarchyPolicy';
 import { migrateTaxonomyForWave7, normalizeWave7Prefs } from './taxonomyMigration';
 
-const FORBIDDEN_EXPORT_KEYS = new Set<string>([
-  'geminiApiKey', 'geminiModel', 'modelCache', 'tabId', 'windowId', 'groupId', 'bookmarkFolderId',
-]);
+const FORBIDDEN_EXPORT_KEYS = new Set<string>(['geminiApiKey', 'geminiModel', 'modelCache', 'tabId', 'windowId', 'groupId', 'bookmarkFolderId']);
+const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
 /** Generates a v4 UUID using `crypto.randomUUID()` with a byte-level fallback. */
 export function generateUuid(): string {
@@ -70,34 +70,18 @@ function createSerialQueue() {
   return async function enqueue<T>(fn: () => Promise<T>): Promise<T> {
     const previous = tail;
     let release!: () => void;
-    tail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    tail = new Promise<void>((resolve) => { release = resolve; });
     await previous;
-    try {
-      return await fn();
-    } finally {
-      release();
-    }
+    try { return await fn(); } finally { release(); }
   };
 }
-
 const enqueueSecretsOp = createSerialQueue();
 const runMutationLockOp = createSerialQueue();
 const enqueueUndoOp = createSerialQueue();
 const enqueueTaxonomyOp = createSerialQueue();
 const enqueuePreferencesOp = createSerialQueue();
-
-function withBrowserLock<T>(
-  enqueue: <U>(fn: () => Promise<U>) => Promise<U>,
-  lockName: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  return enqueue(async () =>
-    typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function'
-      ? navigator.locks.request(lockName, fn)
-      : fn(),
-  );
+function withBrowserLock<T>(enqueue: <U>(fn: () => Promise<U>) => Promise<U>, lockName: string, fn: () => Promise<T>): Promise<T> {
+  return enqueue(async () => (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function' ? navigator.locks.request(lockName, fn) : fn()));
 }
 const runSecretsOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueSecretsOp, 'tmto:secrets', fn);
 const runUndoOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLock(enqueueUndoOp, 'tmto:undoStack', fn);
@@ -273,38 +257,52 @@ export async function clearModelCache(): Promise<void> {
   await chrome.storage.local.remove(STORAGE_KEYS.local.modelCache);
 }
 
+const KNOWN_PREF_KEYS = new Set<string>(['freedomMode', 'scopeMode', 'learnFromDrags', 'organizeScopeAll', 'organizeWithIntents', 'liveTabsMaxDepth', 'bookmarksMaxDepth', 'minSubgroupItems', 'softMaxSubgroupItems']);
+
+function copySafeFields(raw: unknown, excludeKeys?: Set<string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (isPlainObject(raw)) for (const [k, v] of Object.entries(raw)) if (!FORBIDDEN_KEYS.has(k) && !excludeKeys?.has(k)) out[k] = v;
+  return out;
+}
+
 function normalizePreferences(raw: unknown): Preferences {
   if (!isPlainObject(raw)) return normalizeWave7Prefs({ ...DEFAULT_PREFERENCES });
-  const freedomMode: FreedomMode =
-    raw.freedomMode === 'strict' || raw.freedomMode === 'balanced' || raw.freedomMode === 'flexible' ? raw.freedomMode : DEFAULT_PREFERENCES.freedomMode;
-  const scopeMode: ScopeMode =
-    raw.scopeMode === 'organize_ungrouped' || raw.scopeMode === 'clean_window' || raw.scopeMode === 'clean_all_windows' ? raw.scopeMode : DEFAULT_PREFERENCES.scopeMode;
+  const freedomMode: FreedomMode = raw.freedomMode === 'strict' || raw.freedomMode === 'balanced' || raw.freedomMode === 'flexible' ? raw.freedomMode : DEFAULT_PREFERENCES.freedomMode;
+  const scopeMode: ScopeMode = raw.scopeMode === 'organize_ungrouped' || raw.scopeMode === 'clean_window' || raw.scopeMode === 'clean_all_windows' ? raw.scopeMode : DEFAULT_PREFERENCES.scopeMode;
+  const bounds = normalizeSubgroupBounds(raw.minSubgroupItems, raw.softMaxSubgroupItems);
   return normalizeWave7Prefs({
-    freedomMode,
-    scopeMode,
+    freedomMode, scopeMode,
     learnFromDrags: typeof raw.learnFromDrags === 'boolean' ? raw.learnFromDrags : true,
     ...(typeof raw.organizeScopeAll === 'boolean' ? { organizeScopeAll: raw.organizeScopeAll } : {}),
     ...(typeof raw.organizeWithIntents === 'boolean' ? { organizeWithIntents: raw.organizeWithIntents } : {}),
     ...(typeof raw.liveTabsMaxDepth === 'number' ? { liveTabsMaxDepth: raw.liveTabsMaxDepth as 1 | 2 } : {}),
     ...(typeof raw.bookmarksMaxDepth === 'number' ? { bookmarksMaxDepth: raw.bookmarksMaxDepth as 1 | 2 | 3 } : {}),
-    ...(typeof raw.minSubgroupItems === 'number' ? { minSubgroupItems: raw.minSubgroupItems } : {}),
+    minSubgroupItems: bounds.minSubgroupItems, softMaxSubgroupItems: bounds.softMaxSubgroupItems,
   });
 }
 
 /** Reads user organize preferences (`tmto:preferences`), merged over `DEFAULT_PREFERENCES`. */
 export async function getPreferences(): Promise<Preferences> {
-  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.preferences);
-  return normalizePreferences(stored[STORAGE_KEYS.local.preferences]);
+  return normalizePreferences((await chrome.storage.local.get(STORAGE_KEYS.local.preferences))[STORAGE_KEYS.local.preferences]);
 }
 
-/** Merges and persists user organize preferences (`tmto:preferences`). */
-export async function savePreferences(patch: Partial<Preferences>): Promise<Preferences> {
+/** Atomically reads, transforms, and persists `tmto:preferences` under lock, preserving safe unknown fields. */
+export function mutatePreferences(mutator: (current: Preferences) => Preferences | Promise<Preferences>): Promise<Preferences> {
   return runPreferencesOp(async () => {
-    const current = await getPreferences();
-    const next = normalizePreferences({ ...current, ...patch });
-    await chrome.storage.local.set({ [STORAGE_KEYS.local.preferences]: next });
-    return next;
+    const raw = (await chrome.storage.local.get(STORAGE_KEYS.local.preferences))[STORAGE_KEYS.local.preferences];
+    const current = normalizePreferences(raw);
+    const next = await mutator(current);
+    if (next === current) return current;
+    const normalized = normalizePreferences(next);
+    const toStore = { ...copySafeFields(raw, KNOWN_PREF_KEYS), ...copySafeFields(next, KNOWN_PREF_KEYS), ...normalized };
+    await chrome.storage.local.set({ [STORAGE_KEYS.local.preferences]: toStore });
+    return toStore as Preferences;
   });
+}
+
+/** Merges and persists user organize preferences (`tmto:preferences`), preserving safe unknown fields. */
+export function savePreferences(patch: Partial<Preferences>): Promise<Preferences> {
+  return mutatePreferences((current) => ({ ...current, ...copySafeFields(patch) }));
 }
 
 /** Dormant Wave 5 read helper for `tmto:correctionLedger`. */

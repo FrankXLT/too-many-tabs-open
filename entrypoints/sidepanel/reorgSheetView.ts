@@ -3,6 +3,13 @@
  * Proposal Progress/Action Footer Bar, and Dry-Run Proposal Preview Tree.
  */
 import { WAVE7_HIERARCHY } from '../../src/config/constants';
+import {
+  SOFT_MAX_SUBGROUP_OPTIONS,
+  clampMaxDepth,
+  clampMinSubgroupItems,
+  clampSoftMaxSubgroupItems,
+  normalizeSubgroupBounds,
+} from '../../src/grouping/hierarchyPolicy';
 import type {
   BookmarkReorgMode, BookmarkReorgScopeOptions, CategoryEntry,
   ReorgProgressPhase, ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder,
@@ -13,7 +20,10 @@ import { createCaretDownIcon, createFolderIcon, createToolbarWindowIcon } from '
 import { buildReorgSplitSuggestionsCard } from './categorySplitBannerView';
 import { createEl } from './panelState';
 
-export type ReorgBooleanScopeKey = Exclude<keyof BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems'>;
+export type ReorgBooleanScopeKey = Exclude<
+  keyof BookmarkReorgScopeOptions,
+  'maxDepth' | 'minSubgroupItems' | 'softMaxSubgroupItems'
+>;
 
 export interface ReorgSheetState {
   open: boolean;
@@ -34,6 +44,7 @@ export interface ReorgSheetCallbacks {
   onScopeToggle: (key: ReorgBooleanScopeKey, checked: boolean) => void;
   onMaxDepthChange?: (depth: DepthLevel) => void;
   onMinSubgroupItemsChange?: (minItems: number) => void;
+  onSoftMaxSubgroupItemsChange?: (softMaxItems: number) => void;
   onPromoteSplit?: (suggestion: CategorySplitSuggestion) => void;
   onDismissSplit?: (suggestion: CategorySplitSuggestion) => void;
   onGuidanceInput: (value: string) => void;
@@ -61,6 +72,10 @@ const SCOPE_OPTIONS: ReadonlyArray<{ key: ReorgBooleanScopeKey; label: string }>
   { key: 'includeMobile', label: 'Include Mobile' },
 ];
 const DEPTH_LEVELS: readonly DepthLevel[] = [1, 2, 3];
+const MIN_SUBGROUP_OPTIONS: readonly number[] = Array.from(
+  { length: WAVE7_HIERARCHY.MIN_SUBGROUP_MAX - WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR + 1 },
+  (_, i) => WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR + i,
+);
 const PHASE_LABELS: Record<ReorgProgressPhase, string> = {
   idle: '', local_rules: 'Local domain rules', sending: 'Sending to Gemini',
   waiting: 'Waiting', proposed: 'Here is the proposed',
@@ -152,35 +167,69 @@ function buildScopeGrid(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTMLDi
   return grid;
 }
 
-function clampMinSubgroupItems(value: unknown): number {
-  const floor = WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR;
-  const max = WAVE7_HIERARCHY.MIN_SUBGROUP_MAX;
-  if (typeof value !== 'number' || !Number.isFinite(value)) return WAVE7_HIERARCHY.DEFAULT_MIN_SUBGROUP_ITEMS;
-  return Math.min(max, Math.max(floor, Math.round(value)));
+function createHierarchySelect(
+  className: string, ariaLabel: string, options: readonly number[], selected: number, disabled: boolean,
+): { select: HTMLSelectElement; optionEls: HTMLOptionElement[] } {
+  const select = createEl('select', className) as HTMLSelectElement;
+  select.setAttribute('aria-label', ariaLabel);
+  select.disabled = disabled;
+  const optionEls: HTMLOptionElement[] = [];
+  for (const n of options) {
+    const opt = createEl('option', undefined, String(n)) as HTMLOptionElement;
+    opt.value = String(n);
+    opt.selected = n === selected;
+    optionEls.push(opt);
+    select.appendChild(opt);
+  }
+  select.value = String(selected);
+  return { select, optionEls };
 }
 
-function resolveBookmarksMaxDepth(value: DepthLevel | undefined): DepthLevel {
-  return value === 1 || value === 2 || value === 3 ? value : WAVE7_HIERARCHY.DEFAULT_BOOKMARKS_MAX_DEPTH;
+function syncSoftMaxOptionState(optionEls: readonly HTMLOptionElement[], minVal: number, selectedSoftMax: number): void {
+  const minRequired = 2 * minVal;
+  for (const opt of optionEls) {
+    const val = Number(opt.value);
+    opt.disabled = val < minRequired;
+    opt.selected = val === selectedSoftMax;
+  }
 }
 
 function buildHierarchyRow(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTMLDivElement {
   const row = createEl('div', 'reorg-hierarchy-row');
-  const depthPair = createEl('div', 'reorg-control-pair');
-  depthPair.appendChild(createEl('span', 'reorg-sheet-label', 'Max Depth'));
+  const depthField = createEl('div', 'reorg-control-pair reorg-hierarchy-field');
+  depthField.appendChild(createEl('span', 'reorg-sheet-label', 'Max depth'));
   const depthGroup = createEl('div', 'reorg-depth-group');
   depthGroup.setAttribute('role', 'group');
-  depthGroup.setAttribute('aria-label', 'Max Depth');
+  depthGroup.setAttribute('aria-label', 'Max depth');
 
-  const currentDepth = resolveBookmarksMaxDepth(state.scope.maxDepth);
+  const currentDepth = clampMaxDepth(state.scope.maxDepth, 'bookmarks');
+  const bounds = normalizeSubgroupBounds(state.scope.minSubgroupItems, state.scope.softMaxSubgroupItems);
+  const subgroupDisabled = state.busy || currentDepth === 1 || state.mode === 'category';
+
+  const minPair = createEl('div', 'reorg-control-pair reorg-hierarchy-field');
+  minPair.appendChild(createEl('span', 'reorg-sheet-label', 'Min'));
+  const { select: minSelect, optionEls: minOptions } = createHierarchySelect(
+    'reorg-min-items-select reorg-hierarchy-select', 'Min subgroup items',
+    MIN_SUBGROUP_OPTIONS, bounds.minSubgroupItems, subgroupDisabled,
+  );
+  minPair.appendChild(minSelect);
+
+  const softMaxPair = createEl('div', 'reorg-control-pair reorg-hierarchy-field');
+  softMaxPair.appendChild(createEl('span', 'reorg-sheet-label', 'Soft max'));
+  const { select: softMaxSelect, optionEls: softMaxOptions } = createHierarchySelect(
+    'reorg-hierarchy-select', 'Soft max subgroup items',
+    SOFT_MAX_SUBGROUP_OPTIONS, bounds.softMaxSubgroupItems, subgroupDisabled,
+  );
+  syncSoftMaxOptionState(softMaxOptions, bounds.minSubgroupItems, bounds.softMaxSubgroupItems);
+  softMaxPair.appendChild(softMaxSelect);
+
   const depthButtons: HTMLButtonElement[] = [];
   for (const depth of DEPTH_LEVELS) {
     const selected = currentDepth === depth;
     const btn = createEl('button', selected ? 'reorg-depth-btn is-active' : 'reorg-depth-btn', String(depth));
-    btn.type = 'button';
-    btn.dataset.depth = String(depth);
-    btn.disabled = state.busy;
+    btn.type = 'button'; btn.dataset.depth = String(depth); btn.disabled = state.busy;
     btn.setAttribute('aria-pressed', String(selected));
-    btn.setAttribute('aria-label', `Max Depth ${depth}`);
+    btn.setAttribute('aria-label', `Max depth ${depth}`);
     btn.addEventListener('click', () => {
       if (state.busy) return;
       state.scope.maxDepth = depth;
@@ -190,36 +239,46 @@ function buildHierarchyRow(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTM
         if (active) sibling.classList.add('is-active');
         else sibling.classList.remove('is-active');
       }
+      const nextDisabled = state.busy || depth === 1 || state.mode === 'category';
+      minSelect.disabled = nextDisabled;
+      softMaxSelect.disabled = nextDisabled;
       cb.onMaxDepthChange?.(depth);
     });
     depthButtons.push(btn);
     depthGroup.appendChild(btn);
   }
-  depthPair.appendChild(depthGroup);
+  depthField.appendChild(depthGroup);
 
-  const minPair = createEl('div', 'reorg-control-pair');
-  minPair.appendChild(createEl('span', 'reorg-sheet-label', 'Min items'));
-  const select = createEl('select', 'reorg-min-items-select') as HTMLSelectElement;
-  select.setAttribute('aria-label', 'Min items');
-  select.disabled = state.busy;
-  const currentMin = clampMinSubgroupItems(state.scope.minSubgroupItems);
-  for (let n = WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR; n <= WAVE7_HIERARCHY.MIN_SUBGROUP_MAX; n += 1) {
-    const opt = createEl('option', undefined, String(n)) as HTMLOptionElement;
-    opt.value = String(n);
-    if (n === currentMin) opt.selected = true;
-    select.appendChild(opt);
-  }
-  select.value = String(currentMin);
-  select.addEventListener('change', () => {
-    if (state.busy) return;
-    const nextMin = clampMinSubgroupItems(Number(select.value));
-    state.scope.minSubgroupItems = nextMin;
-    select.value = String(nextMin);
-    cb.onMinSubgroupItemsChange?.(nextMin);
-  });
-  minPair.appendChild(select);
+  const handleSubgroupChange = (source: 'min' | 'softMax'): void => {
+    const select = source === 'min' ? minSelect : softMaxSelect;
+    if (state.busy || select.disabled) return;
+    const prevScope = state.scope;
+    const prevSoftMax = clampSoftMaxSubgroupItems(
+      prevScope.softMaxSubgroupItems ?? Number(softMaxSelect.value),
+      clampMinSubgroupItems(prevScope.minSubgroupItems),
+    );
+    const next = normalizeSubgroupBounds(Number(minSelect.value), Number(softMaxSelect.value));
+    if (source === 'min') {
+      minSelect.value = String(next.minSubgroupItems);
+      for (const opt of minOptions) opt.selected = Number(opt.value) === next.minSubgroupItems;
+    }
+    softMaxSelect.value = String(next.softMaxSubgroupItems);
+    syncSoftMaxOptionState(softMaxOptions, next.minSubgroupItems, next.softMaxSubgroupItems);
+    if (source === 'min') {
+      cb.onMinSubgroupItemsChange?.(next.minSubgroupItems);
+      if (next.softMaxSubgroupItems !== prevSoftMax) cb.onSoftMaxSubgroupItemsChange?.(next.softMaxSubgroupItems);
+    } else {
+      cb.onSoftMaxSubgroupItemsChange?.(next.softMaxSubgroupItems);
+    }
+    if (state.scope === prevScope) {
+      state.scope.minSubgroupItems = next.minSubgroupItems;
+      state.scope.softMaxSubgroupItems = next.softMaxSubgroupItems;
+    }
+  };
+  minSelect.addEventListener('change', () => handleSubgroupChange('min'));
+  softMaxSelect.addEventListener('change', () => handleSubgroupChange('softMax'));
 
-  row.append(depthPair, minPair);
+  row.append(depthField, minPair, softMaxPair);
   return row;
 }
 

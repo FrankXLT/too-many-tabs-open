@@ -14,7 +14,7 @@ import { scheduleDeviceSync } from '../storage/syncStore';
 import { getScopedCategoryKeys, isTabCategoryEnabled, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { buildLocalGroupPlan } from './domainMatcher';
 import { isTabProtected } from './groupExecutor';
-import { clampMaxDepth, clampMinSubgroupItems, isJunkSubgroupLabel } from './hierarchyPolicy';
+import { clampMaxDepth, isJunkSubgroupLabel, isUniformSingleTopicCluster, normalizeSubgroupBounds } from './hierarchyPolicy';
 import { rebindMobileGroupsInWindow } from './mobileGroupBridge';
 import { sortWindowTabsContiguously } from './undoReopen';
 
@@ -95,45 +95,139 @@ async function resolvePlanWithAi(
   }
 }
 
+interface SplitClusterDraft { title: string; indices: number[]; note: string; }
+const SPLIT_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'you', 'are', 'was', 'not', 'but', 'can', 'all', 'into', 'more', 'new', 'how', 'what', 'when', 'where', 'who', 'why', 'www', 'http', 'https', 'com', 'org', 'net', 'html', 'redacted']);
+const getTabDomain = (t: EligibleTabInfo): string => t.registrableDomain || t.subdomainHost || extractUrlSignals(t.url).registrableDomain;
+const pushBucket = (map: Map<string, number[]>, key: string, idx: number) => { if (key) map.set(key, [...(map.get(key) ?? []), idx]); };
+const extractSplitKeywords = (text: string): string[] =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !SPLIT_STOPWORDS.has(w) && !isJunkSubgroupLabel(w));
+
+function greedyKeywordBuckets(indices: number[], tabs: readonly EligibleTabInfo[], minItems: number): Array<{ label: string; indices: number[] }> {
+  const unclaimed = new Set(indices), out: Array<{ label: string; indices: number[] }> = [];
+  while (unclaimed.size >= minItems) {
+    const byKw = new Map<string, number[]>();
+    for (const idx of unclaimed) for (const kw of new Set(extractSplitKeywords(tabs[idx]!.title))) pushBucket(byKw, kw, idx);
+    const best = Array.from(byKw.entries()).filter(([, ids]) => ids.length >= minItems).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))[0];
+    if (!best) break;
+    out.push({ label: formatTitle(best[0]), indices: best[1] });
+    best[1].forEach((i) => unclaimed.delete(i));
+  }
+  return out;
+}
+
+function tryAddCluster(rawTitle: string, idxs: number[], note: string, clusters: SplitClusterDraft[], used: Set<number>, existingTitles: Set<string>, minItems: number, fallbackTitle?: string): boolean {
+  if (idxs.length < minItems) return false;
+  let title = formatTitle(rawTitle);
+  if (existingTitles.has(title.toLowerCase()) && fallbackTitle) title = fallbackTitle.slice(0, GROUP_TITLE_MAX_LEN).trim();
+  if (title.length < GROUP_TITLE_MIN_LEN || isJunkSubgroupLabel(title) || existingTitles.has(title.toLowerCase())) return false;
+  existingTitles.add(title.toLowerCase()); clusters.push({ title, indices: [...idxs], note }); idxs.forEach((i) => used.add(i));
+  return true;
+}
+
+function applyLooseRemainderPressure(clusters: SplitClusterDraft[], remaining: number[], tabs: readonly EligibleTabInfo[], used: Set<number>, existingTitles: Set<string>, customHubs: readonly string[] | undefined, minItems: number, softMaxItems: number): number[] {
+  const meta = clusters.map((cluster) => ({
+    cluster,
+    domains: new Set(cluster.indices.map((i) => tabs[i]!).filter((t) => !isQuarantinedFromDomainCluster(t.url, customHubs)).map(getTabDomain).filter(Boolean)),
+    tokens: new Set(extractSplitKeywords(cluster.title)),
+  }));
+  const folded = new Set<number>();
+  for (const idx of remaining) {
+    if (remaining.length - folded.size <= softMaxItems) break;
+    const t = tabs[idx]!, dom = !isQuarantinedFromDomainCluster(t.url, customHubs) ? getTabDomain(t) : '', kws = extractSplitKeywords(`${t.title} ${t.pathStem}`);
+    const target = meta.find((m) => m.cluster.indices.length < softMaxItems && ((dom && m.domains.has(dom)) || kws.some((k) => m.tokens.has(k))));
+    if (target) { target.cluster.indices.push(idx); used.add(idx); folded.add(idx); }
+  }
+  let rem = remaining.filter((i) => !folded.has(i));
+  const tryCarve = (buckets: Array<[string, number[], string]>): boolean => {
+    let carved = false;
+    for (const [label, idxs, note] of buckets.sort((a, b) => b[1].length - a[1].length)) {
+      if (rem.length <= softMaxItems || clusters.length >= 7) break;
+      if (tryAddCluster(label, idxs, note, clusters, used, existingTitles, minItems)) { const claimed = new Set(idxs); rem = rem.filter((i) => !claimed.has(i)); carved = true; }
+    }
+    return carved;
+  };
+  while (rem.length > softMaxItems && clusters.length < 7) {
+    const byDom = new Map<string, number[]>(), byHost = new Map<string, number[]>(), bySeg = new Map<string, number[]>();
+    for (const i of rem) {
+      const t = tabs[i]!;
+      if (!isQuarantinedFromDomainCluster(t.url, customHubs)) pushBucket(byDom, getTabDomain(t), i);
+      if (t.subdomainHost && !isQuarantinedFromDomainCluster(`https://${t.subdomainHost}`, customHubs)) pushBucket(byHost, t.subdomainHost, i);
+      pushBucket(bySeg, extractPathSegment(t.pathStem || extractUrlSignals(t.url).pathStem), i);
+    }
+    const carved = tryCarve(Array.from(byDom.entries()).map(([d, ids]) => [d.split('.')[0] ?? d, ids, `Tabs from ${d}.`]))
+      || tryCarve(Array.from(byHost.entries()).map(([h, ids]) => [h.split('.')[0] ?? h, ids, `Tabs from ${h}.`]))
+      || tryCarve(Array.from(bySeg.entries()).map(([s, ids]) => [s, ids, `Tabs under /${s}.`]))
+      || tryCarve(greedyKeywordBuckets(rem, tabs, minItems).map((b) => [b.label, b.indices, `Tabs matching ${b.label}.`]));
+    if (!carved) break;
+  }
+  return rem;
+}
+
+function findSplitBuckets(indices: number[], tabs: readonly EligibleTabInfo[], minItems: number): Array<{ label: string; indices: number[] }> {
+  const isViable = (b: Array<{ label: string; indices: number[] }>) => b.length >= 2 || (b.length === 1 && indices.length - b[0]!.indices.length >= minItems);
+  const byHost = new Map<string, number[]>();
+  for (const i of indices) pushBucket(byHost, tabs[i]!.subdomainHost, i);
+  const hostBuckets = Array.from(byHost.entries()).filter(([, ids]) => ids.length >= minItems).map(([h, ids]) => ({ label: formatTitle(h.split('.')[0] ?? h), indices: ids }));
+  if (isViable(hostBuckets)) return hostBuckets;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const bySeg = new Map<string, number[]>();
+    for (const i of indices) pushBucket(bySeg, (tabs[i]!.pathStem || extractUrlSignals(tabs[i]!.url).pathStem).split('/').filter((s) => s && s !== 'redacted' && s.length >= 2 && /[a-z]/i.test(s))[depth]?.toLowerCase() ?? '', i);
+    const segBuckets = Array.from(bySeg.entries()).filter(([, ids]) => ids.length >= minItems).map(([s, ids]) => ({ label: formatTitle(s), indices: ids }));
+    if (isViable(segBuckets)) return segBuckets;
+  }
+  return greedyKeywordBuckets(indices, tabs, minItems);
+}
+
+function applyOversizedSplitPressure(clusters: SplitClusterDraft[], remaining: number[], tabs: readonly EligibleTabInfo[], existingTitles: Set<string>, minItems: number, softMaxItems: number): { clusters: SplitClusterDraft[]; remaining: number[] } {
+  const nextClusters: SplitClusterDraft[] = [], nextRem = [...remaining];
+  for (const c of clusters) {
+    const uniform = c.indices.length > softMaxItems && c.indices.length >= 2 * minItems && isUniformSingleTopicCluster(c.indices.map((i) => ({ url: tabs[i]!.url, title: tabs[i]!.title, host: tabs[i]!.subdomainHost })));
+    if (c.indices.length <= softMaxItems || c.indices.length < 2 * minItems || uniform) { nextClusters.push(c); continue; }
+    const added = new Set<string>(), subs: SplitClusterDraft[] = [], claimed = new Set<number>();
+    for (const b of findSplitBuckets(c.indices, tabs, minItems)) {
+      const cand = [b.label, `${c.title} ${b.label}`.slice(0, GROUP_TITLE_MAX_LEN).trim()].find((t) => t.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(t) && !existingTitles.has(t.toLowerCase()) && !added.has(t.toLowerCase()));
+      if (!cand) continue;
+      added.add(cand.toLowerCase()); subs.push({ title: cand, indices: [...b.indices], note: `Focused split from ${c.title}.` }); b.indices.forEach((i) => claimed.add(i));
+    }
+    const leftover = c.indices.filter((i) => !claimed.has(i));
+    if (subs.length >= 2 || (subs.length === 1 && leftover.length >= minItems)) {
+      added.forEach((t) => existingTitles.add(t)); nextClusters.push(...subs);
+      if (leftover.length >= minItems) nextClusters.push({ ...c, indices: leftover }); else nextRem.push(...leftover);
+    } else nextClusters.push(c);
+  }
+  return { clusters: nextClusters, remaining: nextRem };
+}
+
 /** Deterministic offline fallback for Split into Intents when Gemini is unavailable. */
-export function buildLocalSplitPlan(
-  parentCategory: CategoryEntry, tabs: EligibleTabInfo[], wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
-  customHubs?: readonly string[], minSubgroupItems?: number,
-): GroupingPlan {
+export function buildLocalSplitPlan(parentCategory: CategoryEntry, tabs: EligibleTabInfo[], wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>, customHubs?: readonly string[], minSubgroupItems?: number, softMaxSubgroupItems?: number): GroupingPlan {
   if (tabs.length === 0) return { groups: [] };
-  const minItems = clampMinSubgroupItems(minSubgroupItems);
-  const clusters: Array<{ title: string; indices: number[]; note: string }> = [];
-  const used = new Set<number>();
+  const { minSubgroupItems: minItems, softMaxSubgroupItems: softMaxItems } = normalizeSubgroupBounds(minSubgroupItems, softMaxSubgroupItems);
+  const clusters: SplitClusterDraft[] = [], used = new Set<number>(), existingTitles = new Set<string>();
   if (wave6Hints?.size) {
     const idxById = new Map(tabs.map((t, i) => [t.tabId, i]));
     for (const tc of buildTetheredLocalIntentClusters(tabs, wave6Hints, undefined, customHubs, minItems).clusters) {
-      const idxs = tc.tabIds.map((id) => idxById.get(id)).filter((i): i is number => i !== undefined);
-      const title = tc.label.slice(0, GROUP_TITLE_MAX_LEN).trim();
-      if (idxs.length >= minItems && title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) { clusters.push({ title, indices: idxs, note: 'Tethered intent cluster.' }); idxs.forEach((i) => used.add(i)); }
+      const idxs = tc.tabIds.map((id) => idxById.get(id)).filter((i): i is number => i !== undefined), title = tc.label.slice(0, GROUP_TITLE_MAX_LEN).trim();
+      if (idxs.length >= minItems && title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title) && !existingTitles.has(title.toLowerCase())) {
+        existingTitles.add(title.toLowerCase()); clusters.push({ title, indices: idxs, note: 'Tethered intent cluster.' }); idxs.forEach((i) => used.add(i));
+      }
     }
   }
   const byDomain = new Map<string, number[]>();
-  tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) { const d = t.registrableDomain || t.subdomainHost || extractUrlSignals(t.url).registrableDomain; if (d) byDomain.set(d, [...(byDomain.get(d) ?? []), i]); } });
+  tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) pushBucket(byDomain, getTabDomain(t), i); });
   const domClusters = pickMultiClusters(byDomain, tabs.length, minItems);
   if (domClusters.length > 0) {
-    for (const [domain, idxs] of domClusters) {
-      const first = domain.split('.')[0] ?? domain;
-      let title = formatTitle(first.length >= GROUP_TITLE_MIN_LEN ? first : domain);
-      if (clusters.some((c) => c.title.toLowerCase() === title.toLowerCase())) title = domain.slice(0, GROUP_TITLE_MAX_LEN).trim();
-      if (title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) { clusters.push({ title, indices: idxs, note: `Tabs from ${domain}.` }); idxs.forEach((i) => used.add(i)); }
-    }
+    for (const [domain, idxs] of domClusters) tryAddCluster(domain.split('.')[0] ?? domain, idxs, `Tabs from ${domain}.`, clusters, used, existingTitles, minItems, domain);
   } else if (byDomain.size <= 1) {
     const bySeg = new Map<string, number[]>();
-    tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) { const seg = extractPathSegment(t.pathStem || extractUrlSignals(t.url).pathStem); if (seg) bySeg.set(seg, [...(bySeg.get(seg) ?? []), i]); } });
-    for (const [seg, idxs] of pickMultiClusters(bySeg, tabs.length, minItems)) {
-      const title = formatTitle(seg);
-      if (title.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(title)) { clusters.push({ title, indices: idxs, note: `Tabs under /${seg}.` }); idxs.forEach((i) => used.add(i)); }
-    }
+    tabs.forEach((t, i) => { if (!used.has(i) && !isQuarantinedFromDomainCluster(t.url, customHubs)) pushBucket(bySeg, extractPathSegment(t.pathStem || extractUrlSignals(t.url).pathStem), i); });
+    for (const [seg, idxs] of pickMultiClusters(bySeg, tabs.length, minItems)) tryAddCluster(seg, idxs, `Tabs under /${seg}.`, clusters, used, existingTitles, minItems);
   }
-  const groups: GroupProposal[] = clusters.map((c) => ({ categoryKey: parentCategory.categoryKey, title: c.title, isStandingBase: false, purposeNote: c.note, tabIndices: c.indices }));
-  const remaining = tabs.map((_, i) => i).filter((i) => !used.has(i));
-  if (remaining.length > 0 || groups.length === 0) {
-    groups.push({ categoryKey: parentCategory.categoryKey, title: parentCategory.label, isStandingBase: true, purposeNote: 'Remaining tabs in category.', tabIndices: remaining.length > 0 ? remaining : tabs.map((_, i) => i) });
+  let remaining = tabs.map((_, i) => i).filter((i) => !used.has(i));
+  if (remaining.length > softMaxItems) remaining = applyLooseRemainderPressure(clusters, remaining, tabs, used, existingTitles, customHubs, minItems, softMaxItems);
+  const balanced = applyOversizedSplitPressure(clusters, remaining, tabs, existingTitles, minItems, softMaxItems);
+  const groups: GroupProposal[] = balanced.clusters.map((c) => ({ categoryKey: parentCategory.categoryKey, title: c.title, isStandingBase: false, purposeNote: c.note, tabIndices: c.indices }));
+  if (balanced.remaining.length > 0 || groups.length === 0) {
+    groups.push({ categoryKey: parentCategory.categoryKey, title: parentCategory.label, isStandingBase: true, purposeNote: 'Remaining tabs in category.', tabIndices: balanced.remaining.length > 0 ? balanced.remaining : tabs.map((_, i) => i) });
   }
   return { groups };
 }
@@ -210,7 +304,7 @@ export async function organizeVirtualWindows(options: { scope: 'window' | 'all';
 /** Splits tabs in one virtual Category into named Level-2 Intent Subgroups (Gemini or local fallback). */
 export async function splitCategoryIntoIntents(options: { windowId: number; categoryKey: string; fetchImpl?: typeof fetch }): Promise<SplitCategoryResult> {
   const [taxonomy, allLiveTabs, windowTabs, customHubs, prefs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), chrome.tabs.query({ windowId: options.windowId }), readCustomHubsSafe(), getPreferences()]);
-  const minItems = clampMinSubgroupItems(prefs.minSubgroupItems);
+  const { minSubgroupItems: minItems, softMaxSubgroupItems: softMaxItems } = normalizeSubgroupBounds(prefs.minSubgroupItems, prefs.softMaxSubgroupItems);
   if (clampMaxDepth(prefs.liveTabsMaxDepth, 'tabs') === 1) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: 'Increase Max Depth to 2 in Settings to split subgroups.' };
   const keyLower = resolveCategoryKeyAlias(options.categoryKey).toLowerCase();
   const tabKeys = getScopedCategoryKeys(taxonomy, 'tabs');
@@ -227,8 +321,9 @@ export async function splitCategoryIntoIntents(options: { windowId: number; cate
     mode: 'split', scopeMode: 'clean_window', freedomMode: 'balanced', parentCategoryKey: category.categoryKey,
     categories: [{ categoryKey: category.categoryKey, label: category.label, description: category.description, excludeHints: category.excludeHints }],
     existingManualGroups: [], recentCorrections: [], tabs: eligibleTabs.map((t) => t.signal),
+    minSubgroupItems: minItems, softMaxSubgroupItems: softMaxItems,
   };
-  const ai = await resolvePlanWithAi(input, eligibleTabs, true, () => buildLocalSplitPlan(category, eligibleTabs, undefined, customHubs, minItems), options.fetchImpl);
+  const ai = await resolvePlanWithAi(input, eligibleTabs, true, () => buildLocalSplitPlan(category, eligibleTabs, undefined, customHubs, minItems, softMaxItems), options.fetchImpl);
   if (ai.plan.groups.length <= 1 && ai.plan.groups.every((g) => g.isStandingBase)) return { engine: 'local', subgroupsCreated: 0, movedTabs: 0, fallbackReason: ai.fallbackReason ?? 'No distinct intent clusters found.' };
   const lockToken = await acquireMutationLock();
   if (!lockToken) return { engine: ai.engine, subgroupsCreated: 0, movedTabs: 0, fallbackReason: LOCK_BUSY_MSG };

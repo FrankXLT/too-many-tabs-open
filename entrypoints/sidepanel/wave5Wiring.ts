@@ -3,7 +3,7 @@
  * proposal preview/tweak/accept/reject lifecycle, toolbar slicing, and view mode persistence.
  */
 import { WAVE7_HIERARCHY } from '../../src/config/constants';
-import { clampMaxDepth, clampMinSubgroupItems } from '../../src/grouping/hierarchyPolicy';
+import { clampMaxDepth, clampSoftMaxSubgroupItems, normalizeSubgroupBounds } from '../../src/grouping/hierarchyPolicy';
 import {
   DEFAULT_REORG_SCOPE, type ActiveRunState, type BackgroundRequest, type BackgroundResponse,
   type BookmarkReorgMode, type BookmarkReorgScopeOptions, type BookmarksViewMode, type CategoryEntry,
@@ -26,6 +26,7 @@ const DEFAULT_SCOPE: BookmarkReorgScopeOptions = {
   ...DEFAULT_REORG_SCOPE,
   maxDepth: WAVE7_HIERARCHY.DEFAULT_BOOKMARKS_MAX_DEPTH,
   minSubgroupItems: WAVE7_HIERARCHY.DEFAULT_MIN_SUBGROUP_ITEMS,
+  softMaxSubgroupItems: WAVE7_HIERARCHY.DEFAULT_SOFT_MAX_SUBGROUP_ITEMS,
 };
 
 /** Optional split-suggestion callbacks forwarded from Side Panel `main.ts` to the Reorganize UI. */
@@ -84,6 +85,7 @@ interface Wave5Ctx {
   hidStatusFooter: boolean;
   depthOverridden: boolean;
   minSubgroupOverridden: boolean;
+  softMaxOverridden: boolean;
   disposed: boolean;
   renderChrome: () => void;
 }
@@ -143,9 +145,9 @@ async function runProposalPhase(
 
 const resolveHierarchyScope = (
   prefs?: Preferences | null,
-): Pick<BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems'> => ({
+): Pick<BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems' | 'softMaxSubgroupItems'> => ({
   maxDepth: clampMaxDepth(prefs?.bookmarksMaxDepth, 'bookmarks'),
-  minSubgroupItems: clampMinSubgroupItems(prefs?.minSubgroupItems),
+  ...normalizeSubgroupBounds(prefs?.minSubgroupItems, prefs?.softMaxSubgroupItems),
 });
 
 const buildDefaultScope = (prefs?: Preferences | null): BookmarkReorgScopeOptions => ({
@@ -154,12 +156,30 @@ const buildDefaultScope = (prefs?: Preferences | null): BookmarkReorgScopeOption
 });
 
 function refreshHierarchyDefaults(ctx: Wave5Ctx): void {
-  const { maxDepth, minSubgroupItems } = resolveHierarchyScope(ctx.host.getLatestData()?.preferences);
+  const { maxDepth, minSubgroupItems, softMaxSubgroupItems } = resolveHierarchyScope(ctx.host.getLatestData()?.preferences);
   const next = { ...ctx.sheet.scope };
   let changed = false;
   if (!ctx.depthOverridden && next.maxDepth !== maxDepth) { next.maxDepth = maxDepth; changed = true; }
-  if (!ctx.minSubgroupOverridden && next.minSubgroupItems !== minSubgroupItems) { next.minSubgroupItems = minSubgroupItems; changed = true; }
+  if (!ctx.minSubgroupOverridden && next.minSubgroupItems !== minSubgroupItems) {
+    next.minSubgroupItems = minSubgroupItems; changed = true;
+  }
+  if (!ctx.softMaxOverridden && next.softMaxSubgroupItems !== softMaxSubgroupItems) {
+    next.softMaxSubgroupItems = softMaxSubgroupItems; changed = true;
+  }
+  const bounds = normalizeSubgroupBounds(next.minSubgroupItems, next.softMaxSubgroupItems);
+  if (next.minSubgroupItems !== bounds.minSubgroupItems || next.softMaxSubgroupItems !== bounds.softMaxSubgroupItems) {
+    next.minSubgroupItems = bounds.minSubgroupItems;
+    next.softMaxSubgroupItems = bounds.softMaxSubgroupItems;
+    changed = true;
+  }
   if (changed) ctx.sheet.scope = next;
+}
+
+function resetHierarchyOverrides(ctx: Wave5Ctx): void {
+  ctx.depthOverridden = false;
+  ctx.minSubgroupOverridden = false;
+  ctx.softMaxOverridden = false;
+  refreshHierarchyDefaults(ctx);
 }
 
 type SplitSheetCallbacks = Pick<ReorgSheetCallbacks, 'onPromoteSplit' | 'onDismissSplit'>;
@@ -208,7 +228,7 @@ async function acceptProposal(ctx: Wave5Ctx): Promise<void> {
   stopTimer(ctx);
   ctx.proposal = null; ctx.sheet.phase = 'idle'; ctx.sheet.open = false;
   ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = ''; ctx.sheet.elapsedMs = 0; ctx.sheet.error = null;
-  ctx.depthOverridden = false; ctx.minSubgroupOverridden = false; refreshHierarchyDefaults(ctx);
+  resetHierarchyOverrides(ctx);
   ctx.renderChrome();
   await ctx.host.onRefresh();
   if (!ctx.disposed) ctx.host.onToast(`${res.data.undoLabel} (${res.data.appliedMoves} moved)`, true);
@@ -230,18 +250,39 @@ function buildSheetCallbacks(ctx: Wave5Ctx, splitCb: SplitSheetCallbacks): Reorg
     onMinSubgroupItemsChange: (minSubgroupItems: number) => {
       if (!ctx.sheet.busy) {
         ctx.minSubgroupOverridden = true;
-        ctx.sheet.scope = { ...ctx.sheet.scope, minSubgroupItems: clampMinSubgroupItems(minSubgroupItems) };
+        const prevSoftMax = clampSoftMaxSubgroupItems(ctx.sheet.scope.softMaxSubgroupItems, ctx.sheet.scope.minSubgroupItems);
+        const bounds = normalizeSubgroupBounds(minSubgroupItems, prevSoftMax);
+        if (bounds.softMaxSubgroupItems !== prevSoftMax) ctx.softMaxOverridden = true;
+        ctx.sheet.scope = {
+          ...ctx.sheet.scope,
+          minSubgroupItems: bounds.minSubgroupItems,
+          softMaxSubgroupItems: bounds.softMaxSubgroupItems,
+        };
+        ctx.renderChrome();
+      }
+    },
+    onSoftMaxSubgroupItemsChange: (softMaxSubgroupItems: number) => {
+      if (!ctx.sheet.busy) {
+        ctx.softMaxOverridden = true;
+        const bounds = normalizeSubgroupBounds(ctx.sheet.scope.minSubgroupItems, softMaxSubgroupItems);
+        ctx.sheet.scope = {
+          ...ctx.sheet.scope,
+          minSubgroupItems: bounds.minSubgroupItems,
+          softMaxSubgroupItems: bounds.softMaxSubgroupItems,
+        };
         ctx.renderChrome();
       }
     },
     onGuidanceInput: (value: string) => { ctx.sheet.guidance = value; },
     onPreview: () => {
       if (ctx.sheet.busy) return;
+      const bounds = normalizeSubgroupBounds(ctx.sheet.scope.minSubgroupItems, ctx.sheet.scope.softMaxSubgroupItems);
       const scope: BookmarkReorgScopeOptions = {
         ...ctx.sheet.scope,
         purposeSubfolders: ctx.sheet.mode === 'category_purpose' && ctx.sheet.scope.purposeSubfolders,
         maxDepth: clampMaxDepth(ctx.sheet.scope.maxDepth, 'bookmarks'),
-        minSubgroupItems: clampMinSubgroupItems(ctx.sheet.scope.minSubgroupItems),
+        minSubgroupItems: bounds.minSubgroupItems,
+        softMaxSubgroupItems: bounds.softMaxSubgroupItems,
       };
       void runProposalPhase(ctx, 'local_rules', { type: 'tmto:previewBookmarkReorg', mode: ctx.sheet.mode, scope, guidance: ctx.sheet.guidance }, 'proposed', true);
     },
@@ -251,7 +292,26 @@ function buildSheetCallbacks(ctx: Wave5Ctx, splitCb: SplitSheetCallbacks): Reorg
     onSubmitTweak: () => {
       const instruction = ctx.sheet.tweakText.trim();
       if (!ctx.sheet.busy && ctx.proposal && instruction) {
-        void runProposalPhase(ctx, 'sending', { type: 'tmto:tweakBookmarkReorg', proposal: ctx.proposal, instruction }, 'tweaked', false);
+        const bounds = normalizeSubgroupBounds(
+          ctx.minSubgroupOverridden ? ctx.sheet.scope.minSubgroupItems : (ctx.proposal.scope.minSubgroupItems ?? ctx.sheet.scope.minSubgroupItems),
+          ctx.softMaxOverridden ? ctx.sheet.scope.softMaxSubgroupItems : (ctx.proposal.scope.softMaxSubgroupItems ?? ctx.sheet.scope.softMaxSubgroupItems),
+        );
+        const maxDepth = ctx.depthOverridden
+          ? clampMaxDepth(ctx.sheet.scope.maxDepth, 'bookmarks')
+          : clampMaxDepth(ctx.proposal.scope.maxDepth ?? ctx.sheet.scope.maxDepth, 'bookmarks');
+        const proposal: ReorgProposal = {
+          ...ctx.proposal,
+          maxDepth,
+          minSubgroupItems: bounds.minSubgroupItems,
+          softMaxSubgroupItems: bounds.softMaxSubgroupItems,
+          scope: {
+            ...ctx.proposal.scope,
+            maxDepth,
+            minSubgroupItems: bounds.minSubgroupItems,
+            softMaxSubgroupItems: bounds.softMaxSubgroupItems,
+          },
+        };
+        void runProposalPhase(ctx, 'sending', { type: 'tmto:tweakBookmarkReorg', proposal, instruction }, 'tweaked', false);
       }
     },
     onReject: () => {
@@ -259,7 +319,7 @@ function buildSheetCallbacks(ctx: Wave5Ctx, splitCb: SplitSheetCallbacks): Reorg
       ctx.runSeq += 1; stopTimer(ctx); ctx.proposal = null; ctx.sheet.busy = false;
       ctx.sheet.phase = 'idle'; ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = '';
       ctx.sheet.error = null; ctx.sheet.elapsedMs = 0;
-      ctx.depthOverridden = false; ctx.minSubgroupOverridden = false; refreshHierarchyDefaults(ctx);
+      resetHierarchyOverrides(ctx);
       ctx.renderChrome(); ctx.host.onRerenderBookmarks();
     },
     ...splitCb,
@@ -288,7 +348,7 @@ export function createWave5Controller(host: Wave5Host, options?: Wave5WiringCall
   const ctx: Wave5Ctx = {
     host, callbacks, proposal: null, lastMode: host.isBookmarksView() ? 'bookmarks' : 'tabs',
     timerId: null, runStartedMs: 0, runSeq: 0, hidStatusFooter: false,
-    depthOverridden: false, minSubgroupOverridden: false, disposed: false,
+    depthOverridden: false, minSubgroupOverridden: false, softMaxOverridden: false, disposed: false,
     sheet: {
       open: false, mode: 'category_purpose', scope: buildDefaultScope(host.getLatestData()?.preferences), guidance: '',
       busy: false, accepting: false, tweakOpen: false, tweakText: '', phase: 'idle', elapsedMs: 0, error: null,

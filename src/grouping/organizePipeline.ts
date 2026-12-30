@@ -20,7 +20,7 @@ import { isReopenInProgress, saveWindowFingerprint, scheduleWindowFingerprintSav
 import { scheduleDeviceSync } from '../storage/syncStore';
 import { applyCurrentGroupGravity, buildLocalGroupPlan } from './domainMatcher';
 import { isTabProtected } from './groupExecutor';
-import { clampMaxDepth, clampMinSubgroupItems, isJunkSubgroupLabel } from './hierarchyPolicy';
+import { clampMaxDepth, isJunkSubgroupLabel, normalizeSubgroupBounds } from './hierarchyPolicy';
 import { rebindMobileGroupsInWindow } from './mobileGroupBridge';
 import { alignTetherPairsInWindow, observeActiveSubcategories } from './organizePostCommit';
 import { buildBatchStandardSignals, classifyTabsWithPrecedence, collectTreeLearnEntries, hasLargeCategoryBucket, resolveAutoRouteDecision, toCategoryKeyMap, type PrecedenceClassification } from './precedenceResolver';
@@ -35,7 +35,7 @@ export interface OrganizePipelineOptions {
   withIntents?: boolean; activeRunKind?: ActiveRunKind; onPhase?: (phase: ActiveRunPhase, detail?: string) => void;
 }
 type StandardAssignment = { categoryKey: string; assignedBy: 'rule' | 'ai' | 'user' | 'opener'; subgroupId?: string | null };
-type HierarchyBounds = { minSubgroupItems: number; maxDepth: 1 | 2 };
+type HierarchyBounds = { minSubgroupItems: number; softMaxSubgroupItems: number; maxDepth: 1 | 2 };
 interface PipelineResolution {
   engine: 'ai' | 'local'; modelId: string; localCount: number; aiCount: number; geminiMs: number;
   fallbackReason?: string; thinkingLevel?: GeminiThinkingLevel;
@@ -366,7 +366,8 @@ export async function organizeWithPipeline(options: OrganizePipelineOptions): Pr
   try {
     await setPhase('local_rules');
     const [taxonomy, allLiveTabs, customHubs, prefs] = await Promise.all([getTaxonomy(), chrome.tabs.query({}), readCustomHubsSafe(), getPreferences()]);
-    const bounds: HierarchyBounds = { minSubgroupItems: clampMinSubgroupItems(prefs.minSubgroupItems), maxDepth: clampMaxDepth(prefs.liveTabsMaxDepth, 'tabs') === 1 ? 1 : 2 };
+    const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(prefs.minSubgroupItems, prefs.softMaxSubgroupItems);
+    const bounds: HierarchyBounds = { minSubgroupItems, softMaxSubgroupItems, maxDepth: clampMaxDepth(prefs.liveTabsMaxDepth, 'tabs') === 1 ? 1 : 2 };
     const dwellState = await flushQualifiedDwell(undefined, customHubs).catch(() => createEmptyDwellProvenanceState());
     const tetherSummary = computeActiveTetherGroups(allLiveTabs, dwellState);
     const participatingTabs = await queryParticipatingTabs(options.scopeMode, allLiveTabs, options.activeWindowId, options.tabIds);

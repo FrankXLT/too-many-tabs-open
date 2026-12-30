@@ -10,11 +10,39 @@ import type { DepthLevel, SubgroupLens } from '../models/wave7Types';
 /** Minimum items required to materialize an explicit second-level subgroup header. */
 export const MIN_SUBGROUP_FLOOR = WAVE7_HIERARCHY.MIN_SUBGROUP_FLOOR;
 
-/** Generic container words that form junk subgroup names when paired with junk adjectives. */
+/** Allowed user-configurable soft-max subgroup item caps. */
+export const SOFT_MAX_SUBGROUP_OPTIONS = WAVE7_HIERARCHY.SOFT_MAX_SUBGROUP_OPTIONS;
+
+/** Normalized minimum and soft-max subgroup bounds. */
+export interface SubgroupBounds {
+  minSubgroupItems: number;
+  softMaxSubgroupItems: number;
+}
+
+/** Generic container words that form junk subgroup names when paired with junk adjectives or indices. */
 const JUNK_CONTAINER_WORDS: ReadonlySet<string> = new Set([
   'tab', 'tabs', 'item', 'items', 'link', 'links', 'bookmark', 'bookmarks',
   'page', 'pages', 'site', 'sites', 'url', 'urls', 'group', 'groups',
   'folder', 'folders', 'subgroup', 'subgroups', 'entry', 'entries', 'stuff',
+  'part', 'parts', 'batch', 'batches', 'section', 'sections', 'set', 'sets',
+  'cluster', 'clusters', 'bucket', 'buckets', 'collection', 'collections',
+  'list', 'lists', 'category', 'categories',
+]);
+
+const BROAD_HUB_PREFIXES: readonly string[] = [
+  'amazon.', 'reddit.', 'youtube.', 'github.', 'gitlab.', 'google.', 'notion.',
+  'medium.', 'substack.', 'twitter.', 'wikipedia.', 'facebook.', 'instagram.',
+  'linkedin.', 'pinterest.', 'tiktok.', 'ebay.', 'etsy.',
+];
+
+const TITLE_STOPWORDS: ReadonlySet<string> = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from',
+  'has', 'have', 'he', 'in', 'is', 'it', 'its', 'of', 'on', 'or',
+  'that', 'the', 'to', 'was', 'were', 'will', 'with', 'this', 'these',
+  'those', 'your', 'you', 'we', 'our', 'not', 'but', 'can', 'all',
+  'if', 'into', 'about', 'more', 'new', 'my', 'me', 'up', 'out',
+  'so', 'no', 'yes', 'do', 'did', 'does', 'how', 'what', 'when',
+  'where', 'who', 'why', 'via', 'vs',
 ]);
 
 const PURPOSE_ROLE_RE =
@@ -62,6 +90,46 @@ export function clampMinSubgroupItems(value?: number): number {
   );
 }
 
+/**
+ * Snaps a candidate soft-max subgroup cap to `[8, 10, 12, 15, 20]` (defaulting to `12`
+ * when non-finite, tie-breaking higher) and enforces `softMax >= 2 * minSubgroupItems`.
+ */
+export function clampSoftMaxSubgroupItems(raw: unknown, minSubgroupItems?: number): number {
+  const min = clampMinSubgroupItems(minSubgroupItems);
+  let snapped: number = WAVE7_HIERARCHY.DEFAULT_SOFT_MAX_SUBGROUP_ITEMS;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const clamped = Math.max(
+      WAVE7_HIERARCHY.SOFT_MAX_SUBGROUP_MIN,
+      Math.min(WAVE7_HIERARCHY.SOFT_MAX_SUBGROUP_MAX, raw),
+    );
+    let bestDist = Infinity;
+    for (const option of SOFT_MAX_SUBGROUP_OPTIONS) {
+      const dist = Math.abs(option - clamped);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        snapped = option;
+      }
+    }
+  }
+  const minRequired = 2 * min;
+  if (snapped < minRequired) {
+    return (
+      SOFT_MAX_SUBGROUP_OPTIONS.find((option) => option >= minRequired) ??
+      WAVE7_HIERARCHY.SOFT_MAX_SUBGROUP_MAX
+    );
+  }
+  return snapped;
+}
+
+/** Normalizes user-provided min and soft-max subgroup bounds into a consistent pair. */
+export function normalizeSubgroupBounds(minRaw: unknown, softMaxRaw: unknown): SubgroupBounds {
+  const minSubgroupItems = clampMinSubgroupItems(
+    typeof minRaw === 'number' ? minRaw : undefined,
+  );
+  const softMaxSubgroupItems = clampSoftMaxSubgroupItems(softMaxRaw, minSubgroupItems);
+  return { minSubgroupItems, softMaxSubgroupItems };
+}
+
 /** Clamps maximum structural nesting depth (`1|2` for tabs, `1|2|3` for bookmarks; default `2`). */
 export function clampMaxDepth(value: number | undefined, surface: 'tabs' | 'bookmarks'): DepthLevel {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -88,7 +156,7 @@ export function normalizeSubgroupToken(label: string): string {
     .trim();
 }
 
-/** Returns true if a subgroup label is empty/short or generic junk like `"Misc Tabs"`. */
+/** Returns true if a subgroup label is empty/short, generic junk like `"Misc Tabs"`, or a numbered catch-all. */
 export function isJunkSubgroupLabel(label: string): boolean {
   const trimmed = label.trim();
   if (trimmed.length < 2) return true;
@@ -97,9 +165,18 @@ export function isJunkSubgroupLabel(label: string): boolean {
   if (JUNK_SUBGROUP_LABELS.has(token)) return true;
 
   const words = token.split(' ');
+  const isJunkOrContainer = (word: string): boolean =>
+    JUNK_SUBGROUP_LABELS.has(word) || JUNK_CONTAINER_WORDS.has(word);
+
+  if (words.length >= 2 && /^\d+$/.test(words[words.length - 1]!)) {
+    if (words.slice(0, -1).every(isJunkOrContainer)) {
+      return true;
+    }
+  }
+
   const hasJunkWord = words.some((word) => JUNK_SUBGROUP_LABELS.has(word));
   if (!hasJunkWord) return false;
-  return words.every((word) => JUNK_SUBGROUP_LABELS.has(word) || JUNK_CONTAINER_WORDS.has(word));
+  return words.every(isJunkOrContainer);
 }
 
 /** Infers whether a candidate subgroup represents a `'purpose'`, `'intent'`, or `'subcategory'` lens. */
@@ -224,3 +301,164 @@ export function canFormNestedSubgroups(
   const floor = clampMinSubgroupItems(minItems);
   return depth < maxDepth && itemCount >= floor;
 }
+
+/** Extracts a bare lowercase hostname (without port or `www.`) from `item.host` or `item.url`. */
+function extractBareHostname(item: { url?: string; host?: string }): string {
+  const rawHost = typeof item.host === 'string' ? item.host.trim() : '';
+  if (rawHost) {
+    return rawHost
+      .toLowerCase()
+      .replace(/:\d+$/, '')
+      .replace(/\.+$/, '')
+      .replace(/^www\./, '');
+  }
+  const rawUrl = typeof item.url === 'string' ? item.url.trim() : '';
+  if (!rawUrl) return '';
+  try {
+    return new URL(rawUrl).hostname
+      .toLowerCase()
+      .replace(/\.+$/, '')
+      .replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+/** Returns true for RFC1918 IPv4, loopback, `localhost`, and `.lan`/`.local`/`.internal`/`.home.arpa` hosts. */
+function isPrivateOrLanHost(host: string): boolean {
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.lan') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!ipv4Match) return false;
+  const a = Number(ipv4Match[1]);
+  const b = Number(ipv4Match[2]);
+  const c = Number(ipv4Match[3]);
+  const d = Number(ipv4Match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+/** Returns true when a bare hostname belongs to a broad multi-topic web hub. */
+function isBroadMultiTopicHub(host: string): boolean {
+  if (!host) return false;
+  if (host === 'x.com' || host.endsWith('.x.com')) return true;
+  return BROAD_HUB_PREFIXES.some((prefix) => host.startsWith(prefix) || host.includes(`.${prefix}`));
+}
+
+/** Extracts normalized non-stopword tokens from an item title. */
+function extractTitleTokens(title: string | undefined): Set<string> {
+  if (typeof title !== 'string' || !title.trim()) return new Set();
+  const normalized = title
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+  if (!normalized) return new Set();
+  const tokens = new Set<string>();
+  for (const part of normalized.split(/\s+/)) {
+    if (part.length >= 2 && !/^\d+$/.test(part) && !TITLE_STOPWORDS.has(part)) {
+      tokens.add(part);
+    }
+  }
+  return tokens;
+}
+
+/** Checks whether item titles form a single cohesive topic rather than distinct sub-clusters. */
+function hasCohesiveTitleTokens(items: ReadonlyArray<{ title?: string }>): boolean {
+  const tokenSets = items.map((item) => extractTitleTokens(item.title));
+  const tokenItems = new Map<string, Set<number>>();
+  tokenSets.forEach((tokens, index) => {
+    for (const token of tokens) {
+      let bucket = tokenItems.get(token);
+      if (!bucket) {
+        bucket = new Set<number>();
+        tokenItems.set(token, bucket);
+      }
+      bucket.add(index);
+    }
+  });
+
+  let maxTokenCount = 0;
+  for (const indices of tokenItems.values()) {
+    if (indices.size > maxTokenCount) maxTokenCount = indices.size;
+  }
+  if (maxTokenCount * 5 >= items.length * 2) return true;
+
+  if (items.length >= 2) {
+    let jaccardSum = 0;
+    let pairCount = 0;
+    for (let i = 0; i < tokenSets.length; i += 1) {
+      const left = tokenSets[i]!;
+      for (let j = i + 1; j < tokenSets.length; j += 1) {
+        const right = tokenSets[j]!;
+        let intersection = 0;
+        for (const token of left) {
+          if (right.has(token)) intersection += 1;
+        }
+        const union = left.size + right.size - intersection;
+        jaccardSum += union === 0 ? 0 : intersection / union;
+        pairCount += 1;
+      }
+    }
+    if (pairCount > 0 && jaccardSum / pairCount >= 0.15) return true;
+  }
+
+  const frequentTokens = Array.from(tokenItems.entries())
+    .filter(([, indices]) => indices.size >= 3)
+    .sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]));
+
+  const covered = new Set<number>();
+  let disjointTopics = 0;
+  for (const [, indices] of frequentTokens) {
+    let uncovered = 0;
+    for (const idx of indices) {
+      if (!covered.has(idx)) uncovered += 1;
+    }
+    if (uncovered >= 3) {
+      disjointTopics += 1;
+      if (disjointTopics >= 2) return false;
+      for (const idx of indices) covered.add(idx);
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns true when items represent a uniform single-topic cluster (e.g. a LAN homelab
+ * network or a single cohesive non-hub site) that should not be forced to split.
+ */
+export function isUniformSingleTopicCluster(
+  items: ReadonlyArray<{ url?: string; title?: string; host?: string }>,
+): boolean {
+  if (items.length === 0) return false;
+  const hosts = items.map(extractBareHostname);
+
+  let lanCount = 0;
+  const hostCounts = new Map<string, number>();
+  for (const host of hosts) {
+    if (isPrivateOrLanHost(host)) lanCount += 1;
+    if (host) hostCounts.set(host, (hostCounts.get(host) ?? 0) + 1);
+  }
+  if (lanCount * 4 >= items.length * 3) return true;
+
+  let topHost = '';
+  let topHostCount = 0;
+  for (const [host, count] of hostCounts.entries()) {
+    if (count > topHostCount) {
+      topHost = host;
+      topHostCount = count;
+    }
+  }
+  if (!topHost || topHostCount * 5 < items.length * 4) return false;
+  if (isBroadMultiTopicHub(topHost)) return false;
+
+  return hasCohesiveTitleTokens(items);
+}
+

@@ -1,13 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TAB_GROUP_COLORS } from '../src/config/constants';
 import type { CategoryEntry, DomainRule, TabGroupColor } from '../src/models/types';
-import type { OnboardingScanResult } from '../src/models/wave7Types';
 import {
   buildCategoryAccordionCard, getCategoryLearnedRules, getUnifiedPinnedDomains,
 } from '../entrypoints/sidepanel/categoryCardView';
-import {
-  renderOnboardingTunerCard, type OnboardingTunerState,
-} from '../entrypoints/sidepanel/onboardingTunerView';
 
 class FakeClassList {
   private readonly items = new Set<string>();
@@ -53,7 +49,6 @@ class FakeElement {
   readonly style: Record<string, string> = {};
   readonly tagName: string;
   parent: FakeElement | null = null;
-  type = '';
   value = '';
   placeholder = '';
   title = '';
@@ -69,6 +64,8 @@ class FakeElement {
   constructor(tag: string) { this.tagName = tag.toUpperCase(); }
   get className(): string { return this.classList.toString(); }
   set className(val: string) { this.classList.setFromString(val); }
+  get type(): string { return this.attrs.get('type') ?? ''; }
+  set type(val: string) { this.attrs.set('type', val); }
   get id(): string { return this.attrs.get('id') ?? ''; }
   set id(val: string) { this.attrs.set('id', val); }
   get htmlFor(): string { return this.attrs.get('for') ?? ''; }
@@ -164,55 +161,82 @@ const makeRule = (overrides: Partial<DomainRule> & { scopeKind?: string } = {}):
   domain: 'example.com', categoryKey: 'work', hitCount: 1, lastUsedEpochMin: 100, pinned: false, ...overrides,
 });
 
-const makeScanResult = (overrides: Partial<OnboardingScanResult> = {}): OnboardingScanResult => ({
-  summary: {
-    bookmarkFolderCount: 4, bookmarkCount: 22, openTabCount: 9, tabGroupCount: 2,
-    historyDomainCount: 0, historyScanned: false, historyRevoked: false,
-  },
-  proposedCategories: [
-    {
-      key: 'travel', label: 'Travel', color: 'cyan', appliesToTabs: true, appliesToBookmarks: true,
-      reason: '3 travel tabs', source: 'tabs', itemCount: 3, sampleDomains: ['airbnb.com'], selected: false,
-    },
-    {
-      key: 'research', label: 'Research', color: 'purple', appliesToTabs: true, appliesToBookmarks: true,
-      reason: '2 bookmark folders', source: 'bookmarks', itemCount: 8, sampleDomains: ['arxiv.org'], selected: true,
-    },
-  ],
-  proposedRules: [], splitSuggestions: [], warnings: [], ...overrides,
-});
-
 describe('categoryCardView', () => {
   beforeEach(() => { installFakeDocument(); });
   afterEach(() => { activeDoc = null; vi.unstubAllGlobals(); });
 
-  it('omits header checkboxes, manages .category-off-badge/.is-disabled, and stops scope-chip propagation', () => {
-    const onToggleExpand = vi.fn();
+  it('renders solid pill with zero .cat-pill-dot or .scope-chip and quiet .category-scope-note', () => {
+    const toggleSwitch = (input: FakeElement): void => {
+      input.checked = !input.checked;
+      input.dispatchEvent(new FakeEvent('change'));
+    };
+
+    const defaultHandle = buildCategoryAccordionCard({
+      category: makeCat({ appliesToTabs: true, appliesToBookmarks: true }),
+      onSave: vi.fn(), onCancel: vi.fn(),
+    });
+    const defRow = defaultHandle.rowEl as unknown as FakeElement;
+    const defHeader = defRow.querySelector('.category-row-header')!;
+    const defPill = defHeader.querySelector('.category-pill-toggle')!;
+    const defNote = defHeader.querySelector('.category-scope-note')!;
+
+    expect(defPill.querySelectorAll('.cat-pill-dot')).toHaveLength(0);
+    expect(defRow.querySelectorAll('.cat-pill-dot')).toHaveLength(0);
+    expect(defHeader.querySelectorAll('.scope-chip')).toHaveLength(0);
+    expect(defHeader.querySelectorAll('button').map((b) => b.textContent.trim())).not.toContain('Tabs');
+    expect(defHeader.querySelectorAll('button').map((b) => b.textContent.trim())).not.toContain('Bookmarks');
+    expect(defHeader.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+    expect(defNote.hidden).toBe(true);
+    expect(defNote.textContent).toBe('');
+    expect(defRow.classList.contains('is-disabled')).toBe(false);
+    expect(defPill.classList.contains('is-disabled')).toBe(false);
+    expect(defRow.dataset.disabled).toBeUndefined();
+    expect(defPill.dataset.disabled).toBeUndefined();
+
     const onToggleScope = vi.fn();
+    const onSave = vi.fn();
     const handle = buildCategoryAccordionCard({
       category: makeCat({ appliesToTabs: true, appliesToBookmarks: false }),
-      onToggleExpand, onToggleScope, onSave: vi.fn(), onCancel: vi.fn(),
+      expanded: true, onToggleScope, onSave, onCancel: vi.fn(),
     });
     const row = handle.rowEl as unknown as FakeElement;
-    const header = row.querySelector('.category-row-header')!;
-    const offBadge = header.querySelector('.category-off-badge')!;
+    const pill = row.querySelector('.category-pill-toggle')!;
+    const scopeNote = row.querySelector('.category-scope-note')!;
+    const switches = row.querySelectorAll('input[type="checkbox"][role="switch"]');
+    expect(switches).toHaveLength(2);
+    const [tabsSwitch, bmSwitch] = switches as [FakeElement, FakeElement];
 
-    expect(header.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
-    expect(offBadge.hidden).toBe(true);
+    expect(scopeNote.hidden).toBe(false);
+    expect(scopeNote.textContent).toBe('Tabs only');
     expect(row.classList.contains('is-disabled')).toBe(false);
 
-    const scopeChips = header.querySelectorAll('.scope-chip');
-    expect(scopeChips.map((b) => b.textContent)).toEqual(['Tabs', 'Bookmarks']);
-    scopeChips[0]!.click();
-    expect(onToggleExpand).not.toHaveBeenCalled();
+    toggleSwitch(tabsSwitch);
     expect(onToggleScope).toHaveBeenCalledWith('work', false, false);
-    expect(offBadge.hidden).toBe(false);
+    expect(scopeNote.hidden).toBe(false);
+    expect(scopeNote.textContent).toBe('Off');
     expect(row.classList.contains('is-disabled')).toBe(true);
+    expect(pill.classList.contains('is-disabled')).toBe(true);
+    expect(row.dataset.disabled).toBe('true');
+    expect(pill.dataset.disabled).toBe('true');
 
-    scopeChips[1]!.click();
+    toggleSwitch(bmSwitch);
     expect(onToggleScope).toHaveBeenLastCalledWith('work', false, true);
-    expect(offBadge.hidden).toBe(true);
+    expect(scopeNote.hidden).toBe(false);
+    expect(scopeNote.textContent).toBe('Bookmarks only');
     expect(row.classList.contains('is-disabled')).toBe(false);
+    expect(pill.classList.contains('is-disabled')).toBe(false);
+    expect(row.dataset.disabled).toBeUndefined();
+    expect(pill.dataset.disabled).toBeUndefined();
+
+    row.querySelector('.cat-card-actions')!.querySelector('.btn-primary')!.click();
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      appliesToTabs: false, appliesToBookmarks: true,
+    }));
+
+    toggleSwitch(tabsSwitch);
+    expect(onToggleScope).toHaveBeenLastCalledWith('work', true, true);
+    expect(scopeNote.hidden).toBe(true);
+    expect(scopeNote.textContent).toBe('');
   });
 
   it('expands/collapses via pill or chevron inside the same row and supports 9-color keyboard radiogroup', () => {
@@ -223,9 +247,9 @@ describe('categoryCardView', () => {
     });
     const row = handle.rowEl as unknown as FakeElement;
     const pillBtn = row.querySelector('.category-pill-toggle')!;
-    const pillDot = row.querySelector('.cat-pill-dot')!;
     const expandBtn = row.querySelector('.category-expand-btn')!;
 
+    expect(pillBtn.querySelectorAll('.cat-pill-dot')).toHaveLength(0);
     expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
     expect(row.querySelector('.category-edit-form')).toBeNull();
 
@@ -239,7 +263,10 @@ describe('categoryCardView', () => {
     expect(swatches).toHaveLength(9);
     expect(swatches.map((s) => s.dataset.groupColor)).toEqual([...TAB_GROUP_COLORS]);
     expect(swatches.some((s) => s.dataset.groupColor === 'grey')).toBe(true);
-    for (const s of swatches) expect(s.getAttribute('aria-label')).toBeTruthy();
+    for (const s of swatches) {
+      expect(s.getAttribute('aria-label')).toBeTruthy();
+      expect(s.querySelector('.cat-color-swatch-dot')?.dataset.groupColor).toBe(s.dataset.groupColor);
+    }
 
     const blueIdx = TAB_GROUP_COLORS.indexOf('blue');
     expect(swatches[blueIdx]!.getAttribute('aria-checked')).toBe('true');
@@ -258,7 +285,6 @@ describe('categoryCardView', () => {
     expect(swatches[(blueIdx + 1) % 9]!.getAttribute('aria-checked')).toBe('true');
     expect(row.dataset.groupColor).toBe(nextColor);
     expect(pillBtn.dataset.groupColor).toBe(nextColor);
-    expect(pillDot.dataset.groupColor).toBe(nextColor);
 
     press(swatches[(blueIdx + 1) % 9]!, 'End');
     const lastColor = TAB_GROUP_COLORS[8]!;
@@ -280,13 +306,22 @@ describe('categoryCardView', () => {
     expect(onToggleExpand).toHaveBeenLastCalledWith('work', false);
   });
 
-  it('renders explicitly linked AI guidance labels and live-updates header pill label on Name input', () => {
+  it('renders ordered CR2023 editor fields with Applies-to switches and live-updates Name pill', () => {
     const handle = buildCategoryAccordionCard({
-      category: makeCat({ label: 'Work' }), expanded: true, onSave: vi.fn(), onCancel: vi.fn(),
+      category: makeCat({ label: 'Work' }),
+      rules: [makeRule({ domain: 'docs.rs', categoryKey: 'work', pinned: false })],
+      expanded: true, onSave: vi.fn(), onCancel: vi.fn(),
     });
     const row = handle.rowEl as unknown as FakeElement;
+    const form = row.querySelector('.category-edit-form')!;
     const labels = row.querySelectorAll('.cat-field-label');
     const byText = (txt: string) => labels.find((l) => l.textContent === txt)!;
+
+    expect(labels.map((l) => l.textContent)).toEqual([
+      'Name', 'Color', 'Applies to', 'What belongs here', 'Keep out (route elsewhere)', 'Pinned domains',
+    ]);
+    expect(form.children[6]?.classList.contains('cat-learned-slot')).toBe(true);
+    expect(form.children[6]?.querySelector('details.cat-learned-details')).not.toBeNull();
 
     for (const txt of ['Name', 'What belongs here', 'Keep out (route elsewhere)']) {
       const lbl = byText(txt);
@@ -296,6 +331,19 @@ describe('categoryCardView', () => {
     const colorLbl = byText('Color');
     expect(colorLbl.id).toBeTruthy();
     expect(row.querySelector('[role="radiogroup"]')?.getAttribute('aria-labelledby')).toBe(colorLbl.id);
+    expect(row.querySelectorAll('.cat-color-swatch-dot')).toHaveLength(9);
+
+    const appliesLbl = byText('Applies to');
+    const appliesGroup = row.querySelector('.cat-applies-to[role="group"]')!;
+    expect(appliesLbl.id).toBeTruthy();
+    expect(appliesGroup.getAttribute('aria-labelledby')).toBe(appliesLbl.id);
+    const scopeLabels = appliesGroup.querySelectorAll('.cat-scope-switch');
+    expect(scopeLabels.map((l) => l.querySelector('.cat-scope-switch-label')?.textContent)).toEqual([
+      'Live Tabs', 'Bookmarks',
+    ]);
+    const scopeInputs = appliesGroup.querySelectorAll('input[type="checkbox"][role="switch"]');
+    expect(scopeInputs).toHaveLength(2);
+    expect(scopeInputs.every((i) => i.checked)).toBe(true);
 
     const nameInput = row.querySelector(`#${byText('Name').htmlFor}`)!;
     nameInput.value = 'Product & Design';
@@ -402,31 +450,5 @@ describe('categoryCardView', () => {
 
     card.syncScopes(makeCat({ appliesToTabs: false, appliesToBookmarks: false, enabled: false }));
     expect(row.querySelector('.cat-learned-pin-btn')!.disabled).toBe(true);
-  });
-});
-
-describe('onboardingTunerView safe defaults & consolidation note', () => {
-  beforeEach(() => { installFakeDocument(); });
-  afterEach(() => { activeDoc = null; vi.unstubAllGlobals(); });
-
-  it('respects selected: false/true defaults and renders .tuner-consolidation-note via textContent only when non-empty', () => {
-    const slot = new FakeElement('div');
-    const cb = { onScan: vi.fn(), onApply: vi.fn(), onCancel: vi.fn() };
-    const baseState: OnboardingTunerState = {
-      open: true, scanning: false, includeHistory: false,
-      scanResult: makeScanResult({ consolidatedSummaryNote: '  ' }),
-    };
-    renderOnboardingTunerCard(slot as unknown as HTMLElement, baseState, cb);
-    expect(slot.querySelector('#tuner-cat-0')!.checked).toBe(false);
-    expect(slot.querySelector('#tuner-cat-1')!.checked).toBe(true);
-    expect(slot.querySelector('.tuner-consolidation-note')).toBeNull();
-
-    const noteText = 'Merged 3 niche folders <b>into</b> Travel';
-    renderOnboardingTunerCard(slot as unknown as HTMLElement, {
-      ...baseState, scanResult: makeScanResult({ consolidatedSummaryNote: `  ${noteText}  ` }),
-    }, cb);
-    const noteEl = slot.querySelector('.tuner-consolidation-note');
-    expect(noteEl).not.toBeNull();
-    expect(noteEl!.textContent).toBe(noteText);
   });
 });

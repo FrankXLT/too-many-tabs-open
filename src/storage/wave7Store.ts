@@ -6,13 +6,13 @@
 import { BOOKMARK_BACKUPS_ROOT_NAME, BOOKMARK_SAVED_ROOT_NAME, SCHEMA_VERSION, STORAGE_KEYS, WAVE7_HIERARCHY } from '../config/constants';
 import { evaluateCategorySplits, makePersistenceKey, type SplitCategoryCandidate, type SplitSliceCandidate } from '../grouping/categorySplitAdvisor';
 import { isAuthSink, isChameleonHub, isNeutralLaunchpad } from '../grouping/chameleonHubs';
-import { inferSubgroupLens, normalizeSubgroupToken } from '../grouping/hierarchyPolicy';
+import { inferSubgroupLens, normalizeSubgroupBounds, normalizeSubgroupToken } from '../grouping/hierarchyPolicy';
 import type { VirtualTreeState } from '../models/treeTypes';
 import type { CategoryEntry, CategorySplitSuggestion, HierarchyPrefs, Preferences, SubcategoryPersistenceEntry, TabGroupColor, TaxonomyEnvelope, Wave7PanelSnapshot, Wave7StateEnvelope } from '../models/types';
 import { normalizeRuleDomain, pinDomainRule, readCustomHubsSafe } from './domainRuleStore';
 import { isPlainObject } from './envelope';
-import { generateUuid, getPreferences, getTaxonomy, mutateTaxonomy, savePreferences } from './localStore';
-import { applyCategoryScopePatch, filterCategoriesByScope, isDefaultUncustomizedTaxonomy, isTabCategoryEnabled, migrateTaxonomyForWave7, nextUnusedTabGroupColor, normalizeWave7Prefs, resolveCategoryKeyAlias, slugifyCategoryKey } from './taxonomyMigration';
+import { generateUuid, getPreferences, getTaxonomy, mutatePreferences, mutateTaxonomy } from './localStore';
+import { applyCategoryScopePatch, filterCategoriesByScope, isTabCategoryEnabled, migrateTaxonomyForWave7, nextUnusedTabGroupColor, normalizeWave7Prefs, resolveCategoryKeyAlias, slugifyCategoryKey } from './taxonomyMigration';
 import { getVirtualTree, mutateVirtualTree, pruneEmptySubgroups } from './virtualTreeStore';
 
 const WAVE7_SESSION_ID_KEY = 'tmto:wave7SessionId';
@@ -36,7 +36,6 @@ function createLockedRunner(lockName: string) {
 
 const runStateOp = createLockedRunner(STORAGE_KEYS.local.wave7State);
 const runSessionOp = createLockedRunner(WAVE7_SESSION_ID_KEY);
-const runPrefsOp = createLockedRunner(STORAGE_KEYS.local.preferences);
 const appendUniqueTail = (list: string[], nextVal: string, limit: number): string[] => [...list.filter((v) => v !== nextVal), nextVal].slice(-limit);
 const cleanStrings = (raw: unknown, limit: number, filter?: (s: string) => boolean): string[] =>
   Array.isArray(raw) ? raw.reduce<string[]>((acc, s) => (typeof s === 'string' && s.trim() && (!filter || filter(s)) ? appendUniqueTail(acc, s, limit) : acc), []) : [];
@@ -56,12 +55,9 @@ function parseWave7State(raw: unknown): Wave7StateEnvelope {
   }
   const next: Wave7StateEnvelope = {
     ...base, schemaVersion: SCHEMA_VERSION, persistence, dismissedSplitIds: cleanStrings(base.dismissedSplitIds, 100),
-    onboardingBannerDismissed: typeof base.onboardingBannerDismissed === 'boolean' ? base.onboardingBannerDismissed : false,
   };
   if (Array.isArray(base.keptSubgroupIds)) next.keptSubgroupIds = cleanStrings(base.keptSubgroupIds, 100);
   else delete next.keptSubgroupIds;
-  if (typeof base.lastTunedAt === 'number' && Number.isFinite(base.lastTunedAt)) next.lastTunedAt = base.lastTunedAt;
-  else delete next.lastTunedAt;
   return next;
 }
 
@@ -135,14 +131,6 @@ export const dismissSplitSuggestion = (splitId: string, keepAsSubgroup?: boolean
   });
 };
 
-/** Sets `onboardingBannerDismissed` in `tmto:wave7State`. */
-export const setOnboardingBannerDismissed = (dismissed: boolean): Promise<Wave7StateEnvelope> =>
-  mutateWave7State((c) => ({ ...c, onboardingBannerDismissed: Boolean(dismissed) }));
-
-/** Stamps `lastTunedAt` in `tmto:wave7State` to mark onboarding/tuning complete. */
-export const markOnboardingTuned = (nowMs: number = Date.now()): Promise<Wave7StateEnvelope> =>
-  mutateWave7State((c) => ({ ...c, lastTunedAt: Number.isFinite(nowMs) ? nowMs : Date.now() }));
-
 /** Updates a category's tab/bookmark surface scopes in `tmto:taxonomy` via alias resolution. */
 export async function updateCategoryScopes(categoryKey: string, appliesToTabs: boolean, appliesToBookmarks: boolean): Promise<TaxonomyEnvelope> {
   const canonicalKey = resolveCategoryKeyAlias(categoryKey).toLowerCase();
@@ -165,9 +153,11 @@ export async function updateCategoryScopes(categoryKey: string, appliesToTabs: b
 
 const toHierarchyPrefs = (prefs: Preferences): HierarchyPrefs => {
   const n = normalizeWave7Prefs(prefs);
+  const bounds = normalizeSubgroupBounds(n.minSubgroupItems, n.softMaxSubgroupItems);
   return {
     liveTabsMaxDepth: n.liveTabsMaxDepth ?? WAVE7_HIERARCHY.DEFAULT_LIVE_MAX_DEPTH,
-    minSubgroupItems: n.minSubgroupItems ?? WAVE7_HIERARCHY.DEFAULT_MIN_SUBGROUP_ITEMS,
+    minSubgroupItems: bounds.minSubgroupItems,
+    softMaxSubgroupItems: bounds.softMaxSubgroupItems,
     bookmarksMaxDepth: n.bookmarksMaxDepth ?? WAVE7_HIERARCHY.DEFAULT_BOOKMARKS_MAX_DEPTH,
   };
 };
@@ -179,21 +169,37 @@ async function readHierarchyPrefs(): Promise<HierarchyPrefs> {
     ...prefs,
     liveTabsMaxDepth: prefs.liveTabsMaxDepth ?? (raw.liveTabsMaxDepth as Preferences['liveTabsMaxDepth']),
     minSubgroupItems: prefs.minSubgroupItems ?? (raw.minSubgroupItems as Preferences['minSubgroupItems']),
+    softMaxSubgroupItems: prefs.softMaxSubgroupItems ?? (raw.softMaxSubgroupItems as Preferences['softMaxSubgroupItems']),
     bookmarksMaxDepth: prefs.bookmarksMaxDepth ?? (raw.bookmarksMaxDepth as Preferences['bookmarksMaxDepth']),
   } : prefs);
 }
 
 /** Clamps and persists Wave 7 hierarchy depth and subgroup threshold preferences. */
-export const updateHierarchyPrefs = (patch: Partial<HierarchyPrefs>): Promise<HierarchyPrefs> =>
-  runPrefsOp(async () => {
-    const current = await readHierarchyPrefs();
-    const clamped = toHierarchyPrefs({ freedomMode: 'balanced', scopeMode: 'organize_ungrouped', ...current, ...patch });
-    const saved = await savePreferences(clamped);
-    if (saved.liveTabsMaxDepth !== clamped.liveTabsMaxDepth || saved.minSubgroupItems !== clamped.minSubgroupItems || saved.bookmarksMaxDepth !== clamped.bookmarksMaxDepth) {
-      await chrome.storage.local.set({ [STORAGE_KEYS.local.preferences]: { ...saved, ...clamped } });
+export async function updateHierarchyPrefs(patch: Partial<HierarchyPrefs>): Promise<HierarchyPrefs> {
+  const safePatch: Partial<HierarchyPrefs> = {};
+  if (isPlainObject(patch)) {
+    for (const [k, v] of Object.entries(patch)) {
+      if (!FORBIDDEN_KEYS.has(k) && v !== undefined && (k === 'liveTabsMaxDepth' || k === 'minSubgroupItems' || k === 'softMaxSubgroupItems' || k === 'bookmarksMaxDepth')) {
+        (safePatch as Record<string, unknown>)[k] = v;
+      }
     }
-    return clamped;
+  }
+  const saved = await mutatePreferences((current) => {
+    const cur = toHierarchyPrefs(current);
+    const bounds = normalizeSubgroupBounds(
+      safePatch.minSubgroupItems ?? cur.minSubgroupItems,
+      safePatch.softMaxSubgroupItems ?? cur.softMaxSubgroupItems,
+    );
+    const clamped = toHierarchyPrefs({
+      ...current,
+      ...safePatch,
+      minSubgroupItems: bounds.minSubgroupItems,
+      softMaxSubgroupItems: bounds.softMaxSubgroupItems,
+    });
+    return { ...current, ...clamped };
   });
+  return toHierarchyPrefs(saved);
+}
 
 const TMTO_EXCLUDED_SUBTREES = new Set([BOOKMARK_SAVED_ROOT_NAME.toLowerCase(), BOOKMARK_BACKUPS_ROOT_NAME.toLowerCase()]);
 const SKIPPED_BOOKMARK_CONTAINERS = new Set(['bookmarks bar', 'other bookmarks', 'mobile bookmarks']);
@@ -377,9 +383,10 @@ export async function getWave7PanelSnapshot(): Promise<Wave7PanelSnapshot> {
     persistenceBySliceKey: state.persistence, bookmarkFolderNames, dismissedSplitIds: new Set(state.dismissedSplitIds),
   });
   return {
-    hierarchyPrefs, splitSuggestions, onboardingBannerDismissed: state.onboardingBannerDismissed,
-    isUncustomizedDefault: isDefaultUncustomizedTaxonomy(taxonomy) && state.lastTunedAt === undefined,
-    liveTabsCategoryCount: tabCats.length, liveTabsCategoryCap: WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP,
+    hierarchyPrefs,
+    splitSuggestions,
+    liveTabsCategoryCount: tabCats.length,
+    liveTabsCategoryCap: WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP,
     activeTabCount: liveTabs.length > 0 ? liveTabs.length : totalAssigned,
   };
 }

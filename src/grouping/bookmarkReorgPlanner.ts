@@ -7,7 +7,7 @@ import type {
   BookmarkReorgMode, BookmarkReorgScopeOptions, CategoryEntry, CategorySplitSuggestion,
   ChromeBookmarkRoot, ChromeBookmarkTreeItem, DepthLevel, DomainRule, ReorgProgressPhase,
   ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder, ReorgProposalStats,
-  SubcategoryPersistenceEntry, TaxonomyEnvelope, ToolbarPresence,
+  SubcategoryPersistenceEntry, TaxonomyEnvelope,
 } from '../models/types';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGeminiRawJson } from '../ai/geminiAdapter';
 import { type ReorgCandidateBookmark, buildReorgJsonSchema, buildReorgPromptText, buildReorgSystemInstruction, buildTweakPromptText, detectDuplicateBookmarks, matchLocalBookmarkCategory, redactBookmarkForPrompt, validateAndMaterializeFolders } from '../ai/bookmarkReorgSchema';
@@ -18,42 +18,31 @@ import { updateActiveRunPhase } from '../storage/activityLog';
 import { filterCategoriesByScope, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { getWave7State } from '../storage/wave7Store';
 import { evaluateCategorySplits, type SplitCategoryCandidate, type SplitSliceCandidate } from './categorySplitAdvisor';
-import { clampMaxDepth, clampMinSubgroupItems, inferSubgroupLens, isDurableSubcategoryLens, isJunkSubgroupLabel } from './hierarchyPolicy';
+import { clampMaxDepth, inferSubgroupLens, normalizeSubgroupBounds } from './hierarchyPolicy';
+import {
+  LOOSE_FOLDER_RE, applySoftMaxReorgPressure, buildLocalReorgFolders, clusterItemsByLabel,
+  collectProposalLeaves, computeToolbarState, extractDepth3Label, extractPurposeCue,
+  extractSubcategoryLabel, normLabel, pathsEqual,
+} from './bookmarkReorgClustering';
 
-const LOOSE_FOLDER_RE = /^(?:read\s*later|reading\s*list|to\s*read|unsorted|loose|new\s*folder|saved\s*for\s*later)$/i;
+export {
+  applySoftMaxReorgPressure, buildLocalReorgFolders, clusterItemsByLabel,
+  extractDepth3Label, extractPurposeCue, extractSubcategoryLabel,
+};
+
 const RENAME_RE = /^\s*rename\s+(?:folder\s+)?["']?([^"']+?)["']?\s+to\s+["']?([^"']+?)["']?\s*$/i;
 const ROOT_SPECS: ReadonlyArray<readonly ['bookmarks-bar' | 'mobile' | 'other', string, string]> = [['bookmarks-bar', 'bookmarks bar', '1'], ['mobile', 'mobile bookmarks', '3'], ['other', 'other bookmarks', '2']];
-const PURPOSE_CUES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\b(?:docs|documentation)\b/i, 'Docs'], [/\b(?:guide|guides|tutorial|tutorials|manual|manuals)\b/i, 'Guides'], [/\b(?:dashboard|dashboards)\b/i, 'Dashboard'],
-  [/\b(?:console|consoles|admin|admins)\b/i, 'Console'], [/\b(?:reference|references|api|sdk)\b/i, 'Reference'], [/\b(?:billing|invoice|invoices)\b/i, 'Billing'],
-  [/\b(?:settings|config|preferences)\b/i, 'Settings'], [/\b(?:tools|tool|utilities)\b/i, 'Tools'], [/\b(?:wiki|wikis)\b/i, 'Wiki'],
-];
 
 /** Options controlling a non-destructive bookmark reorganization dry-run preview. */
 export interface PreviewReorgOptions { mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance?: string; onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch; }
 
-const norm = (value: string): string => value.trim().toLowerCase();
-const pathsEqual = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((s, i) => norm(s) === norm(b[i] ?? ''));
 const scopeForMode = (mode: BookmarkReorgMode, scope: BookmarkReorgScopeOptions): BookmarkReorgScopeOptions => (mode === 'category_purpose' ? { ...scope } : { ...scope, purposeSubfolders: false });
 const isValidHttpUrl = (rawUrl: unknown): rawUrl is string => {
   if (typeof rawUrl !== 'string' || !rawUrl || /\s/.test(rawUrl)) return false;
   try { const p = new URL(rawUrl).protocol; return p === 'http:' || p === 'https:'; } catch { return false; }
 };
-const collectLeaves = (nodes: ReadonlyArray<ReorgProposalFolder | ReorgProposalBookmark>, out: ReorgProposalBookmark[] = []): ReorgProposalBookmark[] => {
-  for (const n of nodes) if (n.kind === 'bookmark') out.push(n); else collectLeaves(n.children, out);
-  return out;
-};
-const toolbarStateFor = (children: ReadonlyArray<ReorgProposalFolder | ReorgProposalBookmark>): ToolbarPresence => {
-  const leaves = collectLeaves(children);
-  const promoted = leaves.filter((leaf) => leaf.toolbarPromoted).length;
-  return leaves.length === 0 || promoted === 0 ? 'none' : promoted === leaves.length ? 'full' : 'partial';
-};
-const toBookmark = (item: ReorgCandidateBookmark, categoryKey: string | null, action: 'keep' | 'move'): ReorgProposalBookmark =>
-  ({ kind: 'bookmark', bookmarkId: item.bookmarkId, title: item.title, url: item.url, categoryKey, toolbarPromoted: item.sourceRoot === 'bookmarks-bar', sourceRoot: item.sourceRoot, action });
-const makeFolder = (title: string, categoryKey: string | null, action: 'keep' | 'create' | 'rename', children: Array<ReorgProposalFolder | ReorgProposalBookmark>, isPurposeSubfolder?: boolean): ReorgProposalFolder =>
-  ({ kind: 'folder', title, categoryKey, toolbarState: toolbarStateFor(children), ...(isPurposeSubfolder ? { isPurposeSubfolder: true } : {}), action, children });
 const resolveRootKind = (node: chrome.bookmarks.BookmarkTreeNode): 'bookmarks-bar' | 'mobile' | 'other' | null => {
-  const title = norm(node.title);
+  const title = normLabel(node.title);
   return ROOT_SPECS.find(([k, t, id]) => node.folderType === k || title === t || node.id === id)?.[0] ?? null;
 };
 
@@ -77,7 +66,7 @@ function collectCandidatesFromRoots(roots: readonly ChromeBookmarkRoot[], scope:
     for (const item of items) {
       if (item.kind === 'folder') {
         const clean = item.title.trim();
-        if (clean && !titles.has(norm(clean))) titles.set(norm(clean), clean);
+        if (clean && !titles.has(normLabel(clean))) titles.set(normLabel(clean), clean);
         walk(item.children, sourceRoot, [...path, item.title]);
       } else {
         candidates.push({ bookmarkId: item.id, title: item.title, url: item.url, sourceRoot, folderPath: path, inNamedFolder: path.length > 0 && path.some((s) => !LOOSE_FOLDER_RE.test(s.trim())), ...(item.dateAdded !== undefined ? { dateAdded: item.dateAdded } : {}) });
@@ -89,167 +78,6 @@ function collectCandidatesFromRoots(roots: readonly ChromeBookmarkRoot[], scope:
     walk(root.children, root.kind, []);
   }
   return { candidates, existingFolderTitles: Array.from(titles.values()) };
-}
-
-const isDurableBookmarkLabel = (label: string, domains: string[] = []): boolean => {
-  if (isJunkSubgroupLabel(label)) return false;
-  return inferSubgroupLens({ surface: 'bookmarks', label, domains }) === 'purpose' || isDurableSubcategoryLens('subcategory', label);
-};
-
-function extractPurposeCue(item: ReorgCandidateBookmark): string | null {
-  let pathText = '';
-  try { pathText = new URL(item.url).pathname; } catch { pathText = ''; }
-  const hay = `${item.title} ${pathText}`.replace(/[_/-]+/g, ' ');
-  for (const [re, label] of PURPOSE_CUES) if (re.test(hay)) return label;
-  return null;
-}
-
-function extractDomainLabels(rawUrl: string): { stem: string | null; subdomain: string | null } {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '');
-    if (!host || host === 'localhost' || /^\d+(?:\.\d+){3}$/.test(host)) return { stem: null, subdomain: null };
-    const labels = host.split('.').filter(Boolean);
-    const prev = labels[labels.length - 2];
-    const stemIdx = labels.length >= 3 && prev && prev.length <= 3 ? labels.length - 3 : labels.length - 2;
-    const rawStem = labels[stemIdx];
-    const stem = rawStem && rawStem.length >= 2 ? rawStem.charAt(0).toUpperCase() + rawStem.slice(1) : null;
-    const rawSub = stemIdx > 0 ? labels[0] : undefined;
-    const subdomain = rawSub && rawSub.length >= 2 && rawSub !== 'www' ? rawSub.charAt(0).toUpperCase() + rawSub.slice(1) : null;
-    return { stem, subdomain };
-  } catch { return { stem: null, subdomain: null }; }
-}
-
-function extractSubcategoryLabel(item: ReorgCandidateBookmark, categoryLabel: string): string | null {
-  const catLower = norm(categoryLabel);
-  for (let i = item.folderPath.length - 1; i >= 0; i -= 1) {
-    const seg = item.folderPath[i]?.trim();
-    if (seg && seg.length >= 2 && !LOOSE_FOLDER_RE.test(seg) && norm(seg) !== catLower && isDurableBookmarkLabel(seg)) return seg;
-  }
-  const { stem } = extractDomainLabels(item.url);
-  if (stem && norm(stem) !== catLower && isDurableBookmarkLabel(stem)) return stem;
-  const cue = extractPurposeCue(item);
-  return cue && norm(cue) !== catLower && isDurableBookmarkLabel(cue) ? cue : null;
-}
-
-function extractDepth3Label(item: ReorgCandidateBookmark, categoryLabel: string, depth2Label: string): string | null {
-  const skip = new Set([norm(categoryLabel), norm(depth2Label)]);
-  const ok = (lbl: string | null): lbl is string => Boolean(lbl && !skip.has(norm(lbl)) && isDurableBookmarkLabel(lbl));
-  for (let i = item.folderPath.length - 1; i >= 0; i -= 1) {
-    const seg = item.folderPath[i]?.trim() ?? '';
-    if (seg.length >= 2 && !LOOSE_FOLDER_RE.test(seg) && ok(seg)) return seg;
-  }
-  const cue = extractPurposeCue(item);
-  if (ok(cue)) return cue;
-  const { stem, subdomain } = extractDomainLabels(item.url);
-  if (ok(subdomain)) return subdomain;
-  return ok(stem) ? stem : null;
-}
-
-interface FolderDraft { title: string; categoryKey: string | null; action: 'keep' | 'create'; sub: Map<string, FolderDraft>; items: ReorgProposalBookmark[]; }
-function insertDraft(roots: Map<string, FolderDraft>, path: string[], bm: ReorgProposalBookmark, categoryKey: string | null, action: 'keep' | 'create') {
-  let cursor = roots;
-  for (let i = 0; i < path.length; i += 1) {
-    const title = path[i]; if (!title) continue;
-    let node = cursor.get(norm(title));
-    if (!node) { node = { title, categoryKey: i === 0 ? categoryKey : null, action, sub: new Map(), items: [] }; cursor.set(norm(title), node); }
-    if (i === path.length - 1) node.items.push(bm);
-    cursor = node.sub;
-  }
-}
-const finalizeDraft = (d: FolderDraft): ReorgProposalFolder =>
-  makeFolder(d.title, d.categoryKey, d.action, [...Array.from(d.sub.values(), finalizeDraft), ...d.items]);
-
-function buildExistingModeFolders(
-  keepers: readonly ReorgCandidateBookmark[], scope: BookmarkReorgScopeOptions, enabledCats: readonly CategoryEntry[], rules: readonly DomainRule[], maxDepth: DepthLevel,
-): ReorgProposalFolder[] {
-  const catLabel = new Map(enabledCats.map((c) => [resolveCategoryKeyAlias(c.categoryKey), c.label]));
-  const drafts = new Map<string, FolderDraft>(); const existingTitles = new Map<string, string>(); const loose: ReorgCandidateBookmark[] = [];
-  for (const item of keepers) {
-    if (!item.inNamedFolder) { loose.push(item); continue; }
-    const top = item.folderPath[0]?.trim();
-    if (top && !LOOSE_FOLDER_RE.test(top)) existingTitles.set(norm(top), top);
-    const boundedPath = item.folderPath.slice(0, maxDepth).filter((seg, idx) => idx === 0 || !isJunkSubgroupLabel(seg));
-    const finalPath = boundedPath.length > 0 ? boundedPath : [item.folderPath[0]!];
-    insertDraft(drafts, finalPath, toBookmark(item, null, pathsEqual(item.folderPath, finalPath) ? 'keep' : 'move'), null, 'keep');
-  }
-  for (const item of loose) {
-    if (!scope.drainLoose) { insertDraft(drafts, item.folderPath.length > 0 ? item.folderPath.slice(0, maxDepth) : ['Unsorted'], toBookmark(item, null, 'keep'), null, 'keep'); continue; }
-    const catKey = matchLocalBookmarkCategory(item, enabledCats, rules);
-    const label = (catKey && catLabel.get(catKey)) || 'Other';
-    const target = existingTitles.get(norm(label)) ?? existingTitles.get(norm(catKey ?? '')) ?? label;
-    insertDraft(drafts, [target], toBookmark(item, catKey, pathsEqual(item.folderPath, [target]) ? 'keep' : 'move'), catKey, existingTitles.has(norm(target)) ? 'keep' : 'create');
-  }
-  return Array.from(drafts.values(), finalizeDraft);
-}
-
-function clusterItemsByLabel(
-  items: readonly ReorgCandidateBookmark[], extract: (item: ReorgCandidateBookmark) => string | null, minItems: number,
-): { clusters: Array<{ label: string; items: ReorgCandidateBookmark[] }>; stragglers: ReorgCandidateBookmark[] } {
-  const byKey = new Map<string, { label: string; items: ReorgCandidateBookmark[] }>();
-  const stragglers: ReorgCandidateBookmark[] = [];
-  for (const item of items) {
-    const label = extract(item);
-    if (!label || !isDurableBookmarkLabel(label)) { stragglers.push(item); continue; }
-    const entry = byKey.get(norm(label)) ?? { label, items: [] };
-    entry.items.push(item);
-    byKey.set(norm(label), entry);
-  }
-  const clusters: Array<{ label: string; items: ReorgCandidateBookmark[] }> = [];
-  for (const entry of [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label))) {
-    if (entry.items.length >= minItems) clusters.push(entry);
-    else stragglers.push(...entry.items);
-  }
-  return { clusters, stragglers };
-}
-
-/** Deterministic 0ms local fallback organizer for `'existing'`, `'category'`, and `'category_purpose'` modes. */
-export function buildLocalReorgFolders(
-  keepers: readonly ReorgCandidateBookmark[], mode: BookmarkReorgMode, scope: BookmarkReorgScopeOptions,
-  categories: readonly CategoryEntry[], rules: readonly DomainRule[],
-  options?: { maxDepth?: DepthLevel; minSubgroupItems?: number },
-): ReorgProposalFolder[] {
-  if (keepers.length === 0) return [];
-  const maxDepth = clampMaxDepth(options?.maxDepth ?? scope.maxDepth, 'bookmarks');
-  const minItems = clampMinSubgroupItems(options?.minSubgroupItems ?? scope.minSubgroupItems);
-  const enabledCats = filterCategoriesByScope([...categories], 'bookmarks');
-  if (mode === 'existing') return buildExistingModeFolders(keepers, scope, enabledCats, rules, maxDepth);
-
-  const catLabel = new Map(enabledCats.map((c) => [resolveCategoryKeyAlias(c.categoryKey), c.label]));
-  const existingSet = new Set(keepers.flatMap((k) => k.folderPath.map(norm)));
-  const buckets = new Map<string, { title: string; categoryKey: string | null; items: ReorgCandidateBookmark[] }>();
-  const order = [...enabledCats.map((c) => c.label), 'Other'];
-  const allowPurpose = mode === 'category_purpose' && scope.purposeSubfolders && maxDepth >= 2;
-  for (const item of keepers) {
-    const matched = matchLocalBookmarkCategory(item, enabledCats, rules);
-    const validKey = matched && catLabel.has(matched) ? matched : null;
-    const title = validKey ? (catLabel.get(validKey) ?? 'Other') : 'Other';
-    let bucket = buckets.get(title);
-    if (!bucket) { bucket = { title, categoryKey: validKey, items: [] }; buckets.set(title, bucket); }
-    bucket.items.push(item);
-  }
-
-  return [...buckets.values()].sort((a, b) => order.indexOf(a.title) - order.indexOf(b.title)).map((bucket) => {
-    const folderAction = existingSet.has(norm(bucket.title)) ? 'keep' : 'create';
-    const leaf = (it: ReorgCandidateBookmark, path: string[]) => toBookmark(it, bucket.categoryKey, pathsEqual(it.folderPath, path) ? 'keep' : 'move');
-    if (!allowPurpose) return makeFolder(bucket.title, bucket.categoryKey, folderAction, bucket.items.map((it) => leaf(it, [bucket.title])));
-    const primary = clusterItemsByLabel(bucket.items, (it) => extractSubcategoryLabel(it, bucket.title), minItems);
-    const cueFallback = clusterItemsByLabel(primary.stragglers, (it) => extractPurposeCue(it), minItems);
-    const depth2Clusters = [...primary.clusters, ...cueFallback.clusters].sort((a, b) => a.label.localeCompare(b.label));
-    const direct = cueFallback.stragglers.map((it) => leaf(it, [bucket.title]));
-    const subfolders: ReorgProposalFolder[] = depth2Clusters.map((d2) => {
-      const d2Path = [bucket.title, d2.label];
-      const d2Action = existingSet.has(norm(d2.label)) ? 'keep' : 'create';
-      if (maxDepth === 3 && d2.items.length >= minItems * 2) {
-        const d3 = clusterItemsByLabel(d2.items, (it) => extractDepth3Label(it, bucket.title, d2.label), minItems);
-        if (d3.clusters.length > 0) {
-          const d3Folders = d3.clusters.map((sub) => makeFolder(sub.label, bucket.categoryKey, existingSet.has(norm(sub.label)) ? 'keep' : 'create', sub.items.map((it) => leaf(it, [...d2Path, sub.label])), true));
-          return makeFolder(d2.label, bucket.categoryKey, d2Action, [...d3Folders, ...d3.stragglers.map((it) => leaf(it, d2Path))], true);
-        }
-      }
-      return makeFolder(d2.label, bucket.categoryKey, d2Action, d2.items.map((it) => leaf(it, d2Path)), true);
-    });
-    return makeFolder(bucket.title, bucket.categoryKey, folderAction, [...subfolders, ...direct]);
-  });
 }
 
 /** Computes aggregate move, creation, dedupe, promotion, and rename counts for a proposal tree. */
@@ -294,18 +122,18 @@ function applyLocalTweak(folders: readonly ReorgProposalFolder[], instruction: s
       folders: folders.map((f) => {
         if (!f.children.some((c) => c.kind === 'folder')) return f;
         changed = true;
-        const children = [...f.children.filter((c): c is ReorgProposalBookmark => c.kind === 'bookmark'), ...collectLeaves(f.children.filter((c) => c.kind === 'folder')).map((b) => ({ ...b, action: 'move' as const }))];
-        return { ...f, toolbarState: toolbarStateFor(children), children };
+        const children = [...f.children.filter((c): c is ReorgProposalBookmark => c.kind === 'bookmark'), ...collectProposalLeaves(f.children.filter((c) => c.kind === 'folder')).map((b) => ({ ...b, action: 'move' as const }))];
+        return { ...f, toolbarState: computeToolbarState(children), children };
       }),
       changed,
     };
   }
   const match = RENAME_RE.exec(instruction); const fromRaw = match?.[1]; const toRaw = match?.[2]?.trim();
   if (!fromRaw || !toRaw) return { folders: [...folders], changed: false };
-  const fromLower = norm(fromRaw);
+  const fromLower = normLabel(fromRaw);
   const renameWalk = (node: ReorgProposalFolder): ReorgProposalFolder => {
     const children = node.children.map((c) => (c.kind === 'folder' ? renameWalk(c) : c));
-    if (norm(node.title) === fromLower && node.title !== toRaw) { changed = true; return { ...node, title: toRaw, originalTitle: node.originalTitle ?? node.title, action: 'rename', children }; }
+    if (normLabel(node.title) === fromLower && node.title !== toRaw) { changed = true; return { ...node, title: toRaw, originalTitle: node.originalTitle ?? node.title, action: 'rename', children }; }
     return { ...node, children };
   };
   return { folders: folders.map(renameWalk), changed };
@@ -331,7 +159,7 @@ function collectCategorySplitsInput(rootFolders: readonly ReorgProposalFolder[],
   const byCat = new Map<string, { itemCount: number; slices: Map<string, SplitSliceCandidate> }>();
   let totalEligibleItems = 0;
   for (const folder of rootFolders) {
-    const leaves = collectLeaves(folder.children);
+    const leaves = collectProposalLeaves(folder.children);
     totalEligibleItems += leaves.length;
     const rawKey = folder.categoryKey ? resolveCategoryKeyAlias(folder.categoryKey) : '';
     if (!rawKey || !labelByKey.has(rawKey)) continue;
@@ -340,10 +168,10 @@ function collectCategorySplitsInput(rootFolders: readonly ReorgProposalFolder[],
     bucket.itemCount += leaves.length;
     for (const child of folder.children) {
       if (child.kind !== 'folder') continue;
-      const subLeaves = collectLeaves(child.children);
+      const subLeaves = collectProposalLeaves(child.children);
       if (subLeaves.length === 0) continue;
-      const slice = bucket.slices.get(norm(child.title)) ?? { label: child.title, lens: 'subcategory', itemCount: 0, domains: [], bookmarkIds: [] };
-      bucket.slices.set(norm(child.title), slice);
+      const slice = bucket.slices.get(normLabel(child.title)) ?? { label: child.title, lens: 'subcategory', itemCount: 0, domains: [], bookmarkIds: [] };
+      bucket.slices.set(normLabel(child.title), slice);
       slice.itemCount += subLeaves.length;
       for (const leaf of subLeaves) {
         slice.bookmarkIds!.push(leaf.bookmarkId);
@@ -387,7 +215,7 @@ async function requestAiFolders(
   cats: readonly CategoryEntry[], rules: readonly DomainRule[], keepersById: ReadonlyMap<string, ReorgCandidateBookmark>,
   existingTitles: readonly string[], fetchImpl: typeof fetch | undefined, onPhase: ((p: ReorgProgressPhase) => void) | undefined,
   buildPrompt: (items: ReturnType<typeof redactBookmarkForPrompt>[]) => string,
-  maxDepth: DepthLevel, minSubgroupItems: number, isActive?: () => boolean,
+  bounds: { maxDepth: DepthLevel; minSubgroupItems: number; softMaxSubgroupItems: number }, isActive?: () => boolean,
 ): Promise<{ rootFolders: ReorgProposalFolder[]; modelId: string }> {
   let active = true;
   const canEmit = (): boolean => active && (isActive ? isActive() : true);
@@ -396,12 +224,14 @@ async function requestAiFolders(
     const response = await requestGeminiRawJson({
       apiKey, modelId, fetchImpl,
       onPhase: (p) => { if (canEmit()) void emitPhase(p, onPhase, undefined, canEmit); },
-      systemInstruction: buildReorgSystemInstruction(mode, scope, cats, existingTitles, { maxDepth, minSubgroupItems }),
+      systemInstruction: buildReorgSystemInstruction(mode, scope, cats, existingTitles, bounds),
       promptText: buildPrompt(promptItems),
-      responseJsonSchema: buildReorgJsonSchema(mode, cats.map((c) => resolveCategoryKeyAlias(c.categoryKey)), maxDepth),
+      responseJsonSchema: buildReorgJsonSchema(mode, cats.map((c) => resolveCategoryKeyAlias(c.categoryKey)), bounds.maxDepth),
     });
-    const rootFolders = validateAndMaterializeFolders(response.parsed, keepersById, cats, mode, scope, new Set(existingTitles), { maxDepth, minSubgroupItems });
-    if (rootFolders.length === 0) throw new Error('AI returned an empty bookmark reorganization plan.');
+    const titleSet = new Set(existingTitles);
+    const materialized = validateAndMaterializeFolders(response.parsed, keepersById, cats, mode, scope, titleSet, bounds);
+    if (materialized.length === 0) throw new Error('AI returned an empty bookmark reorganization plan.');
+    const rootFolders = applySoftMaxReorgPressure(materialized, { mode, scope, ...bounds, keepersById, existingTitles: titleSet });
     return { rootFolders, modelId: response.modelId };
   } finally { active = false; }
 }
@@ -410,7 +240,8 @@ async function requestAiFolders(
 export async function previewBookmarkReorganization(options: PreviewReorgOptions): Promise<ReorgProposal> {
   const startedAt = Date.now(); const guidance = (options.guidance ?? '').trim(); const effectiveScope = scopeForMode(options.mode, options.scope);
   const maxDepth = clampMaxDepth(effectiveScope.maxDepth, 'bookmarks');
-  const minSubgroupItems = clampMinSubgroupItems(effectiveScope.minSubgroupItems);
+  const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(effectiveScope.minSubgroupItems, effectiveScope.softMaxSubgroupItems);
+  const bounds = { maxDepth, minSubgroupItems, softMaxSubgroupItems };
   let active = true; let apiKey = '';
   await emitPhase('local_rules', options.onPhase, 'Scanning bookmarks and local rules...');
   try {
@@ -423,13 +254,13 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
     let engine: 'ai' | 'local' = 'local'; let modelId = 'local-rules'; let fallbackReason: string | undefined; let rootFolders: ReorgProposalFolder[];
     if (creds.apiKey && keepers.length > 0) {
       try {
-        const ai = await requestAiFolders(creds.apiKey, creds.modelId, options.mode, effectiveScope, enabledCats, rules, keepersById, existingFolderTitles, options.fetchImpl, options.onPhase, (items) => buildReorgPromptText(items, options.mode, effectiveScope, guidance, existingFolderTitles), maxDepth, minSubgroupItems, () => active);
+        const ai = await requestAiFolders(creds.apiKey, creds.modelId, options.mode, effectiveScope, enabledCats, rules, keepersById, existingFolderTitles, options.fetchImpl, options.onPhase, (items) => buildReorgPromptText(items, options.mode, effectiveScope, guidance, existingFolderTitles), bounds, () => active);
         rootFolders = ai.rootFolders; engine = 'ai'; modelId = ai.modelId;
       } catch (error) {
         fallbackReason = redactSecret(error instanceof Error ? error.message : 'Gemini request failed.', creds.apiKey) || 'Gemini request failed.';
-        rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, { maxDepth, minSubgroupItems });
+        rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, bounds);
       }
-    } else rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, { maxDepth, minSubgroupItems });
+    } else rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, bounds);
     active = false;
     const splitSuggestions = await computeBookmarkSplitSuggestions(rootFolders, taxonomy, existingFolderTitles);
     await emitPhase('proposed', options.onPhase, 'Dry-run proposal ready.');
@@ -437,7 +268,7 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
       proposalId: generateUuid(), mode: options.mode, scope: effectiveScope, guidance, engine, modelId, tweaked: false,
       stats: computeReorgStats(rootFolders, keepersById, duplicateIds.length), rootFolders, removedDuplicateIds: duplicateIds,
       excludedCount, elapsedMs: Math.max(0, Date.now() - startedAt), ...(fallbackReason ? { fallbackReason } : {}),
-      createdAt: new Date().toISOString(), splitSuggestions, maxDepth, minSubgroupItems,
+      createdAt: new Date().toISOString(), splitSuggestions, maxDepth, minSubgroupItems, softMaxSubgroupItems,
     };
   } catch (error) {
     active = false;
@@ -452,7 +283,11 @@ export async function tweakBookmarkReorganization(
 ): Promise<ReorgProposal> {
   const startedAt = Date.now(); const clean = instruction.trim(); const effectiveScope = scopeForMode(proposal.mode, proposal.scope);
   const maxDepth = clampMaxDepth(effectiveScope.maxDepth ?? proposal.maxDepth, 'bookmarks');
-  const minSubgroupItems = clampMinSubgroupItems(effectiveScope.minSubgroupItems ?? proposal.minSubgroupItems);
+  const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(
+    effectiveScope.minSubgroupItems ?? proposal.minSubgroupItems,
+    effectiveScope.softMaxSubgroupItems ?? proposal.softMaxSubgroupItems,
+  );
+  const bounds = { maxDepth, minSubgroupItems, softMaxSubgroupItems };
   let active = true; let apiKey = '';
   await emitPhase('local_rules', options?.onPhase, 'Preparing proposal tweak...');
   try {
@@ -465,7 +300,7 @@ export async function tweakBookmarkReorganization(
 
     if (creds.apiKey && keepersById.size > 0 && clean.length > 0) {
       try {
-        const ai = await requestAiFolders(creds.apiKey, creds.modelId, proposal.mode, effectiveScope, enabledCats, rules, keepersById, existingTitles, options?.fetchImpl, options?.onPhase, (items) => buildTweakPromptText(proposal.rootFolders, items, proposal.mode, effectiveScope, clean), maxDepth, minSubgroupItems, () => active);
+        const ai = await requestAiFolders(creds.apiKey, creds.modelId, proposal.mode, effectiveScope, enabledCats, rules, keepersById, existingTitles, options?.fetchImpl, options?.onPhase, (items) => buildTweakPromptText(proposal.rootFolders, items, proposal.mode, effectiveScope, clean), bounds, () => active);
         finalFolders = ai.rootFolders; phase = 'tweaked'; phaseMsg = 'Proposal updated.';
         patch = { guidance: nextGuidance, engine: 'ai', modelId: ai.modelId, tweaked: true };
       } catch (error) {
@@ -488,7 +323,7 @@ export async function tweakBookmarkReorganization(
     active = false;
     const splitSuggestions = await computeBookmarkSplitSuggestions(finalFolders, taxonomy, existingTitles);
     await emitPhase(phase, options?.onPhase, phaseMsg);
-    return finishProposal(proposal, effectiveScope, finalFolders, keepersById, startedAt, { ...patch, splitSuggestions, maxDepth, minSubgroupItems });
+    return finishProposal(proposal, effectiveScope, finalFolders, keepersById, startedAt, { ...patch, splitSuggestions, maxDepth, minSubgroupItems, softMaxSubgroupItems });
   } catch (error) {
     active = false;
     await emitPhase('error', options?.onPhase, redactSecret(error instanceof Error ? error.message : 'Proposal tweak failed.', apiKey) || 'Proposal tweak failed.');

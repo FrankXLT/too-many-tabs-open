@@ -5,7 +5,7 @@ import type {
 import type { Wave6ProvenanceHint } from '../models/wave6Types';
 import { extractUrlSignals, redactUrl, scrubSecretsFromText, slugifyCategoryKey, type UrlSignals } from '../utils/urlUtils';
 import { applyWave6HintToSignal } from './intentHintBuilder';
-import { isJunkSubgroupLabel } from '../grouping/hierarchyPolicy';
+import { isJunkSubgroupLabel, normalizeSubgroupBounds } from '../grouping/hierarchyPolicy';
 
 const TAB_TITLE_MAX_LEN = 160;
 const MAX_GROUPS_TOTAL = 20;
@@ -214,47 +214,38 @@ export function buildSystemInstruction(input: GroupPlanInput): string {
   const schemaRule = input.mode === 'split'
     ? 'Return strict JSON matching the schema: disjoint integer tabIndices in 0..tabs.length-1, title 2-36 chars, purposeNote <= 120 chars, no empty groups.'
     : 'Return strict JSON matching the schema: each group has target (category label, categoryKey, existing manual group title, or short 2-36 char topic name) and disjoint integer tabs in 0..tabs.length-1; no empty groups.';
-
-  return [
+  const lines = [
     'You are a calm browser tab organizer. Use only the four structural signals (title, subdomainHost/pathStem, currentGroup/parentOpenerGroup, strip neighbors) and recentCorrections.',
-    modeRule,
-    `Freedom rule — ${FREEDOM_RULES[input.freedomMode]}`,
-    `Scope rule — ${scopeRule}`,
-    schemaRule,
-  ].join('\n');
+    modeRule, `Freedom rule — ${FREEDOM_RULES[input.freedomMode]}`, `Scope rule — ${scopeRule}`, schemaRule,
+  ];
+  if (input.mode === 'split') {
+    const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(input.minSubgroupItems, input.softMaxSubgroupItems);
+    lines.push(
+      `Subgroup sizing: each subgroup holds >= ${minSubgroupItems} tabs and targets <= ${softMaxSubgroupItems} tabs (soft ceiling); keep unrelated 1-2 stragglers in the standing base group (no Misc/Other/General/numbered catch-all names).`,
+      `Overflow balance: if the standing base exceeds ${softMaxSubgroupItems} tabs, fold matching stragglers into sibling subgroups and carve additional coherent >= ${minSubgroupItems} groups; if a subgroup exceeds ${softMaxSubgroupItems} tabs (with >= ${2 * minSubgroupItems}), split into sharper sibling groups unless it is one genuinely uniform single-topic cluster (e.g. LAN server links).`,
+    );
+  }
+  return lines.join('\n');
 }
 
-interface StripNeighborRef {
-  stripIndex: number;
-  windowId: number;
-}
+interface StripNeighborRef { stripIndex: number; windowId: number; }
 
 function compactTabSignal(
-  tab: TabSignalContext,
-  prev?: StripNeighborRef,
-  next?: StripNeighborRef,
-  currentWindowId = 0,
+  tab: TabSignalContext, prev?: StripNeighborRef, next?: StripNeighborRef, currentWindowId = 0,
 ): Record<string, unknown> {
   const compact: Record<string, unknown> = { i: tab.i, stripIndex: tab.stripIndex };
   const cleanTitle = redactEmailAddresses(tab.title);
   const isDuplicateHost = tab.subdomainHost.length > 0
     && normalizeHostForCompare(cleanTitle) === normalizeHostForCompare(tab.subdomainHost);
   if (cleanTitle.trim() !== '' && !isDuplicateHost) compact.title = cleanTitle;
-  const isContiguousLeft = prev !== undefined
-    && prev.windowId === currentWindowId
-    && prev.stripIndex === tab.stripIndex - 1;
-  const isContiguousRight = next !== undefined
-    && next.windowId === currentWindowId
-    && next.stripIndex === tab.stripIndex + 1;
+  const isContiguousLeft = prev !== undefined && prev.windowId === currentWindowId && prev.stripIndex === tab.stripIndex - 1;
+  const isContiguousRight = next !== undefined && next.windowId === currentWindowId && next.stripIndex === tab.stripIndex + 1;
   const optionalStrings = [
-    'subdomainHost', 'pathStem',
-    'currentGroup', 'parentOpenerGroup',
-    'leftNeighborGroup', 'leftNeighborDomain',
-    'rightNeighborGroup', 'rightNeighborDomain',
+    'subdomainHost', 'pathStem', 'currentGroup', 'parentOpenerGroup',
+    'leftNeighborGroup', 'leftNeighborDomain', 'rightNeighborGroup', 'rightNeighborDomain',
   ] as const;
   for (const key of optionalStrings) {
-    if (key === 'leftNeighborDomain' && isContiguousLeft) continue;
-    if (key === 'rightNeighborDomain' && isContiguousRight) continue;
+    if ((key === 'leftNeighborDomain' && isContiguousLeft) || (key === 'rightNeighborDomain' && isContiguousRight)) continue;
     const value = tab[key];
     if (typeof value === 'string' && value !== '') compact[key] = value;
   }
@@ -263,21 +254,12 @@ function compactTabSignal(
 }
 
 function serializeGroupModeInput(input: GroupPlanInput, tabWindowIds?: readonly number[]): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
-    mode: input.mode,
-    scopeMode: input.scopeMode,
-    freedomMode: input.freedomMode,
-  };
+  const payload: Record<string, unknown> = { mode: input.mode, scopeMode: input.scopeMode, freedomMode: input.freedomMode };
   if (input.parentCategoryKey !== null) payload.parentCategoryKey = input.parentCategoryKey;
-  payload.categories = input.categories.map((cat) => {
-    const entry: Record<string, unknown> = {
-      categoryKey: cat.categoryKey,
-      label: cat.label,
-      description: cat.description,
-    };
-    if (cat.excludeHints.length > 0) entry.excludeHints = cat.excludeHints;
-    return entry;
-  });
+  payload.categories = input.categories.map((cat) => ({
+    categoryKey: cat.categoryKey, label: cat.label, description: cat.description,
+    ...(cat.excludeHints.length > 0 ? { excludeHints: cat.excludeHints } : {}),
+  }));
   if (input.existingManualGroups.length > 0) payload.existingManualGroups = input.existingManualGroups;
   if (input.recentCorrections.length > 0) payload.recentCorrections = input.recentCorrections;
   const winOf = (idx: number): number => (tabWindowIds ? (tabWindowIds[idx] ?? -1 - idx) : 0);

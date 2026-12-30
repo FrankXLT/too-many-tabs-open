@@ -179,6 +179,7 @@ export interface Preferences {
   learnFromDrags?: boolean;
   liveTabsMaxDepth?: 1 | 2;
   minSubgroupItems?: number;
+  softMaxSubgroupItems?: number;
   bookmarksMaxDepth?: 1 | 2 | 3;
 }
 
@@ -285,6 +286,8 @@ export interface GroupPlanInput {
   existingManualGroups: Array<{ title: string; color: TabGroupColor }>;
   recentCorrections: CorrectionEntry[];
   tabs: TabSignalContext[];
+  minSubgroupItems?: number;
+  softMaxSubgroupItems?: number;
 }
 
 /** Single group entry returned by the AI or deterministic grouper. */

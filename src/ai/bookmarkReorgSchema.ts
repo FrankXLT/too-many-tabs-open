@@ -1,4 +1,4 @@
-import { clampMaxDepth, clampMinSubgroupItems, inferSubgroupLens, isJunkSubgroupLabel } from '../grouping/hierarchyPolicy';
+import { clampMaxDepth, inferSubgroupLens, isJunkSubgroupLabel, normalizeSubgroupBounds } from '../grouping/hierarchyPolicy';
 import { matchTabToCategory } from '../grouping/domainMatcher';
 import type {
   BookmarkReorgMode, BookmarkReorgScopeOptions, CategoryEntry,
@@ -156,19 +156,25 @@ function scrubFolderTitles(titles: readonly string[]): string[] {
 /** Builds system instructions for Gemini bookmark reorganization across modes and scope options. */
 export function buildReorgSystemInstruction(
   mode: BookmarkReorgMode, scope: BookmarkReorgScopeOptions, categories: readonly CategoryEntry[], _existingFolderTitles: readonly string[],
-  options?: { maxDepth?: DepthLevel; minSubgroupItems?: number },
+  options?: { maxDepth?: DepthLevel; minSubgroupItems?: number; softMaxSubgroupItems?: number },
 ): string {
   const maxDepth = clampMaxDepth(options?.maxDepth ?? scope.maxDepth, 'bookmarks');
-  const minItems = clampMinSubgroupItems(options?.minSubgroupItems ?? scope.minSubgroupItems);
+  const { minSubgroupItems: minItems, softMaxSubgroupItems: softMaxItems } = normalizeSubgroupBounds(
+    options?.minSubgroupItems ?? scope.minSubgroupItems,
+    options?.softMaxSubgroupItems ?? scope.softMaxSubgroupItems,
+  );
   const activeCats = categories.filter(isBookmarkCategoryEnabled);
   const catList = activeCats.map((c) => `${resolveCategoryKeyAlias(c.categoryKey)} (${c.label}): ${c.description}`).join('\n');
   const allowSubfolders = mode !== 'category' && maxDepth >= 2 && (mode !== 'category_purpose' || scope.purposeSubfolders);
+  const depthRule = maxDepth === 3
+    ? `Optional Depth 3 (Category -> Subcategory -> Purpose) is allowed ONLY when maxDepth === 3 and each nested child holds >= ${minItems} bookmarks.`
+    : 'Maximum depth is 2 (Category -> Subcategory/Purpose). Do NOT nest Level-3 subfolders.';
   const subgroupGuidance = allowSubfolders
     ? [
-      `Prefer durable Subcategory and Purpose names (avoid transient errands). Enforce >= ${minItems} bookmarks per subgroup and forbid junk subgroup names ("Misc", "Other", "General", "Various", "Unsorted"); keep smaller clusters directly in their parent folder.`,
-      maxDepth === 3
-        ? `Optional Depth 3 (Category -> Subcategory -> Purpose) is allowed ONLY when maxDepth === 3 and each nested child holds >= ${minItems} bookmarks.`
-        : 'Maximum depth is 2 (Category -> Subcategory/Purpose). Do NOT nest Level-3 subfolders.',
+      `Prefer durable Subcategory and Purpose names (avoid transient errands). Keep every subgroup >= ${minItems} bookmarks and target <= ${softMaxItems} items (soft ceiling).`,
+      `Loose-remainder pressure: if > ${softMaxItems} bookmarks remain loose directly at a Category root, fold matching stragglers into existing sibling subgroups and carve additional specific >= ${minItems} subgroups until loose remainder <= ${softMaxItems} or no coherent >= ${minItems} theme exists (never create "Misc", "Other", "General", "Various", "Unsorted", or numbered catch-alls — leave 1–2 unrelated one-offs loose).`,
+      `Oversized-subgroup split pressure: if one subgroup exceeds ${softMaxItems} items (with >= ${2 * minItems} items), split it into sharper sibling >= ${minItems} subgroups${maxDepth === 3 ? ' (or Depth-3 child subfolders)' : ''} whenever distinct sub-themes exist; allow one genuinely uniform single-topic cluster (e.g. LAN server links on the same network) to stay together.`,
+      depthRule,
     ].join(' ')
     : '';
   const modeRule = mode === 'category' || maxDepth === 1
@@ -421,10 +427,13 @@ function collectSubfoldersAtDepth(
 export function validateAndMaterializeFolders(
   parsed: unknown, keepersById: ReadonlyMap<string, ReorgCandidateBookmark>, categories: readonly CategoryEntry[],
   mode: BookmarkReorgMode, scope: BookmarkReorgScopeOptions, existingFolderTitles: ReadonlySet<string>,
-  options?: { maxDepth?: DepthLevel; minSubgroupItems?: number },
+  options?: { maxDepth?: DepthLevel; minSubgroupItems?: number; softMaxSubgroupItems?: number },
 ): ReorgProposalFolder[] {
   const maxDepth = clampMaxDepth(options?.maxDepth ?? scope.maxDepth, 'bookmarks');
-  const minItems = clampMinSubgroupItems(options?.minSubgroupItems ?? scope.minSubgroupItems);
+  const { minSubgroupItems: minItems } = normalizeSubgroupBounds(
+    options?.minSubgroupItems ?? scope.minSubgroupItems,
+    options?.softMaxSubgroupItems ?? scope.softMaxSubgroupItems,
+  );
   const allowSubfolders = mode !== 'category' && maxDepth >= 2 && (mode !== 'category_purpose' || scope.purposeSubfolders);
   const bookmarkCats = categories.filter(isBookmarkCategoryEnabled);
   const hasInbox = bookmarkCats.some((c) => resolveCategoryKeyAlias(c.categoryKey).toLowerCase() === 'inbox');

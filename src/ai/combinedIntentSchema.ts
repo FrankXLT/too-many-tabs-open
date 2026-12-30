@@ -1,17 +1,22 @@
 import { GROUP_TITLE_MAX_LEN, GROUP_TITLE_MIN_LEN } from '../config/constants';
-import { matchTabToCategory } from '../grouping/domainMatcher';
-import { clampMaxDepth, clampMinSubgroupItems, isJunkSubgroupLabel } from '../grouping/hierarchyPolicy';
+import { clampMaxDepth, isJunkSubgroupLabel, normalizeSubgroupBounds } from '../grouping/hierarchyPolicy';
 import type { CategoryEntry, EligibleTabInfo, GeminiThinkingLevel, TaxonomyEnvelope } from '../models/types';
 import type { CombinedCategoryProposal, CombinedGroupingPlan, CombinedIntentProposal } from '../models/wave3Types';
 import type { Wave6ProvenanceHint } from '../models/wave6Types';
-import { getScopedCategoryKeys, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
+import { resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import { scrubSecretsFromText } from '../utils/urlUtils';
-import { GeminiError, requestGeminiRawJson } from './geminiAdapter';
 import {
-  applyWave6HintToSignal,
-  buildTetheredLocalIntentClusters,
-  isQuarantinedFromDomainCluster,
-} from './intentHintBuilder';
+  type CategoryLookups,
+  INTENT_SPLIT_MIN_TABS,
+  MAX_INTENTS_PER_CATEGORY,
+  buildLocalBucketProposal,
+  buildLocalCombinedPlan,
+  resolveCategoryLookups,
+  resolveTabScopedCategories,
+  resolveTargetKey,
+} from './combinedIntentLocalPlanner';
+import { GeminiError, requestGeminiRawJson } from './geminiAdapter';
+import { applyWave6HintToSignal } from './intentHintBuilder';
 import {
   buildFourSignalTabs,
   truncateAtWordBoundary,
@@ -19,8 +24,8 @@ import {
   type StripNeighborTab,
 } from './promptBuilder';
 
-const MAX_INTENTS_PER_CATEGORY = 8;
-const INTENT_SPLIT_MIN_TABS = 4;
+export { buildLocalBucketProposal, buildLocalCombinedPlan };
+
 const MAX_COMBINED_GROUPS = 20;
 
 /** Draft-07 subset JSON schema for single-pass category grouping + multi-tab intent splitting. */
@@ -59,13 +64,8 @@ export const COMBINED_GROUP_AND_SPLIT_SCHEMA: Record<string, unknown> = {
 /** Optional Wave 7 hierarchy bounds for combined AI/local tab grouping plans. */
 export interface CombinedHierarchyOptions {
   minSubgroupItems?: number;
+  softMaxSubgroupItems?: number;
   maxDepth?: 1 | 2;
-}
-
-interface CategoryLookups {
-  enabledCategories: CategoryEntry[];
-  fallbackKey: string;
-  byKeyOrLabel: Map<string, string>;
 }
 
 interface ValidationContext {
@@ -79,46 +79,15 @@ interface ValidationContext {
   maxDepth: 1 | 2;
 }
 
-function resolveTabScopedCategories(categories: CategoryEntry[], taxonomy?: TaxonomyEnvelope): CategoryEntry[] {
-  const scopedKeys = getScopedCategoryKeys(taxonomy ?? ({ categories } as TaxonomyEnvelope), 'tabs');
-  const scoped = categories.filter(
-    (cat) => cat.enabled && cat.appliesToTabs !== false && scopedKeys.has(resolveCategoryKeyAlias(cat.categoryKey)),
-  );
-  if (scoped.length > 0) return scoped;
-  const enabled = categories.filter((cat) => cat.enabled);
-  return enabled.length > 0 ? enabled : categories;
-}
-
-function resolveCategoryLookups(taxonomy: TaxonomyEnvelope): CategoryLookups {
-  const enabledCategories = resolveTabScopedCategories(taxonomy.categories, taxonomy);
-  const byKeyOrLabel = new Map<string, string>();
-  for (const cat of enabledCategories) {
-    const canonicalKey = resolveCategoryKeyAlias(cat.categoryKey);
-    byKeyOrLabel.set(canonicalKey.trim().toLowerCase(), canonicalKey);
-    const rawLower = cat.categoryKey.trim().toLowerCase();
-    if (!byKeyOrLabel.has(rawLower)) byKeyOrLabel.set(rawLower, canonicalKey);
-    const labelKey = cat.label.trim().toLowerCase();
-    if (!byKeyOrLabel.has(labelKey)) byKeyOrLabel.set(labelKey, canonicalKey);
-  }
-  const prodCat = enabledCategories.find((cat) => resolveCategoryKeyAlias(cat.categoryKey) === 'productivity');
-  const firstCat = prodCat ?? enabledCategories[0];
-  const fallbackKey = firstCat ? resolveCategoryKeyAlias(firstCat.categoryKey) : 'productivity';
-  return { enabledCategories, fallbackKey, byKeyOrLabel };
-}
-
-function resolveTargetKey(rawTarget: string | undefined, lookups: CategoryLookups): string | null {
-  const trimmed = rawTarget?.trim();
-  if (!trimmed) return null;
-  const aliased = resolveCategoryKeyAlias(trimmed);
-  return lookups.byKeyOrLabel.get(aliased.toLowerCase()) ?? lookups.byKeyOrLabel.get(trimmed.toLowerCase()) ?? null;
-}
-
 /** Builds concise Gemini 4 Helium instructions for one-pass category filing and intent splitting. */
 export function buildCombinedSystemInstruction(
   categories: CategoryEntry[],
   options?: CombinedHierarchyOptions,
 ): string {
-  const minItems = clampMinSubgroupItems(options?.minSubgroupItems);
+  const { minSubgroupItems: minItems, softMaxSubgroupItems: softMaxItems } = normalizeSubgroupBounds(
+    options?.minSubgroupItems,
+    options?.softMaxSubgroupItems,
+  );
   const maxDepth = clampMaxDepth(options?.maxDepth, 'tabs');
   const splitMin = Math.max(INTENT_SPLIT_MIN_TABS, minItems);
   const keys = Array.from(
@@ -138,7 +107,9 @@ export function buildCombinedSystemInstruction(
   } else {
     lines.push(
       `For any category with >= ${splitMin} tabs spanning distinct tasks, group cohesive multi-tab clusters (>= ${minItems} tabs) into intents (max ${MAX_INTENTS_PER_CATEGORY} per category) using the best child lens (Subcategory, Purpose, or Intent) with specific ${GROUP_TITLE_MIN_LEN}..${GROUP_TITLE_MAX_LEN} char noun labels, and put remaining tabs in tabs.`,
-      `Never create generic junk subgroups such as "Misc", "Other", "General", or "Various" — leave unclustered or < ${minItems}-tab items directly in tabs.`,
+      `Loose-remainder pressure: keep ungrouped tabs per category <= ${softMaxItems} when possible by folding matching stragglers into sibling intents or carving additional coherent >= ${minItems}-tab intents.`,
+      `Oversized-subgroup pressure: if an intent exceeds ${softMaxItems} tabs (and >= ${2 * minItems} tabs) across distinct sub-themes, split it into >= 2 sharper >= ${minItems}-tab intents unless all tabs form one uniform single-topic cluster (e.g., LAN servers or single-site docs).`,
+      `Never create generic junk or numbered catch-all subgroups such as "Misc", "Other", "General", "Various", or "Group 2" — leave unclustered or < ${minItems}-tab items directly in tabs.`,
       `For categories with < ${splitMin} tabs or one unified topic, put all tabs in tabs and set intents to [].`,
     );
   }
@@ -177,6 +148,7 @@ export function buildCombinedPromptText(
     categories: CategoryEntry[];
     pinnedByTabId?: Record<number, string>;
     minSubgroupItems?: number;
+    softMaxSubgroupItems?: number;
     maxDepth?: 1 | 2;
   },
   wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
@@ -202,8 +174,11 @@ export function buildCombinedPromptText(
     return raw ? applyWave6HintToSignal(entry, wave6Hints?.get(raw.tabId)) : entry;
   });
 
-  const flatNote = clampMaxDepth(input.maxDepth, 'tabs') === 1 ? ' (set intents to [])' : '';
-  return `Organize and optionally split these tabs (1-based index i) into standing categories${flatNote} and return strict JSON.\n${JSON.stringify({ categories, tabs })}`;
+  const bounds = normalizeSubgroupBounds(input.minSubgroupItems, input.softMaxSubgroupItems);
+  const depthNote = clampMaxDepth(input.maxDepth, 'tabs') === 1
+    ? ' (set intents to [])'
+    : ` (min ${bounds.minSubgroupItems}, soft-max ${bounds.softMaxSubgroupItems} tabs)`;
+  return `Organize and optionally split these tabs (1-based index i) into standing categories${depthNote} and return strict JSON.\n${JSON.stringify({ categories, tabs })}`;
 }
 
 function parseRawCombinedGroups(parsed: unknown): Record<string, unknown>[] {
@@ -309,7 +284,7 @@ export function validateCombinedPlan(
   if (eligibleTabs.length === 0) return { groups: [], droppedNotes: [] };
   const rawGroups = parseRawCombinedGroups(parsed);
   const lookups = resolveCategoryLookups(taxonomy);
-  const minSubgroupItems = clampMinSubgroupItems(options?.minSubgroupItems);
+  const { minSubgroupItems } = normalizeSubgroupBounds(options?.minSubgroupItems, options?.softMaxSubgroupItems);
   const maxDepth: 1 | 2 = clampMaxDepth(options?.maxDepth, 'tabs') === 1 ? 1 : 2;
   const buckets = new Map<string, { tabs: number[]; intents: CombinedIntentProposal[] }>();
   const getBucket = (key: string) => {
@@ -355,98 +330,6 @@ export function validateCombinedPlan(
   return { groups, droppedNotes: ctx.droppedNotes };
 }
 
-function formatDomainStemLabel(domain: string): string {
-  const clean = domain.trim().toLowerCase();
-  if (!clean) return '';
-  const firstLabel = clean.split('.')[0] ?? clean;
-  const stem = firstLabel.length >= GROUP_TITLE_MIN_LEN ? firstLabel : clean;
-  return truncateAtWordBoundary(scrubSecretsFromText(stem.charAt(0).toUpperCase() + stem.slice(1)), GROUP_TITLE_MAX_LEN);
-}
-
-function buildLocalBucketProposal(
-  target: string,
-  bucketTabs: EligibleTabInfo[],
-  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
-  customHubs?: readonly string[],
-  options?: CombinedHierarchyOptions,
-): CombinedCategoryProposal {
-  const minItems = clampMinSubgroupItems(options?.minSubgroupItems);
-  const maxDepth = clampMaxDepth(options?.maxDepth, 'tabs');
-  if (maxDepth === 1 || bucketTabs.length < Math.max(INTENT_SPLIT_MIN_TABS, minItems)) {
-    return { target, tabs: bucketTabs.map((t) => t.tabId), intents: [] };
-  }
-  const existingLabels = Array.from(new Set(bucketTabs.map((tab) => tab.currentGroupTitle?.trim() ?? '').filter(Boolean)));
-  const { clusters: tetheredClusters, unclustered } = buildTetheredLocalIntentClusters(
-    bucketTabs, wave6Hints, existingLabels, customHubs, minItems,
-  );
-  const byDomain = new Map<string, number[]>();
-  const directTabs: number[] = [];
-  for (const tab of unclustered) {
-    const domain = !isQuarantinedFromDomainCluster(tab.url, customHubs) ? tab.registrableDomain.trim().toLowerCase() : '';
-    if (!domain) { directTabs.push(tab.tabId); continue; }
-    const list = byDomain.get(domain) ?? [];
-    list.push(tab.tabId);
-    byDomain.set(domain, list);
-  }
-
-  const domainClusters: Array<{ label: string; tabIds: number[] }> = [];
-  for (const [domain, tabIds] of byDomain.entries()) {
-    const label = formatDomainStemLabel(domain);
-    if (tabIds.length >= minItems && label.length >= GROUP_TITLE_MIN_LEN && !isJunkSubgroupLabel(label)) domainClusters.push({ label, tabIds });
-    else directTabs.push(...tabIds);
-  }
-
-  tetheredClusters.sort((a, b) => b.tabIds.length - a.tabIds.length);
-  domainClusters.sort((a, b) => b.tabIds.length - a.tabIds.length);
-  const intents: CombinedIntentProposal[] = [];
-  for (const cluster of [...tetheredClusters, ...domainClusters]) {
-    const label = truncateAtWordBoundary(scrubSecretsFromText(cluster.label), GROUP_TITLE_MAX_LEN);
-    if (label.length < GROUP_TITLE_MIN_LEN || isJunkSubgroupLabel(label)) { directTabs.push(...cluster.tabIds); continue; }
-    const existing = intents.find((item) => item.label.toLowerCase() === label.toLowerCase());
-    if (existing) existing.tabs.push(...cluster.tabIds);
-    else if (intents.length < MAX_INTENTS_PER_CATEGORY) intents.push({ label, tabs: [...cluster.tabIds] });
-    else directTabs.push(...cluster.tabIds);
-  }
-  return { target, tabs: directTabs, intents };
-}
-
-/** Deterministic offline fallback combining domain rules, fallback matchers, and Wave 6 tethered + domain intent clustering. */
-export function buildLocalCombinedPlan(
-  eligibleTabs: EligibleTabInfo[],
-  taxonomy: TaxonomyEnvelope,
-  localCategoryByTabId: ReadonlyMap<number, string>,
-  wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>,
-  customHubs?: readonly string[],
-  options?: CombinedHierarchyOptions,
-): CombinedGroupingPlan {
-  if (eligibleTabs.length === 0) return { groups: [], droppedNotes: [] };
-  const lookups = resolveCategoryLookups(taxonomy);
-  const seenTabIds = new Set<number>();
-  const byCategory = new Map<string, EligibleTabInfo[]>();
-
-  for (const tab of eligibleTabs) {
-    if (seenTabIds.has(tab.tabId)) continue;
-    seenTabIds.add(tab.tabId);
-    const localKey = resolveTargetKey(localCategoryByTabId.get(tab.tabId), lookups);
-    const matched = matchTabToCategory(tab, lookups.enabledCategories);
-    const matchedKey = localKey ?? (matched ? resolveCategoryKeyAlias(matched.categoryKey) : lookups.fallbackKey);
-    const list = byCategory.get(matchedKey) ?? [];
-    list.push(tab);
-    byCategory.set(matchedKey, list);
-  }
-
-  const groups: CombinedCategoryProposal[] = [];
-  for (const cat of lookups.enabledCategories) {
-    const key = resolveCategoryKeyAlias(cat.categoryKey);
-    const bucketTabs = byCategory.get(key);
-    if (bucketTabs && bucketTabs.length > 0) {
-      groups.push(buildLocalBucketProposal(key, bucketTabs, wave6Hints, customHubs, options));
-      byCategory.delete(key);
-    }
-  }
-  return { groups, droppedNotes: [] };
-}
-
 /** Options for single-pass Gemini combined grouping + intent splitting. */
 export interface RequestCombinedGroupingOptions {
   apiKey: string;
@@ -458,6 +341,7 @@ export interface RequestCombinedGroupingOptions {
   wave6Hints?: ReadonlyMap<number, Wave6ProvenanceHint>;
   customHubs?: readonly string[];
   minSubgroupItems?: number;
+  softMaxSubgroupItems?: number;
   maxDepth?: 1 | 2;
   timeoutMs?: number;
   onPhase?: (phase: 'sending' | 'waiting') => void;
@@ -473,7 +357,15 @@ export async function requestCombinedGroupingPlan(
   }));
   const pinnedRecord = options.pinnedByTabId ? Object.fromEntries(options.pinnedByTabId) : undefined;
   const promptCategories = resolveTabScopedCategories(options.taxonomy.categories, options.taxonomy);
-  const hierarchyOptions: CombinedHierarchyOptions = { minSubgroupItems: options.minSubgroupItems, maxDepth: options.maxDepth };
+  const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(
+    options.minSubgroupItems,
+    options.softMaxSubgroupItems,
+  );
+  const hierarchyOptions: CombinedHierarchyOptions = {
+    minSubgroupItems,
+    softMaxSubgroupItems,
+    maxDepth: clampMaxDepth(options.maxDepth, 'tabs') === 1 ? 1 : 2,
+  };
   const { parsed, modelId, thinkingLevel } = await requestGeminiRawJson({
     apiKey: options.apiKey,
     modelId: options.modelId,

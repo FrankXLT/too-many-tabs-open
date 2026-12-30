@@ -230,21 +230,31 @@
   color: var(--danger); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere;
 }
 
-/* Max Depth (1|2|3) segmented control & Min items (3..8) stepper/select */
-.reorg-hierarchy-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0; }
-.reorg-control-pair { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+/* Max depth (1|2|3), Min & Soft max paired hierarchy controls */
+.reorg-hierarchy-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start;
+  gap: 6px 10px; width: 100%; max-width: 100%; min-width: 0;
+}
+.reorg-control-pair, .reorg-hierarchy-field, .reorg-hierarchy-row > label {
+  display: inline-flex; flex: 0 1 auto; align-items: center; gap: 4px;
+  max-width: 100%; min-width: 0; white-space: nowrap;
+}
+.reorg-control-pair > .reorg-sheet-label, .reorg-hierarchy-field > .reorg-sheet-label,
+.reorg-control-pair > span, .reorg-hierarchy-field > span,
+.reorg-hierarchy-row > .reorg-sheet-label { flex: 0 0 auto; white-space: nowrap; }
 .reorg-depth-group {
-  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-  border: 0; border-radius: 999px; background: var(--search-bg);
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px; padding: 2px;
+  max-width: 100%; min-width: 0; border: 0; border-radius: 999px; background: var(--search-bg);
 }
 .reorg-min-items-stepper {
-  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 2px; padding: 2px;
+  max-width: 100%; min-width: 0;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface-hover);
 }
 .reorg-depth-btn, .reorg-stepper-btn {
   appearance: none; -webkit-appearance: none; background-image: none;
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 24px; height: 22px; padding: 0 7px; border: 0; border-radius: 999px;
+  min-width: 22px; height: 22px; padding: 0 6px; border: 0; border-radius: 999px;
   background: transparent; color: var(--text-secondary);
   font-size: 11px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; cursor: pointer;
 }
@@ -256,13 +266,16 @@
   background: var(--bg); color: var(--active-text); font-weight: 600;
   box-shadow: 0 1px 2px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.35));
 }
-.reorg-min-items-select {
-  height: 26px; min-width: 48px; padding: 0 6px; border: 1px solid var(--border); border-radius: 7px;
+.reorg-min-items-select, .reorg-hierarchy-select, .reorg-hierarchy-row select {
+  flex: 0 1 auto; height: 26px; width: auto; min-width: 40px; max-width: 100%; padding: 0 4px;
+  border: 1px solid var(--border); border-radius: 7px;
   background: var(--bg); color: var(--text); font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer;
 }
-.reorg-depth-btn:disabled, .reorg-stepper-btn:disabled, .reorg-min-items-select:disabled { opacity: 0.5; cursor: default; }
+.reorg-depth-btn:disabled, .reorg-stepper-btn:disabled,
+.reorg-min-items-select:disabled, .reorg-hierarchy-select:disabled, .reorg-hierarchy-row select:disabled { opacity: 0.5; cursor: default; }
 .reorg-depth-btn:focus-visible, .reorg-stepper-btn:focus-visible,
-.reorg-min-items-select:focus-visible, .reorg-split-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.reorg-min-items-select:focus-visible, .reorg-hierarchy-select:focus-visible,
+.reorg-hierarchy-row select:focus-visible, .reorg-split-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Embedded split-suggestions preview card */
 .reorg-split-card {
@@ -449,6 +462,8 @@
 /* Narrow <= 340px (320px sidepanel) responsiveness: zero horizontal overflow */
 @media (max-width: 340px) {
   .reorg-checks { grid-template-columns: minmax(0, 1fr); }
+  .reorg-hierarchy-row { gap: 6px 8px; }
+  .reorg-hierarchy-row > :has(.reorg-depth-group) { flex: 1 0 100%; }
   .reorg-mode-btn { padding: 0 6px; font-size: 10.5px; }
   .proposal-btn, .reorg-split-btn { padding: 0 8px; font-size: 11px; }
 }

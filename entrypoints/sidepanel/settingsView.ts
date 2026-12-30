@@ -105,7 +105,7 @@ function mkBtn(cls: string, text: string, onClick: () => void): HTMLButtonElemen
 
 function updateCategoriesBadge(ctx: SettingsCtx, categories: readonly CategoryEntry[]): void {
   const enabled = categories.filter((c) => isTabCategoryEnabled(c) || isBookmarkCategoryEnabled(c)).length;
-  ctx.el.categoriesCountBadge.textContent = `${enabled} of ${categories.length}`;
+  ctx.el.categoriesCountBadge.textContent = `${enabled} active`;
 }
 
 async function pinCategoryDomains(ctx: SettingsCtx, categoryKey: string, domains: readonly string[]): Promise<boolean> {
@@ -122,8 +122,7 @@ async function pinCategoryDomains(ctx: SettingsCtx, categoryKey: string, domains
 
 function saveCategoryChanges(ctx: SettingsCtx, editKey: string | null, values: CategoryCardFormValues, handle?: CategoryCardHandle): void {
   const folder = `Other Bookmarks/${BOOKMARK_SAVED_ROOT_NAME}/${values.label}`, excludeHints = splitCsv(values.negativeHints);
-  const scopeVals = values as CategoryCardFormValues & { appliesToTabs?: boolean; appliesToBookmarks?: boolean };
-  const newTabs = scopeVals.appliesToTabs ?? true, newBookmarks = scopeVals.appliesToBookmarks ?? true, newEnabled = newTabs || newBookmarks;
+  const newTabs = values.appliesToTabs ?? true, newBookmarks = values.appliesToBookmarks ?? true, newEnabled = newTabs || newBookmarks;
   const capErr = `Live Tabs category cap (${WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP}) reached.`;
   if (!editKey && newTabs && ctx.latestData && filterCategoriesByScope(ctx.latestData.taxonomy.categories, 'tabs').length >= WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP) {
     ctx.callbacks?.onStatus(capErr, 'error'); return;
@@ -132,12 +131,16 @@ function saveCategoryChanges(ctx: SettingsCtx, editKey: string | null, values: C
     let createdKey = '', editedEnabled = true;
     await mutateTaxonomy((taxonomy) => {
       if (editKey) {
-        return { ...taxonomy, categories: taxonomy.categories.map((c) => {
+        const next = taxonomy.categories.map((c) => {
           if (c.categoryKey !== editKey) return c;
-          const appliesToTabs = isTabCategoryEnabled(c), appliesToBookmarks = isBookmarkCategoryEnabled(c);
+          const appliesToTabs = values.appliesToTabs ?? isTabCategoryEnabled(c);
+          const appliesToBookmarks = values.appliesToBookmarks ?? isBookmarkCategoryEnabled(c);
           editedEnabled = appliesToTabs || appliesToBookmarks;
           return { ...c, label: values.label, color: values.color, description: values.description, excludeHints, bookmarkFolderPath: folder, appliesToTabs, appliesToBookmarks, enabled: editedEnabled };
-        }) };
+        });
+        const newlyLive = next.some((c, i) => isTabCategoryEnabled(c) && !isTabCategoryEnabled(taxonomy.categories[i]!));
+        if (newlyLive && filterCategoriesByScope(next, 'tabs').length > WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP) throw new Error(capErr);
+        return { ...taxonomy, categories: next };
       }
       if (newTabs && filterCategoriesByScope(taxonomy.categories, 'tabs').length >= WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP) throw new Error(capErr);
       createdKey = uniqueCategoryKey(values.label, taxonomy.categories);

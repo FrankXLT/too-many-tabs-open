@@ -49,7 +49,7 @@ function queryElements() {
     viewSettings: reqEl('view-settings'), btnSettingsBack: btn('btn-settings-back'),
     bookmarksOrgSlot: sel('#bookmarks-org-slot'), btnBmReorg: btn('btn-bm-reorg'), reorgSheet: reqEl('reorg-sheet'),
     proposalBar: div('proposal-bar'), graduationBanner: div('graduation-banner'), splitBannerEl: div('split-suggestion-banner'),
-    firstRunBannerEl: div('onboarding-first-run-banner'), tunerSlotEl: div('onboarding-tuner-slot'), tuneBtnEl: btn('btn-tune-categories'), hierarchySlotEl: div('hierarchy-prefs-slot'),
+    hierarchySlotEl: div('hierarchy-prefs-slot'),
   };
 }
 
@@ -401,7 +401,7 @@ function bindControlsAndShortcuts(ctx: PanelCtx): void {
     if (!(ev.relatedTarget instanceof Node && el.undoToast.contains(ev.relatedTarget)) && !el.undoToast.matches(':hover')) ctx.toastTimer.resume();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { if (ctx.wave7.handleEscape()) { e.preventDefault(); return; } ctx.viewRouter.handleEscape(e); return; }
+    if (e.key === 'Escape') { ctx.viewRouter.handleEscape(e); return; }
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
     if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
     e.preventDefault(); void handleUndo(ctx);
@@ -469,8 +469,8 @@ async function init(): Promise<void> {
   ctx.wave5.injectIcons();
   ctx.wave6 = createWave6Controller({ bannerEl: el.graduationBanner, getActiveView: () => ctx.viewRouter.getMode(), getLatestData: () => ctx.latestData, runAction: sendBg, onRefresh: () => refresh(ctx), onToast: (msg) => showToast(ctx, msg, false) });
   ctx.wave7 = createWave7Controller(
-    { splitBannerEl: el.splitBannerEl, firstRunBannerEl: el.firstRunBannerEl, tunerSlotEl: el.tunerSlotEl, tuneBtnEl: el.tuneBtnEl, hierarchySlotEl: el.hierarchySlotEl },
-    { onChanged: async () => { await refresh(ctx); ctx.wave5.refreshHierarchyDefaults(); }, showStatus: (msg) => showToast(ctx, msg, false), openSettingsToCategories: () => { if (ctx.viewRouter.getMode() !== 'settings') ctx.viewRouter.openSettings(); reqEl('tab-btn-settings').click(); } },
+    { splitBannerEl: el.splitBannerEl, hierarchySlotEl: el.hierarchySlotEl },
+    { onChanged: async () => { await refresh(ctx); ctx.wave5.refreshHierarchyDefaults(); }, showStatus: (msg) => showToast(ctx, msg, false) },
   );
   ctx.treeCb = buildTreeCallbacks(ctx, ctx.wave3.treeWave3); ctx.csCb = buildCrossSourceCallbacks(ctx, ctx.wave3.crossSourceFocus);
   ctx.bmCb = buildBookmarksCallbacks(ctx);

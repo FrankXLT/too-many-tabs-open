@@ -338,7 +338,7 @@ textarea.text-input { height: auto; min-height: 52px; padding: 6px 10px; resize:
 .status-line { margin: 0; min-width: 0; font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere; }
 .settings-list, .inline-slot { display: flex; flex-direction: column; gap: 0; min-width: 0; }
 .inline-slot { gap: 8px; }
-.category-row { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 28px; padding: 2px 0; min-width: 0; border-bottom: 0; }
+.category-row { position: relative; display: flex; flex-direction: column; gap: 4px; min-height: 28px; padding: 2px 0; min-width: 0; }
 .category-row-head { display: flex; align-items: center; gap: 6px; min-height: 28px; min-width: 0; }
 .category-row-head .drag-grip { opacity: 0.45; color: var(--text-muted); }
 .category-pill-badge { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 100%; height: 22px; padding: 0 10px; border-radius: 999px; background: var(--cat-fill); color: var(--cat-ink); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -346,7 +346,7 @@ textarea.text-input { height: auto; min-height: 52px; padding: 6px 10px; resize:
 .category-row-actions { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; margin-inline-start: auto; }
 .category-row-head .edit-cat-btn { opacity: 0; transition: opacity 120ms ease; }
 .category-row-head:hover .edit-cat-btn, .category-row-head:focus-within .edit-cat-btn { opacity: 1; }
-.category-edit-form { display: flex; flex-direction: column; gap: 6px; padding: 10px; margin: 4px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--header-bg); min-width: 0; }
+.category-edit-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; margin: 0; border: 0; border-radius: 0; background: var(--header-bg); min-width: 0; }
 .confirm-bar { padding: 8px 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--header-bg); font-size: 12px; }
 .confirm-actions { display: inline-flex; gap: 6px; }
 .check-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }

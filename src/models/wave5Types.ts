@@ -25,6 +25,7 @@ export interface BookmarkReorgScopeOptions {
   includeMobile: boolean;
   maxDepth?: DepthLevel;
   minSubgroupItems?: number;
+  softMaxSubgroupItems?: number;
 }
 
 /** Snapshot of a bookmark or folder location for undo restoration. */
@@ -147,6 +148,7 @@ export interface ReorgProposal {
   splitSuggestions?: CategorySplitSuggestion[];
   maxDepth?: DepthLevel;
   minSubgroupItems?: number;
+  softMaxSubgroupItems?: number;
 }
 
 /** Progress phase for the reorganization workflow UI. */

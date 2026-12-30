@@ -1,7 +1,7 @@
 /**
  * Pure DOM builder for connected CR2023 category accordion cards in Settings.
- * Unifies header pill, Tabs/Bookmarks scope chips, inline editor, pinned domain
- * chips, and collapsible learned-domain promotion in a single card container.
+ * Unifies header pill, quiet scope note, inline editor with Applies-to switches,
+ * pinned domain chips, and collapsible learned-domain promotion in a single card.
  */
 
 import { TAB_GROUP_COLORS } from '../../src/config/constants';
@@ -9,7 +9,6 @@ import type { CategoryEntry, DomainRule, TabGroupColor } from '../../src/models/
 import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
 import { isBookmarkCategoryEnabled, isTabCategoryEnabled, resolveCategoryKeyAlias } from '../../src/storage/taxonomyMigration';
 import { createChevronIcon, createCloseXIcon, createDragGripIcon, createPinIcon } from '../../src/ui/icons';
-import { createCategoryScopeChips } from './onboardingTunerView';
 import { createEl } from './panelState';
 
 const DISABLED_PIN_HINT = 'Turn on Tabs or Bookmarks to pin domains';
@@ -199,17 +198,14 @@ function buildHeader(isNew: boolean, color: TabGroupColor, label: string, bodyId
     headerEl.appendChild(grip);
   }
   const pillBtn = mkBtn('category-pill category-pill-toggle'); pillBtn.dataset.groupColor = color;
-  const pillDot = createEl('span', 'cat-pill-dot swatch-dot');
-  pillDot.dataset.groupColor = color; pillDot.setAttribute('aria-hidden', 'true');
   const pillLabel = createEl('span', 'cat-pill-label', label || 'New category');
-  pillBtn.append(pillDot, pillLabel);
-  const offBadge = createEl('span', 'category-off-badge', 'Off');
-  const scopeSlot = createEl('div', 'cat-scope-slot');
-  scopeSlot.addEventListener('click', (ev) => ev.stopPropagation());
+  pillBtn.append(pillLabel);
+  const scopeNote = createEl('span', 'category-scope-note');
+  scopeNote.hidden = true;
   const expandBtn = mkBtn('category-expand-btn');
   expandBtn.setAttribute('aria-controls', bodyId); expandBtn.appendChild(createChevronIcon());
-  headerEl.append(pillBtn, offBadge, scopeSlot, expandBtn);
-  return { headerEl, pillBtn, pillDot, pillLabel, offBadge, scopeSlot, expandBtn };
+  headerEl.append(pillBtn, scopeNote, expandBtn);
+  return { headerEl, pillBtn, pillLabel, scopeNote, expandBtn };
 }
 
 function wrapField(labelText: string, control: HTMLElement, inputId?: string, labelId?: string): HTMLElement {
@@ -219,6 +215,21 @@ function wrapField(labelText: string, control: HTMLElement, inputId?: string, la
   if (labelId) label.id = labelId;
   field.append(label, control);
   return field;
+}
+
+function buildScopeSwitch(
+  id: string, text: string, checked: boolean, isBusy: () => boolean, onToggle: () => void,
+): { labelEl: HTMLLabelElement; inputEl: HTMLInputElement } {
+  const labelEl = createEl('label', 'cat-scope-switch') as HTMLLabelElement;
+  labelEl.htmlFor = id;
+  const inputEl = createEl('input', 'cat-scope-switch-input') as HTMLInputElement;
+  inputEl.id = id; inputEl.type = 'checkbox'; inputEl.setAttribute('role', 'switch'); inputEl.checked = checked;
+  inputEl.addEventListener('change', () => {
+    if (isBusy()) { inputEl.checked = !inputEl.checked; return; }
+    onToggle();
+  });
+  labelEl.append(inputEl, createEl('span', 'cat-scope-switch-label', text));
+  return { labelEl, inputEl };
 }
 
 function wireDomainInput(
@@ -257,10 +268,17 @@ function wireDomainInput(
 
 function buildCardFormBody(
   uid: string, bodyId: string, cat: CategoryEntry, color: TabGroupColor,
-  canDelete: boolean, isBusy: () => boolean, onColor: (c: TabGroupColor) => void,
+  tabsOn: boolean, bmOn: boolean, canDelete: boolean, isBusy: () => boolean,
+  onColor: (c: TabGroupColor) => void, onScope: (nextTabs: boolean, nextBm: boolean) => void,
 ) {
   const nameInput = mkInput('cat-input text-input', `${uid}-name`, 'e.g. Travel & Trips', cat.label);
   const colorPicker = buildColorRadiogroup(`${uid}-color-label`, color, isBusy, onColor);
+  const appliesToEl = createEl('div', 'cat-applies-to');
+  appliesToEl.setAttribute('role', 'group'); appliesToEl.setAttribute('aria-labelledby', `${uid}-applies-label`);
+  const emitScope = (): void => onScope(tabsSw.inputEl.checked, bmSw.inputEl.checked);
+  const tabsSw = buildScopeSwitch(`${uid}-tabs`, 'Live Tabs', tabsOn, isBusy, emitScope);
+  const bmSw = buildScopeSwitch(`${uid}-bookmarks`, 'Bookmarks', bmOn, isBusy, emitScope);
+  appliesToEl.append(tabsSw.labelEl, bmSw.labelEl);
   const descInput = createEl('textarea', 'cat-textarea text-input');
   descInput.id = `${uid}-desc`; descInput.rows = 3; descInput.placeholder = 'Topics, sites, or types of tabs that belong here'; descInput.value = cat.description;
   descInput.addEventListener('input', () => autoSizeTextarea(descInput));
@@ -278,11 +296,19 @@ function buildCardFormBody(
   if (deleteBtn) actionsEl.appendChild(deleteBtn);
   const formEl = createEl('div', 'category-edit-form'); formEl.id = bodyId;
   formEl.append(
-    wrapField('Name', nameInput, nameInput.id), wrapField('Color', colorPicker.groupEl, undefined, `${uid}-color-label`),
-    wrapField('What belongs here', descInput, descInput.id), wrapField('Keep out (route elsewhere)', negInput, negInput.id),
-    wrapField('Pinned domains', domainWrap), learnedSlot, actionsEl,
+    wrapField('Name', nameInput, nameInput.id),
+    wrapField('Color', colorPicker.groupEl, undefined, `${uid}-color-label`),
+    wrapField('Applies to', appliesToEl, undefined, `${uid}-applies-label`),
+    wrapField('What belongs here', descInput, descInput.id),
+    wrapField('Keep out (route elsewhere)', negInput, negInput.id),
+    wrapField('Pinned domains', domainWrap),
+    learnedSlot,
+    actionsEl,
   );
-  return { formEl, nameInput, colorPicker, descInput, negInput, domainChipsWrap, domainInput, domainHintEl, domainErrorEl, learnedSlot, saveBtn, cancelBtn, deleteBtn };
+  return {
+    formEl, nameInput, colorPicker, tabsSwitch: tabsSw.inputEl, bmSwitch: bmSw.inputEl,
+    descInput, negInput, domainChipsWrap, domainInput, domainHintEl, domainErrorEl, learnedSlot, saveBtn, cancelBtn, deleteBtn,
+  };
 }
 
 interface CardMutableState {
@@ -328,6 +354,7 @@ function setCardBusyState(
 ): void {
   st.busy = nextBusy; rowEl.classList.toggle('is-busy', nextBusy); rowEl.setAttribute('aria-busy', String(nextBusy));
   body.nameInput.disabled = nextBusy; body.descInput.disabled = nextBusy; body.negInput.disabled = nextBusy;
+  body.tabsSwitch.disabled = nextBusy; body.bmSwitch.disabled = nextBusy;
   body.saveBtn.disabled = nextBusy; body.cancelBtn.disabled = nextBusy;
   if (body.deleteBtn) body.deleteBtn.disabled = nextBusy;
   body.colorPicker.setDisabled(nextBusy);
@@ -338,6 +365,8 @@ function resetCardDraft(
   st: CardMutableState, body: ReturnType<typeof buildCardFormBody>, applyColor: (c: TabGroupColor) => void, setDomainErr: (m: string | null) => void,
 ): void {
   applyColor(st.cat.color); body.colorPicker.setColor(st.activeColor);
+  st.tabsOn = isTabCategoryEnabled(st.cat); st.bmOn = isBookmarkCategoryEnabled(st.cat);
+  body.tabsSwitch.checked = st.tabsOn; body.bmSwitch.checked = st.bmOn;
   body.nameInput.value = st.cat.label; body.descInput.value = st.cat.description;
   body.negInput.value = (st.cat.excludeHints ?? []).join(', '); body.domainInput.value = '';
   setDomainErr(null); st.pinned = st.isNew ? [] : getUnifiedPinnedDomains(st.cat, st.rules);
@@ -362,7 +391,7 @@ function submitCardSave(
 
 /**
  * Builds a connected CR2023 category accordion card combining the draggable header,
- * live-updating color pill, Tabs/Bookmarks scope chips, inline editor fields,
+ * live-updating color pill, quiet scope note, inline editor with Applies-to switches,
  * unified pinned domain tray, collapsible learned domains, and Save/Cancel/Delete actions.
  */
 export function buildCategoryAccordionCard(options: CategoryCardOptions): CategoryCardHandle {
@@ -383,9 +412,8 @@ export function buildCategoryAccordionCard(options: CategoryCardOptions): Catego
   const hdr = buildHeader(isNew, st.activeColor, st.cat.label, bodyId);
   const applyColor = (c: TabGroupColor): void => {
     st.activeColor = resolveColor(c);
-    rowEl.dataset.groupColor = st.activeColor; hdr.pillBtn.dataset.groupColor = st.activeColor; hdr.pillDot.dataset.groupColor = st.activeColor;
+    rowEl.dataset.groupColor = st.activeColor; hdr.pillBtn.dataset.groupColor = st.activeColor;
   };
-  const body = buildCardFormBody(uid, bodyId, st.cat, st.activeColor, canDelete, () => st.busy, applyColor);
   const displayName = (): string => body.nameInput.value.trim() || st.cat.label || 'New category';
   const setDomainErr = (m: string | null): void => { body.domainErrorEl.textContent = m ?? ''; body.domainErrorEl.hidden = !m; };
   const syncHeader = (): void => {
@@ -395,25 +423,25 @@ export function buildCategoryAccordionCard(options: CategoryCardOptions): Catego
     body.domainInput.setAttribute('aria-label', `Add pinned domain for ${label}`);
   };
   const syncDisabled = (): void => {
-    const bothOff = !(st.tabsOn || st.bmOn), pinDisabled = bothOff;
-    rowEl.classList.toggle('is-disabled', bothOff); hdr.offBadge.hidden = !bothOff;
-    body.domainInput.disabled = st.busy || pinDisabled; body.domainHintEl.hidden = !pinDisabled;
-    for (const chip of hdr.scopeSlot.querySelectorAll('button')) (chip as HTMLButtonElement).disabled = st.busy;
+    const bothOff = !(st.tabsOn || st.bmOn);
+    const scopeNoteText = st.tabsOn && st.bmOn ? '' : st.tabsOn ? 'Tabs only' : st.bmOn ? 'Bookmarks only' : 'Off';
+    rowEl.classList.toggle('is-disabled', bothOff); hdr.pillBtn.classList.toggle('is-disabled', bothOff);
+    if (bothOff) { rowEl.dataset.disabled = 'true'; hdr.pillBtn.dataset.disabled = 'true'; }
+    else { delete rowEl.dataset.disabled; delete hdr.pillBtn.dataset.disabled; }
+    hdr.scopeNote.textContent = scopeNoteText; hdr.scopeNote.hidden = scopeNoteText.length === 0;
+    body.domainInput.disabled = st.busy || bothOff; body.domainHintEl.hidden = !bothOff;
     renderDomainLists(st, displayName(), body, options);
   };
-  const mountScopes = (target: CategoryEntry): void => {
-    const chips = createCategoryScopeChips(target, {
-      onToggle: (key, nextTabs, nextBm) => {
-        if (st.busy) return;
-        st.tabsOn = nextTabs; st.bmOn = nextBm;
-        st.cat = { ...st.cat, appliesToTabs: nextTabs, appliesToBookmarks: nextBm, enabled: nextTabs || nextBm };
-        syncDisabled();
-        if (!st.isNew) options.onToggleScope?.(key, nextTabs, nextBm);
-      },
-    });
-    chips.addEventListener('click', (ev) => ev.stopPropagation());
-    hdr.scopeSlot.replaceChildren(chips);
-  };
+  const body = buildCardFormBody(
+    uid, bodyId, st.cat, st.activeColor, st.tabsOn, st.bmOn, canDelete, () => st.busy, applyColor,
+    (nextTabs, nextBm) => {
+      if (st.busy) return;
+      st.tabsOn = nextTabs; st.bmOn = nextBm;
+      st.cat = { ...st.cat, appliesToTabs: nextTabs, appliesToBookmarks: nextBm, enabled: nextTabs || nextBm };
+      syncDisabled();
+      if (!st.isNew) options.onToggleScope?.(st.cat.categoryKey, nextTabs, nextBm);
+    },
+  );
   const setExpanded = (next: boolean, notify = false): void => {
     st.expanded = next;
     rowEl.classList.toggle('is-expanded', st.expanded); rowEl.dataset.expanded = st.expanded ? 'true' : 'false';
@@ -441,16 +469,16 @@ export function buildCategoryAccordionCard(options: CategoryCardOptions): Catego
   body.cancelBtn.addEventListener('click', () => {
     if (st.busy) return;
     resetCardDraft(st, body, applyColor, setDomainErr);
-    renderDomainLists(st, displayName(), body, options);
+    syncDisabled();
     if (!isNew) setExpanded(false, false);
     syncHeader(); options.onCancel();
   });
 
-  mountScopes(st.cat); syncDisabled(); setExpanded(st.expanded, false);
+  syncDisabled(); setExpanded(st.expanded, false);
   return {
     rowEl,
     syncRules: (nextCat, nextRules) => { st.cat = nextCat; st.rules = nextRules; st.pinned = isNew ? st.pinned : getUnifiedPinnedDomains(nextCat, nextRules); st.learned = isNew ? [] : getCategoryLearnedRules(nextCat, nextRules); renderDomainLists(st, displayName(), body, options); },
-    syncScopes: (nextCat) => { st.cat = nextCat; st.tabsOn = isTabCategoryEnabled(nextCat); st.bmOn = isBookmarkCategoryEnabled(nextCat); mountScopes(nextCat); syncDisabled(); },
+    syncScopes: (nextCat) => { st.cat = nextCat; st.tabsOn = isTabCategoryEnabled(nextCat); st.bmOn = isBookmarkCategoryEnabled(nextCat); body.tabsSwitch.checked = st.tabsOn; body.bmSwitch.checked = st.bmOn; syncDisabled(); },
     focusName: () => { if (!st.expanded) setExpanded(true, false); body.nameInput.focus(); },
     setBusy: (nextBusy) => setCardBusyState(st, rowEl, body, nextBusy, syncDisabled),
   };
