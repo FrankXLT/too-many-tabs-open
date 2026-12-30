@@ -123,7 +123,7 @@ function renderBookmarksPanel(ctx: PanelCtx, data: PanelData): void {
     categories: data.taxonomy.categories, savedBundlesByCategory: data.savedBundlesByCategory,
     closedWindows: data.closedWindows, bookmarkRoots: data.bookmarkRoots, domainRules: data.domainRules?.rules ?? [],
     searchQuery: ctx.viewRouter.getMode() === 'bookmarks' ? ctx.viewRouter.getSearchQuery() : '', state: ctx.bookmarksViewState, callbacks: ctx.bmCb,
-    proposal: ctx.wave5.getActiveProposal(), proposalRenderer: ctx.wave5.renderProposalInto,
+    proposal: ctx.wave5.getActiveProposal(), proposalRenderer: ctx.wave5.renderProposalInto, bookmarkFolderColors: data.bookmarkFolderColors,
   });
 }
 
@@ -291,7 +291,7 @@ function buildBookmarksCallbacks(ctx: PanelCtx): BookmarksViewCallbacks {
     },
     onDismissClosedWindow: (snapshotId) => ctx.wave3.closedWindows.onDismissWindow(snapshotId),
     onToggleViewMode: (m) => ctx.wave5.onToggleViewMode(m),
-    onToggleToolbar: (r) => ctx.wave5.onToggleToolbar(r),
+    onToggleToolbar: (r) => ctx.wave5.onToggleToolbar(r), onSetFolderColor: (k, c) => ctx.wave5.onSetFolderColor(k, c),
   };
 }
 

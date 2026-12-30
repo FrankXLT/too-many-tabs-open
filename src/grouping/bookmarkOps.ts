@@ -3,7 +3,7 @@ import type {
   CategoryEntry, DomainRule, ExternalLinkDropResult, OpenBookmarksResult, ProtectedConfig,
   SavedBundleUndoBackup, UndoTabRecord, VirtualSubgroup, VirtualTabAssignment, VirtualTreeWindowState,
 } from '../models/types';
-import { consumeBookmarkItems, getBundleByFolderId } from '../bookmarks/bookmarkStore';
+import { consumeBookmarkItems, getBundleByFolderId, parseSavedBundleMeta } from '../bookmarks/bookmarkStore';
 import { getBookmarkFolderItems, getSingleBookmarkItem } from '../bookmarks/bookmarkTree';
 import { listDomainRules, matchDomainRuleSync } from '../storage/domainRuleStore';
 import {
@@ -185,7 +185,7 @@ interface BatchAsSubgroupParams<T extends { title: string; url: string }> {
   itemsToOpen: readonly T[];
   capped: boolean;
   skippedCount: number;
-  subgroupRawTitle: string;
+  subgroupRawTitle: string | null;
   undoLabel: string;
   resolveCategoryKey: (ctx: Awaited<ReturnType<typeof capturePreOpenState>>) => Promise<string>;
   buildBackup?: (ctx: Awaited<ReturnType<typeof capturePreOpenState>>, opened: Array<{ item: T; tabId: number }>) => SavedBundleUndoBackup | undefined;
@@ -202,8 +202,9 @@ async function runBatchAsSubgroupUnlocked<T extends { title: string; url: string
   const restoredBundleBackup = params.buildBackup?.(ctx, opened);
   const openedTabIds = opened.map((o) => o.tabId);
   const parentLabel = ctx.taxonomy.categories.find((c) => c.categoryKey === categoryKey)?.label;
+  const subgroupTitleInput = params.subgroupRawTitle === null ? null : (params.subgroupRawTitle.trim() || null);
   const { subgroupTitle } = await assignTabsAndSortWindow({
-    windowId: params.windowId, tabIds: openedTabIds, categoryKey, subgroupTitle: params.subgroupRawTitle,
+    windowId: params.windowId, tabIds: openedTabIds, categoryKey, subgroupTitle: subgroupTitleInput,
     assignedBy: 'bookmark', categoryOrder: ctx.taxonomy.categories.map((c) => c.categoryKey), protectedTabs: ctx.taxonomy.protectedTabs, parentLabel,
   });
   await pushUndoSnapshot({
@@ -256,10 +257,15 @@ async function openSavedBundleInternal(
     }
     const { itemsToOpen, capped, skippedCount } = prepareBookmarkBatch(targetItems);
     if (itemsToOpen.length === 0) throw new Error('Saved bookmark bundle has no valid http(s) bookmarks.');
+    const taxonomy = await getTaxonomy();
+    const parentLabel = taxonomy.categories.find((c) => c.categoryKey === params.categoryKey)?.label ?? params.categoryKey;
+    const isDirect = parseSavedBundleMeta(bundle.title, parentLabel).isDirectCategory
+      || (Boolean(bundle.categoryFolderTitle) && parseSavedBundleMeta(bundle.title, bundle.categoryFolderTitle!).isDirectCategory);
 
+    const subgroupRawTitle = isDirect ? null : bundle.title.replace(/\s*\(\d{4}-\d{2}-\d{2}(?:\s+#?\d+)?\)(?:\s*\(\d+\))?\s*$/, '');
     return runBatchAsSubgroupUnlocked({
-      windowId: params.windowId, itemsToOpen, capped, skippedCount, subgroupRawTitle: bundle.title,
-      undoLabel: `${clearAfterOpen ? 'Open & Clear' : 'Open'} ${bundle.title}`,
+      windowId: params.windowId, itemsToOpen, capped, skippedCount, subgroupRawTitle,
+      undoLabel: `${clearAfterOpen ? 'Open & Clear' : 'Open'} ${isDirect ? parentLabel : bundle.title}`,
       resolveCategoryKey: async () => params.categoryKey,
       buildBackup: clearAfterOpen ? (ctx, opened) => ({
         folderId: params.folderId, categoryKey: params.categoryKey,

@@ -451,7 +451,8 @@ export type BackgroundRequest =
   | { type: 'tmto:clearPendingCorrections' }
   | { type: 'tmto:resolveGraduation'; signatureKey: string; action: GraduationAction }
   | { type: 'tmto:addCustomChameleonHub'; hubHost: string }
-  | { type: 'tmto:removeCustomChameleonHub'; hubHost: string };
+  | { type: 'tmto:removeCustomChameleonHub'; hubHost: string }
+  | { type: 'tmto:setBookmarkFolderColor'; pathKey: string; color: TabGroupColor | null };
 
 /** Standard response envelope returned by the background service worker. */
 export type BackgroundResponse<T = unknown> =

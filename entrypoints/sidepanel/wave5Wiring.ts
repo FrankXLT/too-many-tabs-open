@@ -5,8 +5,8 @@
 import {
   DEFAULT_REORG_SCOPE, type ActiveRunState, type BackgroundRequest, type BackgroundResponse,
   type BookmarkReorgMode, type BookmarkReorgScopeOptions, type BookmarksViewMode, type CategoryEntry,
-  type ReorgAcceptResult, type ReorgProgressPhase, type ReorgProposal, type ToolbarSliceRequest,
-  type ToolbarSliceResult,
+  type ReorgAcceptResult, type ReorgProgressPhase, type ReorgProposal, type TabGroupColor,
+  type ToolbarSliceRequest, type ToolbarSliceResult,
 } from '../../src/models/types';
 import { createCaretDownIcon } from '../../src/ui/icons';
 import type { BookmarksViewState } from './bookmarksView';
@@ -48,6 +48,7 @@ export interface Wave5Controller {
   renderProposalInto: (container: HTMLElement, proposal: ReorgProposal, categories: readonly CategoryEntry[]) => void;
   onToggleViewMode: (mode: BookmarksViewMode) => void;
   onToggleToolbar: (req: ToolbarSliceRequest) => void;
+  onSetFolderColor: (pathKey: string, color: TabGroupColor | null) => void;
   renderChrome: () => void;
   dispose: () => void;
 }
@@ -260,6 +261,15 @@ export function createWave5Controller(host: Wave5Host): Wave5Controller {
         if (!res.ok) { host.onToast(res.error, false); return; }
         await host.onRefresh();
         if (!ctx.disposed && res.data.affectedCount > 0 && res.data.undoLabel) host.onToast(res.data.undoLabel, true);
+      });
+    },
+    onSetFolderColor: (pathKey, color) => {
+      void sendBg<Record<string, TabGroupColor>>({ type: 'tmto:setBookmarkFolderColor', pathKey, color }).then(async (res) => {
+        if (ctx.disposed) return;
+        if (!res.ok) { host.onToast(res.error, false); return; }
+        await host.onRefresh();
+      }).catch((err: unknown) => {
+        if (!ctx.disposed) host.onToast(err instanceof Error ? err.message : 'Failed to set folder color.', false);
       });
     },
     renderChrome: ctx.renderChrome,

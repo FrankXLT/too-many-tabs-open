@@ -2,7 +2,7 @@ import type {
   ActiveRunState, ActivityEntry, BackgroundRequest, BackgroundResponse, CategoryEntry,
   ChromeBookmarkRoot, ClosedWindowSnapshot, CrossSourceCategoryMatches, DeviceInfo,
   DomainRulesSummary, ModelCache, PanelTabItem, Preferences, SavedBookmarkBundle,
-  SecretsStore, TaxonomyEnvelope, VirtualTreeState,
+  SecretsStore, TabGroupColor, TaxonomyEnvelope, VirtualTreeState,
 } from '../../src/models/types';
 import type { Wave6SettingsSnapshot } from '../../src/models/wave6Types';
 import { listSavedBundles } from '../../src/bookmarks/bookmarkStore';
@@ -13,6 +13,7 @@ import { hasNonMobileNativeGroups } from '../../src/grouping/mobileGroupBridge';
 import { getActiveRun, getActivityLog } from '../../src/storage/activityLog';
 import { getWave6SettingsSnapshot } from '../../src/storage/correctionTracker';
 import { getDomainRulesSummary } from '../../src/storage/domainRuleStore';
+import { getBookmarkFolderColors } from '../../src/storage/folderColorStore';
 import {
   ensureDeviceInfo, getModelCache, getPreferences, getSecrets, getTaxonomy, peekUndoStack,
 } from '../../src/storage/localStore';
@@ -46,6 +47,7 @@ export interface PanelData {
   closedWindows: ClosedWindowSnapshot[];
   pinnedDomains: Map<string, string>;
   activeWindowMobileGroups: Record<string, number>;
+  bookmarkFolderColors: Record<string, TabGroupColor>;
   wave6: Wave6SettingsSnapshot | null;
 }
 
@@ -222,10 +224,11 @@ export async function loadPanelData(): Promise<PanelData> {
     getVirtualTree(), peekUndoStack(), getActiveRun(), getActivityLog(),
     listRecentlyClosedWindows().catch(() => []),
   ]);
-  const [remoteSnapshots, savedBundlesByCategory, bookmarkRoots, domainRules, wave6] = await Promise.all([
+  const [remoteSnapshots, savedBundlesByCategory, bookmarkRoots, domainRules, bookmarkFolderColors, wave6] = await Promise.all([
     readAllDeviceSnapshots(device.deviceId), listSavedBundles(taxonomy.categories),
     listChromeBookmarkRootsExcludingSaved().catch(() => []),
     getDomainRulesSummary(taxonomy).catch(() => null),
+    getBookmarkFolderColors().catch(() => ({})),
     getWave6SettingsSnapshot(taxonomy).catch(() => null),
   ]);
   const { currentTabs, openCounts } = buildCurrentTabItems(allTabs, currentWindowId, taxonomy, tree);
@@ -246,6 +249,7 @@ export async function loadPanelData(): Promise<PanelData> {
     activeRun, activityLog, remoteDeviceCount: remoteSnapshots.length,
     domainRules, closedWindows, pinnedDomains: buildPinnedDomainsMap(domainRules),
     activeWindowMobileGroups: { ...(activeWinState?.mobileGroups ?? {}) },
+    bookmarkFolderColors,
     wave6,
   };
 }

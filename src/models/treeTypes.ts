@@ -113,6 +113,10 @@ export interface SavedBookmarkBundle {
   title: string;
   createdAt: number;
   items: SavedBookmarkItem[];
+  /** True when the bundle holds direct Category tabs saved without a real Intent Subgroup. */
+  isDirectCategory?: boolean;
+  /** Parsed YYYY-MM-DD date string when saved from a direct Category bundle. */
+  savedDate?: string;
 }
 
 /** Redacted, compact tab record stored per device in `chrome.storage.sync`. */

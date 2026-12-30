@@ -13,6 +13,7 @@ import {
   recordDomainLearn, removeDomainRule, syncDomainRulesToCloud,
 } from '../storage/domainRuleStore';
 import { isPlainObject } from '../storage/envelope';
+import { pullFolderColorsFromCloud, syncFolderColorsToCloud } from '../storage/folderColorStore';
 import { commitVerifiedModelsIfKeyMatches, getSecrets, getTaxonomy, peekUndoStack } from '../storage/localStore';
 import { clearSessionDragLock, setSessionDragLock } from '../storage/provenanceTracker';
 import { flushDeviceSnapshot, pullTaxonomyFromCloud, syncTaxonomyToCloud } from '../storage/syncStore';
@@ -196,6 +197,10 @@ async function executeSyncNow(): Promise<BackgroundResponse<unknown>> {
       const rulePush = await syncDomainRulesToCloud();
       rulesSynced = rulePush.ruleCount;
     } catch { /* best-effort domain rules sync */ }
+    try {
+      const pull = await pullFolderColorsFromCloud();
+      if (!pull.incompatibleSchema) await syncFolderColorsToCloud();
+    } catch { /* best-effort folder colors sync */ }
     const [allTabs, tree] = await Promise.all([chrome.tabs.query({}), getVirtualTree()]);
     const snap = await flushDeviceSnapshot(allTabs, tree);
     await safeLog(`Cloud sync complete: ${snap.tabCount} open tab(s) synced.`, 'success');

@@ -198,8 +198,8 @@ describe('renderBookmarksView Wave 5 contracts', () => {
   const findFolderRow = (root: DomNode, folderId: string): DomNode | undefined =>
     root.querySelectorAll('.bm-folder-row').find((row) => row.dataset.folderId === folderId);
 
-  const findBookmarksSection = (root: DomNode): DomNode | undefined =>
-    root.querySelectorAll('.bm-section').find((s) => s.dataset.section === 'bookmarks');
+  const findSection = (root: DomNode, key: string): DomNode | undefined =>
+    root.querySelectorAll('.bm-section').find((s) => s.dataset.section === key);
 
   const renderWith = (
     container: DomNode,
@@ -215,32 +215,28 @@ describe('renderBookmarksView Wave 5 contracts', () => {
     return { state, callbacks };
   };
 
-  it('defaults to unified viewMode with Unified | Roots toggle inside .bm-section-header and switches to physical roots', () => {
+  it('renders 4 split sections without Unified | Roots toggle and uses sec: folder IDs', () => {
     const container = new DomNode('DIV');
     const { state, callbacks } = renderWith(container, { savedBundlesByCategory: makeBundles() });
-    expect(state.viewMode).toBe('unified');
+    expect(state.mobileSectionCollapsed).toBe(true);
 
-    const header = findBookmarksSection(container)?.querySelector('.bm-section-header');
-    const toggleBtns = header?.querySelectorAll('.bm-view-toggle-btn') ?? [];
-    expect(toggleBtns.map((b) => [b.textContent, b.dataset.viewMode, b.getAttribute('aria-pressed')])).toEqual([
-      ['Unified', 'unified', 'true'],
-      ['Roots', 'roots', 'false'],
+    expect(container.querySelectorAll('.bm-section').map((s) => s.dataset.section)).toEqual([
+      'saved', 'bookmarks-bar', 'other', 'mobile',
     ]);
+    expect(container.querySelectorAll('.bm-view-toggle-btn')).toHaveLength(0);
+    expect(callbacks.onToggleViewMode).not.toHaveBeenCalled();
 
     expect(findFolderRow(container, '1')).toBeUndefined();
     expect(findFolderRow(container, '2')).toBeUndefined();
-    const mobileUnified = findFolderRow(container, 'unified:mobile:mobile%20bookmarks');
-    expect(mobileUnified?.dataset.systemRoot).toBe('true');
-    expect(mobileUnified?.querySelector('.bm-folder-actions')).toBeNull();
-    expect(mobileUnified?.querySelector('.bm-toolbar-btn')).toBeNull();
-    expect(mobileUnified?.querySelector('.bm-count-badge')?.textContent).toBe('1');
+    expect(findFolderRow(container, '3')).toBeUndefined();
+    expect(findSection(container, 'mobile')?.querySelectorAll('.bm-toolbar-btn')).toHaveLength(0);
 
-    const containerOnly = findFolderRow(container, 'unified:container%20only');
+    const containerOnly = findFolderRow(container, 'sec:bar:f-wrap');
     expect(containerOnly?.dataset.systemRoot).toBeUndefined();
     expect(containerOnly?.querySelector('.bm-folder-actions')).toBeNull();
     expect(containerOnly?.querySelector('.bm-count-badge')?.textContent).toBe('2');
 
-    const weekend = findFolderRow(container, 'unified:container%20only/weekend%20reading');
+    const weekend = findFolderRow(container, 'sec:bar:f-weekend');
     expect(weekend?.querySelectorAll('.bm-chip-btn').map((b) => b.textContent)).toEqual(['Subgroup', 'Open in', 'Auto-Sort']);
 
     const slashContainer = new DomNode('DIV');
@@ -280,30 +276,11 @@ describe('renderBookmarksView Wave 5 contracts', () => {
         ],
       }],
     });
-    const slashRow = findFolderRow(slashContainer, 'unified:a%2Fb');
-    const nestedRow = findFolderRow(slashContainer, 'unified:a/b');
+    const slashRow = findFolderRow(slashContainer, 'sec:bar:f-slash');
+    const nestedRow = findFolderRow(slashContainer, 'sec:bar:f-b');
     expect(slashRow).toBeDefined();
     expect(nestedRow).toBeDefined();
     expect(slashRow?.dataset.folderId).not.toBe(nestedRow?.dataset.folderId);
-
-    toggleBtns[1]?.click();
-    expect(state.viewMode).toBe('roots');
-    expect(callbacks.onToggleViewMode).toHaveBeenCalledWith('roots');
-
-    const updatedBtns = findBookmarksSection(container)?.querySelectorAll('.bm-view-toggle-btn') ?? [];
-    expect(updatedBtns.map((b) => [b.dataset.viewMode, b.getAttribute('aria-pressed')])).toEqual([
-      ['unified', 'false'],
-      ['roots', 'true'],
-    ]);
-
-    for (const rootId of ['1', '3', '2']) {
-      const row = findFolderRow(container, rootId);
-      expect(row).toBeDefined();
-      expect(row?.dataset.systemRoot).toBe('true');
-      expect(row?.querySelector('.bm-folder-actions')).toBeNull();
-      expect(row?.querySelector('.bm-toolbar-btn')).toBeNull();
-      expect(row?.querySelector('.bm-count-badge')).not.toBeNull();
-    }
   });
 
   it('renders category dot slots with exact data-group-color, tooltip, and zero visible text at rest while skipping unpinned rules', () => {
@@ -343,10 +320,11 @@ describe('renderBookmarksView Wave 5 contracts', () => {
     const container = new DomNode('DIV');
     renderWith(container);
 
-    expect(findFolderRow(container, 'unified:container%20only/weekend%20reading')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('full');
-    expect(findFolderRow(container, 'unified:mixed%20folder')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('partial');
-    expect(findFolderRow(container, 'unified:other%20only')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('none');
-    expect(findFolderRow(container, 'unified:mobile:mobile%20bookmarks')?.querySelector('.bm-toolbar-btn')).toBeNull();
+    expect(findFolderRow(container, 'sec:bar:f-weekend')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('full');
+    expect(findFolderRow(container, 'sec:bar:f-mix-bar')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('full');
+    expect(findFolderRow(container, 'sec:other:f-mix-other')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('partial');
+    expect(findFolderRow(container, 'sec:other:f-other-only')?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('none');
+    expect(findSection(container, 'mobile')?.querySelectorAll('.bm-toolbar-btn')).toHaveLength(0);
 
     const leafRows = container.querySelectorAll('.bm-leaf-row');
     expect(leafRows.length).toBeGreaterThanOrEqual(8);
@@ -392,9 +370,7 @@ describe('renderBookmarksView Wave 5 contracts', () => {
         }],
       }],
     });
-    const mobileSubFolder = mobileSubContainer
-      .querySelectorAll('.bm-folder-row')
-      .find((r) => r.dataset.folderId !== 'unified:mobile:mobile%20bookmarks');
+    const mobileSubFolder = findFolderRow(mobileSubContainer, 'sec:mobile:m-sub');
     expect(mobileSubFolder).toBeDefined();
     expect(mobileSubFolder?.querySelector('.bm-toolbar-btn')).toBeNull();
     expect(mobileSubContainer.querySelectorAll('.bm-toolbar-btn')).toHaveLength(0);
@@ -414,7 +390,7 @@ describe('renderBookmarksView Wave 5 contracts', () => {
     const container = new DomNode('DIV');
     const { callbacks } = renderWith(container);
 
-    findFolderRow(container, 'unified:container%20only/weekend%20reading')?.querySelector('.bm-toolbar-btn')?.click();
+    findFolderRow(container, 'sec:bar:f-weekend')?.querySelector('.bm-toolbar-btn')?.click();
     expect(callbacks.onToggleToolbar).toHaveBeenNthCalledWith(1, {
       targetKind: 'folder',
       barBookmarkIds: ['b-docs', 'b-mail'],
@@ -426,7 +402,7 @@ describe('renderBookmarksView Wave 5 contracts', () => {
       promote: false,
     });
 
-    findFolderRow(container, 'unified:mixed%20folder')?.querySelector('.bm-toolbar-btn')?.click();
+    findFolderRow(container, 'sec:other:f-mix-other')?.querySelector('.bm-toolbar-btn')?.click();
     expect(callbacks.onToggleToolbar).toHaveBeenNthCalledWith(2, {
       targetKind: 'folder',
       barBookmarkIds: ['b-mix-1'],
@@ -447,37 +423,35 @@ describe('renderBookmarksView Wave 5 contracts', () => {
     });
   });
 
-  it('clears expandedPickerFolderId targeting a system root and expands picker on user folders', () => {
+  it('clears expandedPickerFolderId targeting non-actionable folders and expands picker on user folders', () => {
     const container = new DomNode('DIV');
     const state = createBookmarksViewState();
-    state.expandedPickerFolderId = 'unified:mobile:mobile%20bookmarks';
+    state.expandedPickerFolderId = 'sec:bar:f-wrap';
     renderWith(container, { state });
 
     expect(state.expandedPickerFolderId).toBeNull();
     expect(container.querySelector('.bm-cat-picker')).toBeNull();
-    expect(findFolderRow(container, 'unified:mobile:mobile%20bookmarks')?.dataset.pickerOpen).toBe('false');
+    expect(findFolderRow(container, 'sec:bar:f-wrap')?.dataset.pickerOpen).toBe('false');
 
-    const weekend = findFolderRow(container, 'unified:container%20only/weekend%20reading');
+    const weekend = findFolderRow(container, 'sec:bar:f-weekend');
     weekend?.querySelector('.bm-chip-open-in')?.click();
-    expect(state.expandedPickerFolderId).toBe('unified:container%20only/weekend%20reading');
-    expect(findFolderRow(container, 'unified:container%20only/weekend%20reading')?.dataset.pickerOpen).toBe('true');
+    expect(state.expandedPickerFolderId).toBe('sec:bar:f-weekend');
+    expect(findFolderRow(container, 'sec:bar:f-weekend')?.dataset.pickerOpen).toBe('true');
     const pickerChips = container.querySelectorAll('.bm-cat-pick-chip').map((c) => c.textContent);
     expect(pickerChips).toHaveLength(DEFAULT_CATEGORIES.filter((c) => c.enabled).length);
   });
 
-  it('keeps system roots clean during search and renders active proposal via proposalRenderer', () => {
+  it('keeps section headers clean during search and renders active proposal via proposalRenderer', () => {
     const container = new DomNode('DIV');
     const state = createBookmarksViewState();
-    state.viewMode = 'roots';
     renderWith(container, { state, searchQuery: 'github' });
 
-    for (const rootId of ['1', '3']) {
-      const row = findFolderRow(container, rootId);
-      expect(row?.dataset.systemRoot).toBe('true');
-      expect(row?.querySelector('.bm-folder-actions')).toBeNull();
-      expect(row?.querySelector('.bm-toolbar-btn')).toBeNull();
+    for (const secKey of ['saved', 'bookmarks-bar', 'other', 'mobile']) {
+      const header = findSection(container, secKey)?.querySelector('.bm-section-header');
+      expect(header?.querySelector('.bm-folder-actions')).toBeNull();
+      expect(header?.querySelector('.bm-toolbar-btn')).toBeNull();
     }
-    const weekend = findFolderRow(container, 'f-weekend');
+    const weekend = findFolderRow(container, 'sec:bar:f-weekend');
     expect(weekend?.querySelectorAll('.bm-chip-btn').map((b) => b.textContent)).toEqual(['Subgroup', 'Open in', 'Auto-Sort']);
     expect(weekend?.querySelector('.bm-toolbar-btn')?.dataset.toolbar).toBe('full');
 

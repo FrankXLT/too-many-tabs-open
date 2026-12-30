@@ -9,7 +9,7 @@ import { extractUrlSignals, isGroupableUrl, slugifyCategoryKey } from '../utils/
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
 import { buildTetheredLocalIntentClusters, isQuarantinedFromDomainCluster } from '../ai/intentHintBuilder';
 import { buildFourSignalTabs, validateGroupPlan, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
-import { consumeBookmarkItems, getBookmarkItemById, getBundleByFolderId } from '../bookmarks/bookmarkStore';
+import { consumeBookmarkItems, getBookmarkItemById, getBundleByFolderId, parseSavedBundleMeta } from '../bookmarks/bookmarkStore';
 import { acquireMutationLock, generateUuid, getModelCache, getProvenance, getSecrets, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
 import { cloneVirtualTree, ensureWindowState, markExpectLooseTab, mutateVirtualTree, normalizeSubgroupTitle, pruneEmptySubgroups, reconcileTreeWithTabs } from '../storage/virtualTreeStore';
 import { readCustomHubsSafe } from '../storage/domainRuleStore';
@@ -19,7 +19,6 @@ import { isTabProtected } from './groupExecutor';
 import { sortWindowTabsContiguously } from './undoReopen';
 
 const LOCK_BUSY_MSG = 'Another tab operation is already in progress. Try again in a moment.';
-const DATE_SUFFIX_RE = /\s*\(\d{4}-\d{2}-\d{2}\)\s*$/;
 const toUndoRecords = (tabs: readonly chrome.tabs.Tab[]): UndoTabRecord[] =>
   tabs.filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === 'number')
     .map((t) => ({ windowId: t.windowId, tabId: t.id, index: t.index, groupId: typeof t.groupId === 'number' ? t.groupId : -1, title: null, color: null, collapsed: false }));
@@ -462,13 +461,16 @@ export async function restoreAndClearBookmarkBundle(folderId: string, windowId: 
   const selected = selectedBookmarkIds && selectedBookmarkIds.length > 0 ? new Set(selectedBookmarkIds) : null;
   const opened = await createGroupableTabs(selected ? bundle.items.filter((i) => selected.has(i.bookmarkId)) : bundle.items, windowId);
   if (opened.length === 0) return { openedCount: 0, createdSubgroupTitle: null, clearedFolder: false };
-  const subTitle = normalizeSubgroupTitle(bundle.title.replace(DATE_SUFFIX_RE, '').trim() || bundle.title);
+  const catLabel = (await getTaxonomy()).categories.find((c) => c.categoryKey === categoryKey)?.label ?? categoryKey;
+  const isDirect = parseSavedBundleMeta(bundle.title, catLabel).isDirectCategory
+    || (Boolean(bundle.categoryFolderTitle) && parseSavedBundleMeta(bundle.title, bundle.categoryFolderTitle!).isDirectCategory);
+  const subTitle = isDirect ? '' : normalizeSubgroupTitle(bundle.title.replace(/\s*\(\d{4}-\d{2}-\d{2}(?:\s+#?\d+)?\)(?:\s*\(\d+\))?\s*$/, ''), catLabel);
   let createdSubgroupTitle: string | null = null;
   let clearedFolder = false;
   const assignItems: Array<{ tabId: number; subgroupId: string | null }> = [];
   await assignOpenedTabsAndSort(windowId, assignItems, categoryKey, 'bookmark', (win, nowIso) => {
     let subgroupId: string | null = null;
-    if (opened.length >= 2 && subTitle.length >= GROUP_TITLE_MIN_LEN) { const res = findOrCreateSubgroup(win, categoryKey, subTitle, 'bookmark', nowIso); subgroupId = res.subgroupId; createdSubgroupTitle = res.title; }
+    if (!isDirect && opened.length >= 2 && subTitle.length >= GROUP_TITLE_MIN_LEN) { const res = findOrCreateSubgroup(win, categoryKey, subTitle, 'bookmark', nowIso); subgroupId = res.subgroupId; createdSubgroupTitle = res.title; }
     opened.forEach(({ tabId }) => assignItems.push({ tabId, subgroupId }));
   }, async () => { clearedFolder = await consumeBookmarkItems(folderId, opened.map(({ item }) => item.bookmarkId), true); });
   return { openedCount: opened.length, createdSubgroupTitle, clearedFolder };

@@ -3,13 +3,15 @@ import {
   consumeBookmarkItems,
   ensureSavedCategoryFolder,
   findOtherBookmarksRootId,
+  getBundleByFolderId,
   listSavedBundles,
+  parseSavedBundleMeta,
   removeBookmarkFolders,
   restoreBundleItemsToFolder,
   saveCategoryWithSubgroups,
   saveTabsAsBundle,
 } from '../src/bookmarks/bookmarkStore';
-import { BOOKMARK_SAVED_ROOT_NAME } from '../src/config/constants';
+import { BOOKMARK_SAVED_ROOT_NAME, GROUP_TITLE_MAX_LEN } from '../src/config/constants';
 import type { CategoryEntry, VirtualSubgroup } from '../src/models/types';
 
 type BookmarkNode = chrome.bookmarks.BookmarkTreeNode;
@@ -319,5 +321,126 @@ describe('bookmarkStore', () => {
       restoredCount: 1,
       failedTabs: [{ title: 'Fail', url: 'https://example.com/fail' }],
     });
+  });
+
+  it('parseSavedBundleMeta handles exact, dated, sequenced, normalized, and truncated direct labels while rejecting invalid/subgroups', () => {
+    expect(parseSavedBundleMeta('Work & Docs', 'Work & Docs')).toEqual({ isDirectCategory: true, savedDate: null, sequence: null });
+    expect(parseSavedBundleMeta('Work & Docs (2026-12-29)', 'Work & Docs')).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: null });
+    expect(parseSavedBundleMeta('Work & Docs (2026-12-29 #2)', 'Work & Docs')).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: 2 });
+    expect(parseSavedBundleMeta('Work & Docs (2026-12-29 3)', 'Work & Docs')).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: 3 });
+    expect(parseSavedBundleMeta('Work & Docs (2026-12-29) (2)', 'Work & Docs')).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: 2 });
+    expect(parseSavedBundleMeta('Work & Docs (2026-12-29 #2) (3)', 'Work & Docs')).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: 3 });
+    expect(parseSavedBundleMeta('  WORK  &   docs  ( 2026-12-29  # 2 ) ', ' work & docs ')).toEqual({
+      isDirectCategory: true,
+      savedDate: '2026-12-29',
+      sequence: 2,
+    });
+
+    const longCat = 'Very Long Category Label Exceeding Limit';
+    const datedHead = longCat.slice(0, GROUP_TITLE_MAX_LEN - ' (2026-12-29)'.length).trimEnd();
+    const seqHead = longCat.slice(0, GROUP_TITLE_MAX_LEN - ' (2026-12-29 #2)'.length).trimEnd();
+    expect(`${datedHead} (2026-12-29)`.length).toBeLessThanOrEqual(GROUP_TITLE_MAX_LEN);
+    expect(parseSavedBundleMeta(`${datedHead} (2026-12-29)`, longCat)).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: null });
+    expect(parseSavedBundleMeta(`${datedHead} (2026-12-29) (2)`, longCat)).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: 2 });
+    expect(parseSavedBundleMeta(`${seqHead} (2026-12-29 #2)`, longCat)).toEqual({ isDirectCategory: true, savedDate: '2026-12-29', sequence: 2 });
+
+    const nonDirect = { isDirectCategory: false, savedDate: null, sequence: null };
+    for (const bad of ['Work (2026-00-15)', 'Work (2026-13-15)', 'Work (2026-12-00)', 'Work (2026-12-32)', 'Work (2026-12-29 #0)']) {
+      expect(parseSavedBundleMeta(bad, 'Work')).toEqual(nonDirect);
+    }
+    expect(parseSavedBundleMeta('Paperless & Google Drive', 'Productivity')).toEqual(nonDirect);
+    expect(parseSavedBundleMeta('Productivity Notes (2026-12-29)', 'Productivity')).toEqual(nonDirect);
+    expect(parseSavedBundleMeta('Keyboards', 'Shopping')).toEqual(nonDirect);
+  });
+
+  it('listSavedBundles populates isDirectCategory and savedDate cleanly vs real Intent Subgroups', async () => {
+    const prod = makeCategory('productivity', 'Productivity');
+    const shop = makeCategory('shopping', 'Shopping');
+    await saveTabsAsBundle({ categoryLabel: 'Productivity', bundleTitle: 'Productivity (2026-12-28)', tabs: [{ title: 'A', url: 'https://a.example' }] });
+    await saveTabsAsBundle({ categoryLabel: 'Productivity', bundleTitle: 'Productivity (2026-12-29 #2)', tabs: [{ title: 'B', url: 'https://b.example' }] });
+    await saveTabsAsBundle({ categoryLabel: 'Productivity', bundleTitle: 'Productivity', tabs: [{ title: 'C', url: 'https://c.example' }] });
+    await saveTabsAsBundle({ categoryLabel: 'Productivity', bundleTitle: 'Paperless & Google Drive', tabs: [{ title: 'D', url: 'https://d.example' }] });
+    await saveTabsAsBundle({ categoryLabel: 'Productivity', bundleTitle: 'Productivity Notes (2026-12-29)', tabs: [{ title: 'E', url: 'https://e.example' }] });
+    await saveTabsAsBundle({ categoryLabel: 'Shopping', bundleTitle: 'Keyboards', tabs: [{ title: 'F', url: 'https://f.example' }] });
+
+    const listed = await listSavedBundles([prod, shop]);
+    const byTitle = new Map((listed.productivity ?? []).map((b) => [b.title, b]));
+    expect(byTitle.get('Productivity (2026-12-28)')).toMatchObject({ isDirectCategory: true, savedDate: '2026-12-28' });
+    expect(byTitle.get('Productivity (2026-12-29 #2)')).toMatchObject({ isDirectCategory: true, savedDate: '2026-12-29' });
+    expect(byTitle.get('Productivity')).toMatchObject({ isDirectCategory: true });
+    expect(byTitle.get('Productivity')?.savedDate).toBeUndefined();
+    expect(byTitle.get('Paperless & Google Drive')).toMatchObject({ isDirectCategory: false });
+    expect(byTitle.get('Paperless & Google Drive')?.savedDate).toBeUndefined();
+    expect(byTitle.get('Productivity Notes (2026-12-29)')).toMatchObject({ isDirectCategory: false });
+    expect(byTitle.get('Productivity Notes (2026-12-29)')?.savedDate).toBeUndefined();
+    expect(listed.shopping?.[0]).toMatchObject({ title: 'Keyboards', isDirectCategory: false });
+    expect(listed.shopping?.[0]?.savedDate).toBeUndefined();
+  });
+
+  it('getBundleByFolderId populates categoryFolderTitle under TMTO Saved/<Category>/<Bundle> and omits it for TMTO Saved or root parents', async () => {
+    const nested = await saveTabsAsBundle({
+      categoryLabel: 'Work',
+      bundleTitle: 'Sprint',
+      tabs: [{ title: 'Docs', url: 'https://docs.example.com' }],
+    });
+    const nestedInfo = await getBundleByFolderId(nested.folderId);
+    expect(nestedInfo).toMatchObject({ title: 'Sprint', categoryFolderTitle: 'Work' });
+    expect(nestedInfo?.items.map((i) => i.title)).toEqual(['Docs']);
+
+    const savedRoot = (await mockEnv.api.getChildren('2')).find((n) => n.title === BOOKMARK_SAVED_ROOT_NAME)!;
+    const directUnderSaved = await mockEnv.api.create({ parentId: savedRoot.id, title: 'Direct Under Saved' });
+    await mockEnv.api.create({ parentId: directUnderSaved.id, title: 'Item', url: 'https://direct.example.com' });
+    const directInfo = await getBundleByFolderId(directUnderSaved.id);
+    expect(directInfo).toEqual({
+      title: 'Direct Under Saved',
+      items: [{ bookmarkId: expect.any(String), title: 'Item', url: 'https://direct.example.com' }],
+    });
+    expect('categoryFolderTitle' in directInfo!).toBe(false);
+
+    mockEnv.resetTree([
+      folder('1', 'Bookmarks Bar', 'bookmarks-bar'),
+      {
+        id: '2',
+        parentId: '0',
+        title: 'Other Bookmarks',
+        folderType: 'other',
+        syncing: false,
+        children: [
+          {
+            id: '20',
+            parentId: '2',
+            title: BOOKMARK_SAVED_ROOT_NAME,
+            syncing: false,
+            children: [
+              {
+                id: '21',
+                parentId: '20',
+                title: 'Root Flagged Parent',
+                folderType: 'other',
+                syncing: false,
+                children: [
+                  {
+                    id: '22',
+                    parentId: '21',
+                    title: 'Bundle Under Root Node',
+                    syncing: false,
+                    children: [{ id: '23', parentId: '22', title: 'Leaf', url: 'https://leaf.example.com', syncing: false }],
+                  },
+                ],
+              },
+            ],
+          },
+          { id: '30', parentId: '2', title: 'Outside Root Child', syncing: false, children: [] },
+        ],
+      },
+    ]);
+
+    const underRootFlagged = await getBundleByFolderId('22');
+    expect(underRootFlagged).toEqual({
+      title: 'Bundle Under Root Node',
+      items: [{ bookmarkId: '23', title: 'Leaf', url: 'https://leaf.example.com' }],
+    });
+    expect('categoryFolderTitle' in underRootFlagged!).toBe(false);
+    expect(await getBundleByFolderId('30')).toBeNull();
   });
 });

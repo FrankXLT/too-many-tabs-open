@@ -12,6 +12,11 @@ import { GeminiError, redactSecret } from '../ai/geminiAdapter';
 import { setBookmarkToolbarState } from '../bookmarks/toolbarSliceOps';
 import { appendActivity } from '../storage/activityLog';
 import { isPlainObject } from '../storage/envelope';
+import {
+  isValidFolderColorInput,
+  isValidFolderColorPathKey,
+  setBookmarkFolderColor,
+} from '../storage/folderColorStore';
 import { getSecrets } from '../storage/localStore';
 import { acceptBookmarkReorganization } from './bookmarkReorgExecutor';
 import { previewBookmarkReorganization, tweakBookmarkReorganization } from './bookmarkReorgPlanner';
@@ -196,6 +201,19 @@ export async function handleWave5Message(
     return runReorgOp(deps, async () => ({
       ok: true,
       data: await acceptBookmarkReorganization(proposal),
+    }));
+  }
+  if (type === 'tmto:setBookmarkFolderColor') {
+    const { pathKey, color } = message;
+    if (!isValidFolderColorPathKey(pathKey) || (color !== null && typeof color !== 'string')) {
+      return invalidReq('Invalid setBookmarkFolderColor parameters.');
+    }
+    if (!isValidFolderColorInput(color)) {
+      return invalidReq('Invalid bookmark folder color.');
+    }
+    return runSafeOp(async () => ({
+      ok: true,
+      data: await setBookmarkFolderColor(pathKey, color),
     }));
   }
   return null;

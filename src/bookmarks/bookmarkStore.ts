@@ -272,6 +272,34 @@ export async function removeBookmarkFolders(folderIds: string[]): Promise<void> 
   }
 }
 
+export interface ParsedSavedBundleMeta { isDirectCategory: boolean; savedDate: string | null; sequence: number | null; }
+const NON_DIRECT_META: ParsedSavedBundleMeta = { isDirectCategory: false, savedDate: null, sequence: null };
+const DIRECT_META_RE = /^(.+?)\s+(\(\s*(\d{4}-\d{2}-\d{2})(?:\s+(?:#\s*)?(\d+))?\s*\)(?:\s*\(\s*(\d+)\s*\))?)$/;
+
+/** Validates a `YYYY-MM-DD` calendar date using UTC round-trip verification. */
+export function isValidCalendarDate(isoDate: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return false;
+  const year = Number(isoDate.slice(0, 4));
+  const month = Number(isoDate.slice(5, 7));
+  const day = Number(isoDate.slice(8, 10));
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+/** Parses whether a bundle title represents direct Category tabs (with optional date/sequence). */
+export function parseSavedBundleMeta(bundleTitle: string, categoryLabel: string): ParsedSavedBundleMeta {
+  const [normCat, normTitle] = [normalizeFolderTitle(categoryLabel, '').toLowerCase(), normalizeFolderTitle(bundleTitle, '').toLowerCase()];
+  if (!normCat || !normTitle) return NON_DIRECT_META;
+  if (normTitle === normCat) return { isDirectCategory: true, savedDate: null, sequence: null };
+  const [, rawPrefix, suffixBody, savedDate, innerRaw, outerRaw] = normTitle.match(DIRECT_META_RE) ?? [];
+  if (!rawPrefix || !suffixBody || !savedDate) return NON_DIRECT_META;
+  const [innerSeq, outerSeq] = [innerRaw !== undefined ? Number(innerRaw) : null, outerRaw !== undefined ? Number(outerRaw) : null];
+  if (!isValidCalendarDate(savedDate) || (innerSeq !== null && innerSeq < 1) || (outerSeq !== null && outerSeq < 1)) return NON_DIRECT_META;
+  const [fullSuffix, dateSuffix] = [` ${suffixBody}`, ` (${savedDate})`];
+  const matches = rawPrefix === normCat || truncateWithSuffix(normCat, fullSuffix, GROUP_TITLE_MAX_LEN) === `${rawPrefix}${fullSuffix}` || truncateWithSuffix(normCat, dateSuffix, GROUP_TITLE_MAX_LEN) === `${rawPrefix}${dateSuffix}`;
+  return matches ? { isDirectCategory: true, savedDate, sequence: outerSeq ?? innerSeq } : NON_DIRECT_META;
+}
+
 /** Lists non-empty saved bookmark bundles under `TMTO Saved`, keyed by `categoryKey`. */
 export async function listSavedBundles(
   categories: readonly CategoryEntry[],
@@ -306,6 +334,8 @@ export async function listSavedBundles(
     for (const bundleFolder of bundleFolders) {
       const items = toSavedBookmarkItems(await api.getChildren(bundleFolder.id));
       if (items.length === 0) continue;
+      const primaryMeta = parseSavedBundleMeta(bundleFolder.title, categoryLabel);
+      const meta = primaryMeta.isDirectCategory ? primaryMeta : parseSavedBundleMeta(bundleFolder.title, catFolder.title);
       (bundlesByKey[categoryKey] ??= []).push({
         folderId: bundleFolder.id,
         categoryKey,
@@ -313,6 +343,8 @@ export async function listSavedBundles(
         title: bundleFolder.title,
         createdAt: bundleFolder.dateAdded ?? 0,
         items,
+        isDirectCategory: meta.isDirectCategory,
+        ...(meta.savedDate ? { savedDate: meta.savedDate } : {}),
       });
     }
   }
@@ -367,10 +399,10 @@ export async function consumeBookmarkItems(
   }
 }
 
-/** Reads a bundle folder's title and bookmark items by folder ID, or `null` if missing or outside TMTO Saved. */
+/** Reads a bundle folder's title, items, and optional parent category folder title by ID, or `null` if missing/outside TMTO Saved. */
 export async function getBundleByFolderId(
   folderId: string,
-): Promise<{ title: string; items: SavedBookmarkItem[] } | null> {
+): Promise<{ title: string; items: SavedBookmarkItem[]; categoryFolderTitle?: string } | null> {
   const api = getBookmarksApi();
   if (!api || !folderId || !(await isUnderSavedRoot(api, folderId))) return null;
 
@@ -378,7 +410,14 @@ export async function getBundleByFolderId(
     const [folder] = await api.get(folderId);
     if (!folder || !isFolderNode(folder)) return null;
     const children = await api.getChildren(folderId);
-    return { title: folder.title, items: toSavedBookmarkItems(children) };
+    let parent: chrome.bookmarks.BookmarkTreeNode | undefined;
+    if (folder.parentId) {
+      try { parent = (await api.get(folder.parentId))[0]; } catch { parent = undefined; }
+    }
+    const isRoot = !parent?.parentId || parent.parentId === '0' || Boolean(parent.folderType);
+    const isSavedRoot = parent?.title.trim().toLowerCase() === BOOKMARK_SAVED_ROOT_NAME.toLowerCase();
+    const categoryFolderTitle = parent && isFolderNode(parent) && !isRoot && !isSavedRoot && parent.title ? parent.title : undefined;
+    return { title: folder.title, items: toSavedBookmarkItems(children), ...(categoryFolderTitle ? { categoryFolderTitle } : {}) };
   } catch {
     return null;
   }

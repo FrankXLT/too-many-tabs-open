@@ -3,6 +3,8 @@
  * AI Bookmark Reorganization proposals, and undo/backup records.
  */
 
+import type { TabGroupColor, WithUnknownFields } from './types';
+
 /** Display mode for the Bookmarks panel. */
 export type BookmarksViewMode = 'unified' | 'roots';
 
@@ -78,6 +80,16 @@ export interface UnifiedBookmarkTree {
   items: UnifiedBookmarkTreeItem[];
   mobileRoot: UnifiedBookmarkFolderNode | null;
   totalBookmarkCount: number;
+}
+
+/** Root-split bookmark tree sections for Bookmarks Bar, Other, and Mobile roots. */
+export interface SplitBookmarkSections {
+  barItems: UnifiedBookmarkTreeItem[];
+  barTotalCount: number;
+  otherItems: UnifiedBookmarkTreeItem[];
+  otherTotalCount: number;
+  mobileItems: UnifiedBookmarkTreeItem[];
+  mobileTotalCount: number;
 }
 
 /** Proposed bookmark placement within a reorganization preview. */
@@ -171,6 +183,15 @@ export interface ReorgAcceptResult {
   backupFolderId?: string;
   undoLabel: string;
 }
+
+/** Versioned persisted map of bookmark folder path keys to TabGroupColor overrides. */
+export type BookmarkFolderColorsEnvelope = WithUnknownFields<{
+  schemaVersion: 1;
+  revision: number;
+  updatedAt: string;
+  originDeviceId: string;
+  colors: Record<string, TabGroupColor>;
+}>;
 
 /** Default scope toggles for bookmark reorganization. */
 export const DEFAULT_REORG_SCOPE: BookmarkReorgScopeOptions = {

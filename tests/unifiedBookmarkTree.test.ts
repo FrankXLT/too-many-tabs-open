@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listChromeBookmarkRootsExcludingSaved } from '../src/bookmarks/bookmarkTree';
 import { setBookmarkToolbarState } from '../src/bookmarks/toolbarSliceOps';
-import { buildUnifiedBookmarkTree, filterUnifiedBookmarkTree } from '../src/bookmarks/unifiedBookmarkTree';
+import {
+  buildFolderColorKey,
+  buildSplitBookmarkSections,
+  buildUnifiedBookmarkTree,
+  filterSplitBookmarkSections,
+  filterUnifiedBookmarkTree,
+} from '../src/bookmarks/unifiedBookmarkTree';
 import { BOOKMARK_BACKUPS_ROOT_NAME, BOOKMARK_SAVED_ROOT_NAME, STORAGE_KEYS } from '../src/config/constants';
 import { undoLastAction } from '../src/grouping/undoReopen';
 import type { ChromeBookmarkRoot, ChromeBookmarkTreeItem, UnifiedBookmarkFolderNode } from '../src/models/types';
@@ -334,6 +340,111 @@ describe('unifiedBookmarkTree & Option A toolbar slices', () => {
       expect(bookmarksMock.nodes.get('o1')).toMatchObject({ parentId: recreatedOtherNet.id, index: 0 });
       expect(bookmarksMock.nodes.get('o2')).toMatchObject({ parentId: recreatedOtherNet.id, index: 1 });
       expect(bookmarksMock.nodes.get('b1')).toMatchObject({ parentId: 'bf-net', index: 0 });
+    });
+  });
+
+  describe('buildFolderColorKey & split bookmark sections (Wave 6B)', () => {
+    it('buildFolderColorKey normalizes, encodes slashes/colons safely, handles empty paths, and namespaces mobile', () => {
+      expect(buildFolderColorKey(['a/b'])).toBe('a%2Fb');
+      expect(buildFolderColorKey(['a', 'b'])).toBe('a/b');
+      expect(buildFolderColorKey(['a/b'])).not.toBe(buildFolderColorKey(['a', 'b']));
+      expect(buildFolderColorKey(['mobile:work'])).toBe('mobile%3Awork');
+      expect(buildFolderColorKey(['work'], 'mobile')).toBe('mobile:work');
+      expect(buildFolderColorKey(['mobile:work'])).not.toBe(buildFolderColorKey(['work'], 'mobile'));
+      expect(buildFolderColorKey(['  Work  &   Docs ', ' Sub  Folder '])).toBe('work%20%26%20docs/sub%20folder');
+      expect(buildFolderColorKey([])).toBe('');
+      expect(buildFolderColorKey(['   ', ''])).toBe('');
+      expect(buildFolderColorKey([], 'mobile')).toBe('');
+      expect(buildFolderColorKey(['Travel', 'Maps'], 'mobile')).toBe('mobile:travel/maps');
+    });
+
+    it('buildSplitBookmarkSections projects bar/other/mobile with sec IDs, cross-root slice metadata, root-relative mobile paths, and counts', () => {
+      const roots = buildSampleRoots();
+      const mobileRoot = roots.find((r) => r.kind === 'mobile')!;
+      mobileRoot.children.push(cFolder('mf-travel', '3', 'Travel', [cLeaf('m2', 'mf-travel', 'Rail', 'https://rail.mobi/')]));
+      mobileRoot.totalBookmarkCount = 2;
+
+      const sections = buildSplitBookmarkSections(roots);
+      expect(sections).toMatchObject({ barTotalCount: 5, otherTotalCount: 5, mobileTotalCount: 2 });
+
+      const barNet = findUnifiedFolder(sections.barItems, 'Network & Homelab')!;
+      expect(barNet).toMatchObject({ id: 'sec:bar:bf-net', parentId: 'sec:bar:root', toolbarState: 'full' });
+      expect(findUnifiedFolder(barNet.children, 'Routers')).toMatchObject({ id: 'sec:bar:bf-sub', parentId: 'sec:bar:bf-net', toolbarState: 'full' });
+      expect(findUnifiedFolder(sections.barItems, 'Daily Tools')).toMatchObject({ id: 'sec:bar:bf-bar-only', toolbarState: 'full' });
+      expect(sections.barItems.find((i) => i.kind === 'bookmark' && i.id === 'b-loose-bar')).toMatchObject({
+        sourceRoot: 'bookmarks-bar', toolbarState: 'full', folderPath: [],
+      });
+
+      const otherNet = findUnifiedFolder(sections.otherItems, '  network & homelab ')!;
+      expect(otherNet).toMatchObject({
+        id: 'sec:other:of-net',
+        parentId: 'sec:other:root',
+        toolbarState: 'partial',
+        barBookmarkIds: ['b1', 'b2', 'b3'],
+        barFolderIds: ['bf-net'],
+        otherBookmarkIds: ['o1', 'o2', 'o3'],
+        otherFolderIds: ['of-net'],
+      });
+      expect(findUnifiedFolder(otherNet.children, 'routers')).toMatchObject({
+        id: 'sec:other:of-sub',
+        parentId: 'sec:other:of-net',
+        toolbarState: 'partial',
+        barBookmarkIds: ['b3'],
+        barFolderIds: ['bf-sub'],
+        otherBookmarkIds: ['o3'],
+        otherFolderIds: ['of-sub'],
+      });
+      expect(findUnifiedFolder(sections.otherItems, 'Archive')).toMatchObject({
+        id: 'sec:other:of-other-only',
+        toolbarState: 'none',
+        barBookmarkIds: [],
+        barFolderIds: [],
+        otherBookmarkIds: ['o4'],
+        otherFolderIds: ['of-other-only'],
+      });
+      expect(sections.otherItems.find((i) => i.kind === 'bookmark' && i.id === 'o-loose-other')).toMatchObject({
+        sourceRoot: 'other', toolbarState: 'none', folderPath: [],
+      });
+
+      const mobileLeaf = sections.mobileItems.find((i) => i.kind === 'bookmark' && i.id === 'm1');
+      const mobileFolder = findUnifiedFolder(sections.mobileItems, 'Travel')!;
+      expect(mobileLeaf).toMatchObject({ sourceRoot: 'mobile', toolbarState: 'none', folderPath: [] });
+      expect(mobileFolder).toMatchObject({ id: 'sec:mobile:mf-travel', parentId: 'sec:mobile:root', path: ['Travel'], toolbarState: 'none' });
+      expect(mobileFolder.children[0]).toMatchObject({ id: 'm2', folderPath: ['Travel'], toolbarState: 'none' });
+    });
+
+    it('filterSplitBookmarkSections filters sections independently, preserves IDs & slice metadata, and recomputes counts', () => {
+      const roots = buildSampleRoots();
+      const mobileRoot = roots.find((r) => r.kind === 'mobile')!;
+      mobileRoot.children.push(cFolder('mf-travel', '3', 'Travel', [cLeaf('m2', 'mf-travel', 'Rail', 'https://rail.mobi/')]));
+      mobileRoot.totalBookmarkCount = 2;
+      const sections = buildSplitBookmarkSections(roots);
+
+      expect(filterSplitBookmarkSections(sections, '   ')).toBe(sections);
+
+      const nasFiltered = filterSplitBookmarkSections(sections, 'nas.lan');
+      expect(nasFiltered.barItems).toHaveLength(0);
+      expect(nasFiltered.mobileItems).toHaveLength(0);
+      expect(nasFiltered).toMatchObject({ barTotalCount: 0, otherTotalCount: 1, mobileTotalCount: 0 });
+      const filteredOtherNet = findUnifiedFolder(nasFiltered.otherItems, '  network & homelab ')!;
+      expect(filteredOtherNet).toMatchObject({
+        id: 'sec:other:of-net',
+        directBookmarkCount: 1,
+        totalBookmarkCount: 1,
+        toolbarState: 'partial',
+        barBookmarkIds: ['b1', 'b2', 'b3'],
+        barFolderIds: ['bf-net'],
+        otherBookmarkIds: ['o1', 'o2', 'o3'],
+        otherFolderIds: ['of-net'],
+      });
+      expect(filteredOtherNet.children.map((c) => c.id)).toEqual(['o1']);
+
+      const lanFiltered = filterSplitBookmarkSections(sections, '.lan');
+      expect(lanFiltered).toMatchObject({ barTotalCount: 3, otherTotalCount: 2, mobileTotalCount: 0 });
+
+      const mobiFiltered = filterSplitBookmarkSections(sections, '.mobi');
+      expect(mobiFiltered).toMatchObject({ barTotalCount: 0, otherTotalCount: 0, mobileTotalCount: 2 });
+      expect(mobiFiltered.mobileItems.map((i) => i.id)).toEqual(['m1', 'sec:mobile:mf-travel']);
     });
   });
 });

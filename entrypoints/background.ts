@@ -4,6 +4,7 @@ import { reconcileMobileGroups } from '../src/grouping/mobileGroupBridge';
 import { maybeAutoRoutePinnedTab } from '../src/grouping/organizePipeline';
 import { sortWindowTabsContiguously } from '../src/grouping/undoReopen';
 import { pullDomainRulesFromCloud, syncDomainRulesToCloud } from '../src/storage/domainRuleStore';
+import { pullFolderColorsFromCloud } from '../src/storage/folderColorStore';
 import {
   acquireMutationLock, ensureDeviceInfo, getTaxonomy, releaseMutationLock,
 } from '../src/storage/localStore';
@@ -40,6 +41,7 @@ async function bootstrapDefaults(): Promise<void> {
     }
     await pullTaxonomyFromCloud().catch(() => undefined);
     await pullDomainRulesFromCloud().catch(() => undefined);
+    await pullFolderColorsFromCloud().catch(() => undefined);
     if (typeof chrome.windows?.getAll === 'function') {
       const windows = await chrome.windows.getAll({ windowTypes: ['normal'] }).catch(() => []);
       for (const win of windows) {

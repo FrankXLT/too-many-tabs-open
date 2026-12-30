@@ -55,6 +55,7 @@ export const STORAGE_KEYS = {
     domainRules: 'tmto:domainRules',
     windowFingerprints: 'tmto:windowFingerprints',
     chameleonHubs: 'tmto:chameleonHubs',
+    bookmarkFolderColors: 'tmto:bookmarkFolderColors',
   },
   session: {
     provenance: 'tmto:provenance',
@@ -73,6 +74,7 @@ export const STORAGE_KEYS = {
     devicePrefix: 'tmto:sync:dev:',
     rulesMeta: 'tmto:sync:rules:meta',
     rulesChunkPrefix: 'tmto:sync:rules:c',
+    bookmarkFolderColors: 'tmto:sync:folderColors',
   },
 } as const;
 
@@ -110,6 +112,8 @@ export const WINDOW_REHYDRATE_OVERLAP_MIN = 0.6;
 export const STATUS_COMPLETE_HOLD_MS = 5_000;
 /** Maximum number of bookmark tabs opened at once when opening a bookmark folder. */
 export const BOOKMARK_FOLDER_OPEN_MAX = 40;
+/** Maximum persisted bookmark folder color overrides. */
+export const BOOKMARK_FOLDER_COLORS_MAX = 128;
 
 /** Wave 6 (v0.6.0) Chameleon Hubs, drag-graduation, and co-dwell provenance bounds. */
 export const CO_DWELL_WINDOW_MS = 600_000;
