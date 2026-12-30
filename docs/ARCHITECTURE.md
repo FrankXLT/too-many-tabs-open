@@ -148,5 +148,7 @@ The Mobile Group Bridge maps virtual Side Panel groups to native Chrome Tab Grou
 - `src/ui/`: Shared favicon lookup, SVG icon helpers, active-run footer controller, and toast timer utilities.
 - `src/utils/`: URL parsing, registrable domain normalization, and query/secret redaction helpers.
 - `tests/`: Unit and integration test suites covering routing precedence, dwell provenance, subgroup hierarchy, toolbar retention, sync sharding, and Side Panel workflows.
-- `docs/`: Product and engineering documentation (`USER_GUIDE.md`, `ARCHITECTURE.md`, `SPECIFICATIONS.md`, `USE_CASES.md`, `WORKFLOWS.md`).
-- `docs/images/`: Visual reference assets and screenshots for documentation.
+- `docs/`: Engineering documentation (`ARCHITECTURE.md`, `WORKFLOWS.md`) and `docs/images/` visual reference assets.
+- `site/`: OAW Quiet UI Read-the-Docs static Pages source, isolated from WXT builds.
+- `scripts/stage_pages.py`: Deterministic Pages staging and link/schema verifier.
+- `.github/workflows/pages.yml`: `main`-only GitHub Pages deploy workflow.

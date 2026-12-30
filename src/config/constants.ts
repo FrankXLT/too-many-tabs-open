@@ -220,7 +220,7 @@ const DEFAULT_CATEGORY_SPECS: ReadonlyArray<
   ['travel', 'Travel', 'yellow', true, 'Maps, flights, hotels, transit, restaurants, event tickets, and local outings.', []],
 ];
 
-/** Nine universal starter categories from SPECIFICATIONS.md §3.1. */
+/** Nine universal starter categories shipped by default. */
 export const DEFAULT_CATEGORIES: readonly CategoryEntry[] = DEFAULT_CATEGORY_SPECS.map(
   ([categoryKey, label, color, enabled, description, excludeHints]) => ({
     categoryKey,

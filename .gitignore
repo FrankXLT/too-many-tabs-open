@@ -9,6 +9,7 @@ node_modules/
 dist/
 build/
 web-ext-artifacts/
+_site/
 *.zip
 *.crx
 *.xpi
@@ -20,6 +21,8 @@ coverage/
 .vitest/
 .eslintcache
 .cache/
+__pycache__/
+*.pyc
 
 # Environment & secrets (never commit credentials or OAuth keys)
 .env
