@@ -127,18 +127,18 @@ export function wireOrganizeMenu(options: OrganizeMenuOptions): { applyLabel: (s
 
 /** Builds all Wave 3 Side Panel callbacks backed by `runBgAction`. */
 export function buildWave3Callbacks(deps: Wave3Deps): Wave3Callbacks {
-  const pinDomain = (rawDomainOrUrl: string, categoryKey: string): void => {
+  const pinDomain = (rawDomainOrUrl: string, categoryKey: string): Promise<boolean> => {
     const domain = normalizeRuleDomain(rawDomainOrUrl);
-    if (!domain) { deps.onInvalidDomain?.('Enter a valid http(s) domain.'); return; }
-    void deps.runBgAction<DomainRulePinResult>(
+    if (!domain) { deps.onInvalidDomain?.('Enter a valid http(s) domain.'); return Promise.resolve(false); }
+    return deps.runBgAction<DomainRulePinResult>(
       { type: 'tmto:pinDomainRule', domain, categoryKey },
       (res) => ({ message: res.ok ? `Always open ${res.rule.domain} here` : res.error }),
     );
   };
-  const removeRule = (rawDomainOrUrl: string): void => {
+  const removeRule = (rawDomainOrUrl: string): Promise<boolean> => {
     const domain = normalizeRuleDomain(rawDomainOrUrl) ?? rawDomainOrUrl.trim().toLowerCase();
-    if (!domain) return;
-    void deps.runBgAction<boolean>({ type: 'tmto:removeDomainRule', domain }, (ok) => (ok ? { message: `Unpinned ${domain}` } : null));
+    if (!domain) return Promise.resolve(false);
+    return deps.runBgAction<boolean>({ type: 'tmto:removeDomainRule', domain }, (ok) => (ok ? { message: `Unpinned ${domain}` } : null));
   };
 
   return {
@@ -146,8 +146,8 @@ export function buildWave3Callbacks(deps: Wave3Deps): Wave3Callbacks {
       onTogglePinDomain: (url, categoryKey, currentlyPinnedToCat) => {
         const domain = normalizeRuleDomain(url);
         if (!domain) { deps.onInvalidDomain?.('Cannot pin this tab URL.'); return; }
-        if (currentlyPinnedToCat) removeRule(domain);
-        else pinDomain(domain, categoryKey);
+        if (currentlyPinnedToCat) void removeRule(domain);
+        else void pinDomain(domain, categoryKey);
       },
       onToggleMobileGroup: (categoryKey, subgroupId, isActive) => {
         deps.withWindow((windowId) => (isActive

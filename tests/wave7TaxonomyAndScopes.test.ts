@@ -320,6 +320,8 @@ describe('Wave 7 Multi-Topic Sites terminology guard', () => {
       'entrypoints/sidepanel/domainRulesView.ts',
       'src/grouping/wave6MessageHandler.ts',
       'entrypoints/sidepanel/onboardingTunerView.ts',
+      'entrypoints/sidepanel/categoryCardView.ts',
+      'src/ai/onboardingAiConsolidator.ts',
     ];
 
     for (const relPath of targetFiles) {

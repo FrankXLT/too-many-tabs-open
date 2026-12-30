@@ -145,11 +145,13 @@ function renderHierarchyPrefsBar(slot: HTMLElement, prefs: HierarchyPrefs, savin
 function appendTunerSection<T>(
   card: HTMLElement, sectionId: string, title: string, items: readonly T[], selected: Set<string>, applying: boolean,
   getKey: (item: T) => string, getHead: (item: T) => Node[], getReason: (item: T) => string, onChange: () => void,
-  getExtra?: (item: T) => HTMLElement | null,
+  getExtra?: (item: T) => HTMLElement | null, note?: string,
 ): void {
   if (items.length === 0) return;
   const sec = createEl('div', 'tuner-section');
   sec.appendChild(createEl('h4', 'tuner-section-title', `${title} (${items.length})`));
+  const cleanNote = note?.trim();
+  if (cleanNote) sec.appendChild(createEl('p', 'tuner-consolidation-note', cleanNote));
   items.forEach((item, idx) => {
     const key = getKey(item); const chkId = `tuner-${sectionId}-${idx}`;
     const row = createEl('div', 'tuner-item-row');
@@ -169,8 +171,13 @@ function appendTunerSection<T>(
 function appendAllTunerSections(card: HTMLElement, st: TunerState, onChange: () => void): void {
   const r = st.scanResult;
   if (!r) return;
+  const consolidationNote = r.consolidatedSummaryNote?.trim();
   if (r.proposedCategories.length + r.splitSuggestions.length + r.proposedRules.length === 0) {
+    if (consolidationNote) card.appendChild(createEl('p', 'tuner-consolidation-note', consolidationNote));
     card.appendChild(createEl('p', 'tuner-empty-copy', 'Everything already matches your current categories and rules.')); return;
+  }
+  if (r.proposedCategories.length === 0 && consolidationNote) {
+    card.appendChild(createEl('p', 'tuner-consolidation-note', consolidationNote));
   }
   appendTunerSection(card, 'cat', 'Proposed categories', r.proposedCategories, st.selectedCats, st.applying, (c) => c.key, (c) => {
     const dot = createEl('span', 'swatch-dot'); dot.dataset.groupColor = c.color;
@@ -183,7 +190,7 @@ function appendAllTunerSections(card: HTMLElement, st: TunerState, onChange: () 
     const chips = createCategoryScopeChips(entry, { onToggle: (_k, tabs, bookmarks) => { c.appliesToTabs = tabs; c.appliesToBookmarks = bookmarks; } });
     chips.querySelectorAll('button').forEach((b, i) => { b.dataset.focusKey = `cat-${i === 0 ? 'tabs' : 'bm'}:${c.key}`; b.disabled = st.applying; });
     return chips;
-  });
+  }, consolidationNote);
   appendTunerSection(card, 'split', 'Suggested splits', r.splitSuggestions, st.selectedSplits, st.applying, (s) => s.id, (s) => [
     createEl('strong', 'tuner-item-name', s.subcategoryLabel), createEl('span', 'tuner-item-meta', `from ${s.parentCategoryLabel}`),
   ], (s) => s.reason, onChange);
@@ -264,7 +271,7 @@ function runOnboardingScan(ctx: ControllerCtx, includeHistory: boolean): void {
       if (!res.ok || !res.scanResult) { ctx.cb.showStatus(res.error || 'Could not scan browser data.', 'error'); return; }
       if (res.snapshot) ctx.applySnapshot(res.snapshot);
       ctx.tuner.scanResult = res.scanResult;
-      ctx.tuner.selectedCats = new Set(res.scanResult.proposedCategories.map((c) => c.key));
+      ctx.tuner.selectedCats = new Set(res.scanResult.proposedCategories.filter((c) => c.selected === true).map((c) => c.key));
       ctx.tuner.selectedSplits = new Set(res.scanResult.splitSuggestions.map((s) => s.id));
       ctx.tuner.selectedRules = new Set(res.scanResult.proposedRules.filter((r) => !r.isMultiTopic).map(ruleKey));
     } catch (err) {

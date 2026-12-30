@@ -218,7 +218,6 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
   const html = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/index.html'), 'utf8');
   const css = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/styles.css'), 'utf8');
   const bookmarksCss = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/bookmarks.css'), 'utf8');
-
   it('enforces index.html element IDs, attributes, and removal of legacy controls', () => {
     expect(html).toContain('<title>TMTO - Tab Manager</title>');
     expect(html).toMatch(/id="btn-organize-primary"[^>]*>Organize<\/button>/);
@@ -229,7 +228,6 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
     expect(html).toMatch(/id="tab-panel-activity"[^>]*\bhidden\b/);
     for (const legacy of ['search-row', 'btn-search-clear', 'btn-save-device-label']) expect(html).not.toContain(legacy);
   });
-
   it('enforces styles.css specificity, color tokens, and hidden overlay rules', () => {
     expect(css).not.toContain('!important');
     expect(css).toMatch(/\.panel-shell:has\(#view-settings:not\(\[hidden\]\)\)\s+\.top-bar[\s\S]*display:\s*none;/);
@@ -237,7 +235,6 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
     expect(css).not.toContain('.group-swatch');
     expect(css).toMatch(/\.top-search-overlay\[hidden\][^{]*\{\s*display:\s*none;\s*\}/);
   });
-
   it('enforces Wave 4/5 bookmarks HTML and CSS contracts', () => {
     expect(html).toMatch(/id="btn-new-tab"[\s\S]*?id="btn-bookmarks"[^>]*aria-pressed="false"[\s\S]*?id="btn-settings"/);
     expect(html).not.toContain('data-reserved="wave5"');
@@ -252,6 +249,11 @@ describe('Side Panel Variant A1 HTML/CSS structural contracts', () => {
     expect(bookmarksCss).not.toContain('@media (hover: none)');
     expect(bookmarksCss).not.toMatch(/\.bm-always-tag[^{]*\{[^}]*max-width:/);
     for (const token of ['.bm-cat-picker', '.bm-cat-dot-slot', '.bm-toolbar-btn', '.bm-folder-actions', ':focus-within', ':has(> .bm-folder-actions:not([hidden]))']) expect(bookmarksCss).toContain(token);
+  });
+  it('enforces Wave 7 CSS hygiene contracts', () => {
+    const wave7Css = readFileSync(resolve(rootDir, 'entrypoints/sidepanel/wave7.css'), 'utf8');
+    expect(wave7Css).not.toMatch(/!important|\.group-swatch|<style/);
+    for (const token of ['.cat-header-actions', '.tuner-consolidation-note']) expect(wave7Css).toContain(token);
   });
 });
 
@@ -495,4 +497,3 @@ describe('bindExpandingSearch (single-row full-width overlay)', () => {
     expect(f.renderOptions.searchQuery).toBe('travel');
   });
 });
-

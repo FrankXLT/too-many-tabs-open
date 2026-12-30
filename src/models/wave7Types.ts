@@ -74,6 +74,7 @@ export type OnboardingProposedCategory = {
   itemCount: number;
   sampleDomains: string[];
   adoptionOfExistingKey?: string;
+  selected?: boolean;
 };
 
 /** Proposed domain-to-category rule discovered during onboarding scan. */
@@ -93,6 +94,37 @@ export type OnboardingHistoryDomainCount = {
   visitCount: number;
 };
 
+/** Action selected by AI consolidation for unmatched bookmark folders. */
+export type OnboardingAiDecisionAction =
+  | 'map_to_existing'
+  | 'merge_into_broad_category'
+  | 'ignore_junk';
+
+/** AI consolidation decision grouping one or more unmatched bookmark folders. */
+export type OnboardingAiDecision = {
+  action: OnboardingAiDecisionAction;
+  folderIds: string[];
+  targetCategoryKey?: string;
+  mergedLabel?: string;
+  reason?: string;
+};
+
+/** Unmatched bookmark folder candidate submitted for AI consolidation. */
+export type OnboardingUnmatchedFolderCandidate = {
+  id: string;
+  title: string;
+  itemCount: number;
+  topDomains: string[];
+};
+
+/** Consolidated folder entry mapped into a broad or existing category. */
+export type OnboardingConsolidatedFolder = {
+  folderTitle: string;
+  targetCategoryKey: string;
+  targetCategoryLabel: string;
+  itemCount: number;
+};
+
 /** Quantitative summary of sources inspected during an onboarding scan. */
 export type OnboardingScanSummary = {
   bookmarkFolderCount: number;
@@ -102,6 +134,7 @@ export type OnboardingScanSummary = {
   historyDomainCount: number;
   historyScanned: boolean;
   historyRevoked: boolean;
+  aiConsolidated?: boolean;
 };
 
 /** Full onboarding discovery payload returned to the UI wizard. */
@@ -111,6 +144,8 @@ export type OnboardingScanResult = {
   proposedRules: OnboardingProposedRule[];
   splitSuggestions: CategorySplitSuggestion[];
   warnings: string[];
+  consolidatedFolders?: OnboardingConsolidatedFolder[];
+  consolidatedSummaryNote?: string;
 };
 
 /** User-confirmed subset of onboarding proposals to commit to taxonomy and rules. */

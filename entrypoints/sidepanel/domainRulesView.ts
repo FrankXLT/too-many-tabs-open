@@ -19,8 +19,8 @@ const FORM_READY_ATTR = '1';
 
 /** UI interaction callbacks for pinning, removing, and clearing domain rules. */
 export interface DomainRulesCallbacks {
-  onPinRule: (domain: string, categoryKey: string) => void;
-  onRemoveRule: (domain: string) => void;
+  onPinRule: (domain: string, categoryKey: string) => void | Promise<boolean | void>;
+  onRemoveRule: (domain: string) => void | Promise<boolean | void>;
   onClearLearned: () => void;
   wave6?: ScopedRulesUiCallbacks;
 }
@@ -127,7 +127,7 @@ function buildAddRuleForm(container: HTMLElement, initialCustomHubs: readonly st
     if (scope && cb?.wave6) {
       cb.wave6.onPinScopedRule(scope.hubHost, scope.scopeKind, scope.scopeValue, catKey);
     } else {
-      cb?.onPinRule(domain, catKey);
+      void cb?.onPinRule(domain, catKey);
     }
     scopedControls.reset();
     domainInput.value = '';
@@ -303,7 +303,7 @@ export function renderDomainRulesSection(
   const catMap = buildCategoryMap(taxonomy);
   const enabledCats = filterCategoriesByScope(allCats, 'tabs');
   const rules = summary?.rules ?? [];
-  const onRemove = (domain: string) => callbackStore.get(container)?.onRemoveRule(domain);
+  const onRemove = (domain: string) => { void callbackStore.get(container)?.onRemoveRule(domain); };
   const onRemoveScoped = (rule: ScopedRule) =>
     callbackStore.get(container)?.wave6?.onRemoveScopedRule(rule.hubHost, rule.scopeKind, rule.scopeValue);
 

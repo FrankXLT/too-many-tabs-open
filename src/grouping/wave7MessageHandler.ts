@@ -1,16 +1,18 @@
 import { TAB_GROUP_COLORS, WAVE7_HIERARCHY } from '../config/constants';
 import type { ActivityTone, TabGroupColor, Wave7Response } from '../models/types';
-import type { CategorySplitSuggestion, OnboardingHistoryDomainCount, OnboardingProposedCategory, OnboardingProposedRule, OnboardingSource, SplitSuggestionSurface, Wave7AppliedCounts } from '../models/wave7Types';
+import type { CategorySplitSuggestion, OnboardingAiDecision, OnboardingHistoryDomainCount, OnboardingProposedCategory, OnboardingProposedRule, OnboardingSource, SplitSuggestionSurface, Wave7AppliedCounts } from '../models/wave7Types';
 import { redactSecret } from '../ai/geminiAdapter';
+import { consolidateOnboardingFoldersWithAi } from '../ai/onboardingAiConsolidator';
 import { appendActivity } from '../storage/activityLog';
 import { listDomainRules, normalizeRuleDomain, pinDomainRule, readCustomHubsSafe } from '../storage/domainRuleStore';
 import { isPlainObject } from '../storage/envelope';
 import { getSecrets, getTaxonomy, mutateTaxonomy } from '../storage/localStore';
 import { migrateTaxonomyForWave7, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
+import { getVirtualTree } from '../storage/virtualTreeStore';
 import { dismissSplitSuggestion, getWave7PanelSnapshot, getWave7State, markOnboardingTuned, promoteCategorySplit, setOnboardingBannerDismissed, updateCategoryScopes, updateHierarchyPrefs } from '../storage/wave7Store';
 import { scrubSecretsFromText } from '../utils/urlUtils';
 import { parseReqStr } from './messageValidators';
-import { analyzeBrowserForOnboarding, mergeOnboardingSelectionIntoTaxonomy, runOnboardingBrowserScan } from './onboardingAnalyzer';
+import { analyzeBrowserForOnboarding, extractUnmatchedFolderCandidates, mergeOnboardingSelectionIntoTaxonomy } from './onboardingAnalyzer';
 
 const CTRL_RE = /[\x00-\x1f\x7f]/, WS_CTRL_RE = /[\s\x00-\x1f\x7f]/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -106,8 +108,14 @@ function parseProposedCategory(raw: unknown): OnboardingProposedCategory | undef
   if (!key || !label || !sampleDomains || reason === undefined || (raw.adoptionOfExistingKey !== undefined && !adoption)
     || !COLORS.has(raw.color as TabGroupColor) || (raw.source !== 'split' && !SOURCES.has(raw.source as OnboardingSource))
     || !isBool(raw.appliesToTabs) || !isBool(raw.appliesToBookmarks) || !isFin(raw.itemCount)
+    || (raw.selected !== undefined && !isBool(raw.selected))
   ) return undefined;
-  return { key, label, color: raw.color as TabGroupColor, appliesToTabs: raw.appliesToTabs, appliesToBookmarks: raw.appliesToBookmarks, reason, source: raw.source as OnboardingSource | 'split', itemCount: raw.itemCount, sampleDomains, ...(adoption ? { adoptionOfExistingKey: adoption } : {}) };
+  return {
+    key, label, color: raw.color as TabGroupColor, appliesToTabs: raw.appliesToTabs, appliesToBookmarks: raw.appliesToBookmarks,
+    reason, source: raw.source as OnboardingSource | 'split', itemCount: raw.itemCount, sampleDomains,
+    ...(adoption ? { adoptionOfExistingKey: adoption } : {}),
+    ...(isBool(raw.selected) ? { selected: raw.selected } : {}),
+  };
 }
 
 function parseProposedRule(raw: unknown): OnboardingProposedRule | undefined {
@@ -144,29 +152,73 @@ function dedupeSplits(splits: readonly CategorySplitSuggestion[]): CategorySplit
   return out;
 }
 
+async function readGeminiSecret(): Promise<string | undefined> {
+  try { return (await getSecrets()).geminiApiKey?.trim() || undefined; } catch { return undefined; }
+}
+
+function extractVirtualTreeExclusions(virtualTree: Awaited<ReturnType<typeof getVirtualTree>>): {
+  trackedMobileGroupIds: Set<number>;
+  existingSubgroupLabels: Set<string>;
+} {
+  const trackedMobileGroupIds = new Set<number>();
+  const existingSubgroupLabels = new Set<string>();
+  for (const winState of Object.values(virtualTree.windows)) {
+    for (const gid of Object.values(winState.mobileGroups ?? {})) {
+      if (typeof gid === 'number' && Number.isInteger(gid) && gid >= 0) trackedMobileGroupIds.add(gid);
+    }
+    for (const sg of Object.values(winState.subgroups ?? {})) {
+      const label = sg.title.trim().toLowerCase();
+      if (label) existingSubgroupLabels.add(label);
+    }
+  }
+  return { trackedMobileGroupIds, existingSubgroupLabels };
+}
+
 async function handleRunOnboardingScan(msg: Record<string, unknown>): Promise<Wave7Response> {
   const historyCounts = parseHistoryCounts(msg.historyCounts);
   if (!historyCounts || (msg.historyRevoked !== undefined && !isBool(msg.historyRevoked))) return fail('Invalid runOnboardingScan parameters.');
   const historyRevoked = Boolean(msg.historyRevoked);
   return runSafeOp(async () => {
-    const [rawTax, wave7State, customHubs] = await Promise.all([getTaxonomy(), getWave7State(), readCustomHubsSafe()]);
+    const getBm = (): Promise<chrome.bookmarks.BookmarkTreeNode[]> => (typeof chrome !== 'undefined' && chrome.bookmarks?.getTree ? chrome.bookmarks.getTree() : Promise.resolve([]));
+    const getTabs = (): Promise<chrome.tabs.Tab[]> => (typeof chrome !== 'undefined' && chrome.tabs?.query ? chrome.tabs.query({}) : Promise.resolve([]));
+    const getGroups = (): Promise<chrome.tabGroups.TabGroup[]> => (typeof chrome !== 'undefined' && chrome.tabGroups?.query ? chrome.tabGroups.query({}) : Promise.resolve([]));
+    const [rawTax, wave7State, customHubs, virtualTree, geminiApiKey, browserResults] = await Promise.all([
+      getTaxonomy(), getWave7State(), readCustomHubsSafe(), getVirtualTree(), readGeminiSecret(), Promise.allSettled([getBm(), getTabs(), getGroups()]),
+    ]);
+    const [bmRes, tabRes, grpRes] = browserResults;
+    const warnings: string[] = [];
+    if (bmRes.status === 'rejected') warnings.push('Bookmarks could not be read during onboarding scan.');
+    if (tabRes.status === 'rejected') warnings.push('Open tabs could not be queried during onboarding scan.');
+    if (grpRes.status === 'rejected') warnings.push('Chrome tab groups could not be queried during onboarding scan.');
+    const bookmarkTree = bmRes.status === 'fulfilled' ? bmRes.value : [];
+    const openTabs = tabRes.status === 'fulfilled' ? tabRes.value : [];
+    const tabGroups = grpRes.status === 'fulfilled' ? grpRes.value : [];
     const taxonomy = migrateTaxonomyForWave7(rawTax).taxonomy;
     const existingDomains = new Set((await listDomainRules(taxonomy, 'any')).map((r) => r.domain));
-    let bmTree: chrome.bookmarks.BookmarkTreeNode[] = [], openTabs: chrome.tabs.Tab[] = [], tabGroups: chrome.tabGroups.TabGroup[] = [];
-    const baseScan = await runOnboardingBrowserScan(taxonomy, {
-      includeHistory: false, existingDomains, persistenceBySliceKey: wave7State.persistence, customHubs,
-      api: {
-        getBookmarkTree: async () => (bmTree = chrome.bookmarks?.getTree ? await chrome.bookmarks.getTree() : []),
-        queryTabs: async () => (openTabs = chrome.tabs?.query ? await chrome.tabs.query({}) : []),
-        queryTabGroups: async () => (tabGroups = chrome.tabGroups?.query ? await chrome.tabGroups.query({}) : []),
-      },
+    const { trackedMobileGroupIds, existingSubgroupLabels } = extractVirtualTreeExclusions(virtualTree);
+    const unmatchedFolders = extractUnmatchedFolderCandidates({ taxonomy, bookmarkTree, customHubs });
+
+    let aiDecisions: OnboardingAiDecision[] | undefined;
+    let aiConsolidated = false;
+    if (geminiApiKey && unmatchedFolders.length > 0) {
+      const aiResult = await consolidateOnboardingFoldersWithAi({
+        apiKey: geminiApiKey,
+        existingCategories: taxonomy.categories.map((c) => ({ categoryKey: c.categoryKey, label: c.label })),
+        unmatchedFolders,
+      });
+      if (aiResult.usedAi && aiResult.decisions.length > 0) {
+        aiDecisions = aiResult.decisions;
+        aiConsolidated = true;
+      }
+    }
+
+    const scanResult = analyzeBrowserForOnboarding({
+      taxonomy, existingDomains, bookmarkTree, openTabs, tabGroups, historyCounts,
+      historyScanned: historyCounts.length > 0 || historyRevoked, historyRevoked,
+      persistenceBySliceKey: wave7State.persistence, customHubs, trackedMobileGroupIds, existingSubgroupLabels,
+      ...(aiDecisions ? { aiConsolidationDecisions: aiDecisions, aiConsolidated } : {}),
     });
-    if (historyCounts.length === 0 && !historyRevoked) return okSnap({ scanResult: baseScan });
-    const merged = analyzeBrowserForOnboarding({
-      taxonomy, existingDomains, bookmarkTree: bmTree, openTabs, tabGroups, historyCounts,
-      historyScanned: historyCounts.length > 0 || historyRevoked, historyRevoked, persistenceBySliceKey: wave7State.persistence, customHubs,
-    });
-    return okSnap({ scanResult: { ...merged, warnings: [...baseScan.warnings, ...merged.warnings] } });
+    return okSnap({ scanResult: { ...scanResult, warnings: [...warnings, ...scanResult.warnings] } });
   });
 }
 

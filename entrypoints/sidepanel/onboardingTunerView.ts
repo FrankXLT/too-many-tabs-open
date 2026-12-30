@@ -35,6 +35,7 @@ export type OnboardingTunerState = {
   includeHistory: boolean;
   scanResult: OnboardingScanResult | null;
   error?: string | null;
+  selectedCategoryKeys?: Set<string>;
 };
 
 type CategoryDraft = { selected: boolean; cat: OnboardingProposedCategory };
@@ -205,13 +206,18 @@ function createTunerCheckRow(
 }
 
 /** Builds a titled tuner result section wrapping a populated checklist. */
-function buildTunerSection(heading: string, rows: HTMLLIElement[]): HTMLElement {
+function buildTunerSection(heading: string, rows: HTMLLIElement[], note?: string): HTMLElement {
   const section = createEl('div', 'onboarding-tuner-section');
   const head = createEl('div', 'onboarding-tuner-section-head');
   head.append(createEl('h4', 'onboarding-tuner-section-title', heading), createEl('span', 'count-pill', String(rows.length)));
+  section.append(head);
+  const cleanNote = note?.trim();
+  if (cleanNote) {
+    section.append(createEl('p', 'tuner-consolidation-note', cleanNote));
+  }
   const list = createEl('ul', 'onboarding-tuner-list');
   list.append(...rows);
-  section.append(head, list);
+  section.append(list);
   return section;
 }
 
@@ -235,17 +241,28 @@ function buildScanResultView(
   scanResult: OnboardingScanResult,
   scanning: boolean,
   cb: OnboardingTunerCallbacks,
+  selectedCategoryKeys?: Set<string>,
 ): HTMLElement {
   const container = createEl('div', 'onboarding-tuner-results');
   container.append(buildScanSummaryChips(scanResult));
 
-  const catDrafts: CategoryDraft[] = scanResult.proposedCategories.map((cat) => ({ selected: true, cat: { ...cat } }));
+  const catDrafts: CategoryDraft[] = scanResult.proposedCategories.map((cat) => ({
+    selected: selectedCategoryKeys ? selectedCategoryKeys.has(cat.key) : Boolean(cat.selected),
+    cat: { ...cat },
+  }));
   const splitDrafts: SplitDraft[] = scanResult.splitSuggestions.map((split) => ({ selected: true, split }));
   const ruleDrafts: RuleDraft[] = scanResult.proposedRules.map((rule) => ({ selected: !rule.isMultiTopic, rule }));
 
+  const consolidationNote = scanResult.consolidatedSummaryNote?.trim();
   if (catDrafts.length > 0) {
     const rows = catDrafts.map((draft, idx) => {
-      const row = createTunerCheckRow(`tuner-cat-${idx}`, draft.selected, (c) => { draft.selected = c; }, [
+      const row = createTunerCheckRow(`tuner-cat-${idx}`, draft.selected, (c) => {
+        draft.selected = c;
+        if (selectedCategoryKeys) {
+          if (c) selectedCategoryKeys.add(draft.cat.key);
+          else selectedCategoryKeys.delete(draft.cat.key);
+        }
+      }, [
         createColorDot(draft.cat.color),
         createEl('span', 'onboarding-tuner-item-name', draft.cat.label),
         createEl('span', 'onboarding-tuner-item-meta', `${draft.cat.itemCount} items`),
@@ -256,7 +273,9 @@ function buildScanResultView(
       }));
       return row;
     });
-    container.append(buildTunerSection('Proposed Categories', rows));
+    container.append(buildTunerSection('Proposed Categories', rows, consolidationNote));
+  } else if (consolidationNote) {
+    container.append(createEl('p', 'tuner-consolidation-note', consolidationNote));
   }
 
   if (splitDrafts.length > 0) {
@@ -352,6 +371,6 @@ export function renderOnboardingTunerCard(
     err.setAttribute('role', 'status');
     card.append(err);
   }
-  if (state.scanResult) card.append(buildScanResultView(state.scanResult, state.scanning, cb));
+  if (state.scanResult) card.append(buildScanResultView(state.scanResult, state.scanning, cb, state.selectedCategoryKeys));
   el.append(card);
 }

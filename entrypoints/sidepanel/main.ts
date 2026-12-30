@@ -478,7 +478,7 @@ async function init(): Promise<void> {
     onReload: () => refresh(ctx), onStatus: (msg) => showToast(ctx, msg, false),
     onSyncNow: async () => { await runBgAction(ctx, { type: 'tmto:syncNow' }, () => ({ message: 'Sync complete.' })); },
     onVerifyModels: async () => { await runBgAction(ctx, { type: 'tmto:verifyModels' }, () => ({ message: 'Verified Gemini 4 models.' })); },
-    onReorderCategories: (keys) => ctx.treeCb.onReorderCategories(keys), onToggleCategoryScope: (k, t, b) => { void ctx.wave7.handleCategoryScopeToggle(k, t, b); },
+    onReorderCategories: (keys) => ctx.treeCb.onReorderCategories(keys), onToggleCategoryScope: (k, t, b) => ctx.wave7.handleCategoryScopeToggle(k, t, b),
     ...ctx.wave3.domainRules, wave6: ctx.wave6.callbacks,
   });
   ctx.organizeMenu = wireOrganizeMenu({ primaryBtn: el.btnOrganizePrimary, caretBtn: el.btnOrganizeCaret, menu: el.organizeMenu, getSelection: () => ctx.organizeSel,
