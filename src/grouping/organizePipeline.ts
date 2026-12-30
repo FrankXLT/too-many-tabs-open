@@ -8,7 +8,7 @@ import { extractUrlSignals, isGroupableUrl, slugifyCategoryKey } from '../utils/
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGroupingPlan } from '../ai/geminiAdapter';
 import { buildFourSignalTabs, type RawTabForSignals, type StripNeighborTab } from '../ai/promptBuilder';
 import { buildLocalCombinedPlan, requestCombinedGroupingPlan } from '../ai/combinedIntentSchema';
-import { buildWave6HintsForTabs, extractContiguousTetherPairs } from '../ai/intentHintBuilder';
+import { buildWave6HintsForTabs } from '../ai/intentHintBuilder';
 import { listDomainRules, readCustomHubsSafe, recordDomainLearn } from '../storage/domainRuleStore';
 import { acquireMutationLock, generateUuid, getModelCache, getPreferences, getProvenance, getSecrets, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
 import { computeActiveTetherGroups, createEmptyDwellProvenanceState, flushQualifiedDwell, getDwellProvenance, type ActiveTetherSummary } from '../storage/provenanceTracker';
@@ -18,10 +18,11 @@ import { cloneVirtualTree, ensureWindowState, getVirtualTree, mutateVirtualTree,
 import { appendActivity, updateActiveRunPhase } from '../storage/activityLog';
 import { isReopenInProgress, saveWindowFingerprint, scheduleWindowFingerprintSave } from '../storage/windowPersistence';
 import { scheduleDeviceSync } from '../storage/syncStore';
-import { recordSubcategoryObservations } from '../storage/wave7Store';
 import { applyCurrentGroupGravity, buildLocalGroupPlan } from './domainMatcher';
 import { isTabProtected } from './groupExecutor';
-import { clampMaxDepth, clampMinSubgroupItems, inferSubgroupLens, isDurableSubcategoryLens, isJunkSubgroupLabel, orderDirectTabsWithTetherPairs } from './hierarchyPolicy';
+import { clampMaxDepth, clampMinSubgroupItems, isJunkSubgroupLabel } from './hierarchyPolicy';
+import { rebindMobileGroupsInWindow } from './mobileGroupBridge';
+import { alignTetherPairsInWindow, observeActiveSubcategories } from './organizePostCommit';
 import { buildBatchStandardSignals, classifyTabsWithPrecedence, collectTreeLearnEntries, hasLargeCategoryBucket, resolveAutoRouteDecision, toCategoryKeyMap, type PrecedenceClassification } from './precedenceResolver';
 import { sortWindowTabsContiguously } from './reorderOps';
 
@@ -286,47 +287,6 @@ function applyStandardToTree(
   return { groupedCount, newGroupsCreated, touchedWins };
 }
 
-async function alignTetherPairsInWindow(
-  winId: number, winState: VirtualTreeWindowState | undefined,
-  wave6Hints: PrecedenceClassification['wave6Hints'], minSubgroupItems: number, protectedTabs: ProtectedConfig,
-): Promise<void> {
-  if (!winState || wave6Hints.size === 0) return;
-  const live = (await chrome.tabs.query({ windowId: winId })).filter((t): t is chrome.tabs.Tab & { id: number } =>
-    typeof t.id === 'number' && !t.pinned && !isTabProtected(t, protectedTabs)).sort((a, b) => a.index - b.index);
-  const byCat = new Map<string, Array<{ id: number; index: number }>>();
-  for (const t of live) {
-    const a = winState.assignments[String(t.id)];
-    if (a && !(a.subgroupId && winState.subgroups[a.subgroupId])) byCat.set(a.categoryKey, [...(byCat.get(a.categoryKey) ?? []), { id: t.id, index: t.index }]);
-  }
-  for (const direct of byCat.values()) {
-    if (direct.length < 2) continue;
-    const tetherPairs = extractContiguousTetherPairs(wave6Hints, direct.map((t) => t.id), minSubgroupItems);
-    if (tetherPairs.length === 0) continue;
-    const ordered = orderDirectTabsWithTetherPairs(direct, tetherPairs);
-    if (ordered.some((t, i) => t.id !== direct[i]!.id)) {
-      try { await chrome.tabs.move(ordered.map((t) => t.id), { index: direct[0]!.index }); } catch { /* best-effort */ }
-    }
-  }
-}
-
-function observeActiveSubcategories(tree: VirtualTreeState, touchedWins: ReadonlySet<number>): void {
-  const obs = new Map<string, { categoryKey: string; subcategoryLabel: string; itemCount: number }>();
-  for (const winId of touchedWins) {
-    const win = tree.windows[String(winId)];
-    if (!win) continue;
-    const counts = new Map<string, number>();
-    for (const a of Object.values(win.assignments)) if (a.subgroupId && win.subgroups[a.subgroupId]) counts.set(a.subgroupId, (counts.get(a.subgroupId) ?? 0) + 1);
-    for (const [subId, itemCount] of counts.entries()) {
-      const sub = win.subgroups[subId];
-      if (!sub || !isDurableSubcategoryLens(inferSubgroupLens({ surface: 'tabs', label: sub.title, domains: [] }), sub.title)) continue;
-      const categoryKey = resolveCategoryKeyAlias(sub.parentCategoryKey), key = `${categoryKey}::${sub.title.toLowerCase()}`;
-      const prev = obs.get(key);
-      if (prev) prev.itemCount += itemCount; else obs.set(key, { categoryKey, subcategoryLabel: sub.title, itemCount });
-    }
-  }
-  if (obs.size > 0) void recordSubcategoryObservations(Array.from(obs.values())).catch(() => {});
-}
-
 async function commitUnderLock(
   options: OrganizePipelineOptions, eligibleTabs: readonly EligibleTabInfo[], classification: PrecedenceClassification,
   resolution: PipelineResolution, customHubs: readonly string[], bounds: HierarchyBounds,
@@ -354,7 +314,11 @@ async function commitUnderLock(
       } else if (resolution.standardAssignments) {
         ({ groupedCount, newGroupsCreated, touchedWins } = applyStandardToTree(latest, resolution.standardAssignments, verifiedTabWin, nowIso));
       }
-      for (const winId of touchedWins) pruneEmptySubgroups(ensureWindowState(latest, winId));
+      for (const winId of touchedWins) {
+        const win = ensureWindowState(latest, winId);
+        pruneEmptySubgroups(win);
+        rebindMobileGroupsInWindow(win, freshAllTabs.filter((t) => t.windowId === winId), undefined, freshTaxonomy.protectedTabs);
+      }
       return { prevTree, savedTree: cloneVirtualTree(latest) };
     });
     if (options.undoOverride) {

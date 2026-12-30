@@ -150,26 +150,35 @@ function renderTabRow(
   return row;
 }
 
+function hasLiveMobileGroup(
+  scopeKey: string, scopedTabs: PanelTabItem[], options: RenderTreeOptions,
+): boolean {
+  return options.mobileGroups?.[scopeKey] !== undefined
+    || scopedTabs.some((t) => !t.protected && typeof t.nativeGroupId === 'number' && t.nativeGroupId >= 0);
+}
+
 function appendMobileControl(
-  header: HTMLElement, actions: HTMLElement, catKey: string, subgroupId: string | null,
-  options: RenderTreeOptions, treeCb: TreeCallbacks,
+  actions: HTMLElement, catKey: string, subgroupId: string | null,
+  scopedTabs: PanelTabItem[], options: RenderTreeOptions, treeCb: TreeCallbacks,
 ): void {
   const scopeKey = mobileScopeKey(catKey, subgroupId);
-  const isMobileActive = options.mobileGroups?.[scopeKey] !== undefined;
-  if (isMobileActive) {
-    const pill = createEl('button', 'mobile-pill-btn');
+  if (hasLiveMobileGroup(scopeKey, scopedTabs, options)) {
+    const pill = createEl('button', 'mobile-pill-btn is-mobile-active');
     pill.type = 'button';
-    pill.title = 'On Mobile — click to dissolve synced group';
+    pill.title = 'Ungroup from Chrome & Mobile';
+    pill.setAttribute('aria-label', 'Ungroup from Chrome & Mobile');
     pill.setAttribute('aria-pressed', 'true');
-    pill.append(createMobilePhoneIcon(), 'On Mobile');
+    const closeGlyph = createEl('span', 'mobile-pill-x', '×');
+    closeGlyph.setAttribute('aria-hidden', 'true');
+    pill.append(createMobilePhoneIcon(), 'Mobile', closeGlyph);
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
       treeCb.onToggleMobileGroup?.(catKey, subgroupId, true);
     });
-    header.insertBefore(pill, actions);
+    actions.appendChild(pill);
   } else {
     const btn = createIconBtn(
-      createMobilePhoneIcon(), 'header-action-btn', 'Send to Mobile', 'Send to Mobile',
+      createMobilePhoneIcon(), 'header-action-btn', 'Sync to Mobile (Chrome Group)', 'Sync to Mobile (Chrome Group)',
       () => treeCb.onToggleMobileGroup?.(catKey, subgroupId, false),
     );
     btn.setAttribute('aria-pressed', 'false');
@@ -231,7 +240,7 @@ function renderSubgroupSection(
     createIconBtn(createCloseXIcon(), 'header-action-btn', 'Close subgroup', `Close ${sub.title} and its tabs`, () => treeCb.onCloseSubgroup(cat.categoryKey, sub.subgroupId)),
   );
   header.append(toggle, actions);
-  appendMobileControl(header, actions, cat.categoryKey, sub.subgroupId, options, treeCb);
+  appendMobileControl(actions, cat.categoryKey, sub.subgroupId, tabs, options, treeCb);
   wireHeaderDropTarget(header, cat.categoryKey, sub.subgroupId, treeCb);
   if (options.onExternalDrop) bindExternalLinkDropZone(header, { categoryKey: cat.categoryKey, subgroupId: sub.subgroupId }, options.onExternalDrop);
   wireSubgroupDrag(wrap, header, sub.subgroupId, cat.categoryKey, treeCb);
@@ -361,7 +370,7 @@ function renderCategorySection(
     createIconBtn(createCloseXIcon(), 'header-action-btn', 'Close category', `Close ${cat.label} and its tabs`, () => treeCb.onCloseCategory(cat.categoryKey)),
   );
   header.append(toggle, actions);
-  appendMobileControl(header, actions, cat.categoryKey, null, options, treeCb);
+  appendMobileControl(actions, cat.categoryKey, null, directTabs, options, treeCb);
   wireHeaderDropTarget(header, cat.categoryKey, null, treeCb);
   if (options.onExternalDrop) bindExternalLinkDropZone(header, { categoryKey: cat.categoryKey }, options.onExternalDrop);
   wireCategoryDrag(section, header, cat.categoryKey, treeCb);

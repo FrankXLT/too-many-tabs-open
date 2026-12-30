@@ -153,11 +153,23 @@ export function buildWave3Callbacks(deps: Wave3Deps): Wave3Callbacks {
         deps.withWindow((windowId) => (isActive
           ? deps.runBgAction<MobileGroupDissolveResult>(
               { type: 'tmto:dissolveMobileGroup', windowId, categoryKey, subgroupId },
-              () => ({ message: 'Dissolved Mobile group' }),
+              (res) => {
+                const hasUndo = Boolean(res.dissolvedCount > 0 && res.undoLabel);
+                return {
+                  message: hasUndo ? res.undoLabel! : 'Ungrouped from Chrome & Mobile',
+                  undo: hasUndo,
+                };
+              },
             )
           : deps.runBgAction<MobileGroupPushResult>(
               { type: 'tmto:pushToMobileGroup', windowId, categoryKey, subgroupId },
-              () => ({ message: 'Sent to Mobile' }),
+              (res) => {
+                const hasUndo = Boolean(res.undoLabel);
+                return {
+                  message: res.undoLabel || 'Synced to Mobile (Chrome Group)',
+                  undo: hasUndo,
+                };
+              },
             )));
       },
     },

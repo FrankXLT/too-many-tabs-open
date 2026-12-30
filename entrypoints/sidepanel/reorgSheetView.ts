@@ -229,26 +229,25 @@ export function renderReorgSheet(container: HTMLElement, state: ReorgSheetState,
   const focusSnap = captureInputFocus(container, '.reorg-guidance-input');
   container.hidden = false;
 
-  const sheet = createEl('div', 'reorg-sheet');
   const guidanceRow = createEl('div', 'reorg-guidance-row');
   guidanceRow.append(
     createSubmitInput('text-input reorg-guidance-input', 'Guidance...', 'Reorganization guidance',
       state.guidance, state.busy, cb.onGuidanceInput, cb.onPreview),
     createActionBtn('Preview', 'reorg-preview-btn', state.busy, () => { if (!state.busy) cb.onPreview(); }),
   );
-  sheet.append(
+  const children: HTMLElement[] = [
     buildModeControl(state, cb),
     buildScopeGrid(state, cb),
     buildHierarchyRow(state, cb),
     guidanceRow,
     createEl('p', 'reorg-exclusion-note', EXCLUDE_FOOTNOTE),
-  );
+  ];
   if (state.error !== null && state.error.length > 0) {
     const errEl = createEl('p', 'reorg-error', state.error);
     errEl.setAttribute('role', 'alert');
-    sheet.appendChild(errEl);
+    children.push(errEl);
   }
-  container.replaceChildren(sheet);
+  container.replaceChildren(...children);
   restoreInputFocus(container, focusSnap);
 }
 

@@ -1,39 +1,29 @@
-import { GROUP_TITLE_MAX_LEN, TAB_GROUP_COLORS } from '../config/constants';
-import type { TabGroupColor } from '../models/types';
-import type { VirtualTreeWindowState } from '../models/treeTypes';
-import type {
-  FocusWindowTabResult,
-  MobileGroupDissolveResult,
-  MobileGroupPushResult,
-  MobileGroupScope,
-} from '../models/wave3Types';
-import { acquireMutationLock, getTaxonomy, releaseMutationLock } from '../storage/localStore';
+import { DEFAULT_PROTECTED_TABS, GROUP_TITLE_MAX_LEN, TAB_GROUP_COLORS } from '../config/constants';
+import type { ProtectedConfig, TabGroupColor } from '../models/types';
+import type { MobileGroupUndoRecord, UndoSnapshot, VirtualTreeWindowState } from '../models/treeTypes';
+import type { FocusWindowTabResult, MobileGroupDissolveResult, MobileGroupPushResult, MobileGroupScope } from '../models/wave3Types';
+import { acquireMutationLock, getTaxonomy, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
 import { ensureWindowState, getVirtualTree, mutateVirtualTree } from '../storage/virtualTreeStore';
 import { isTabProtected, pickGroupColor } from './groupExecutor';
 
 const VALID_TAB_GROUP_COLORS = new Set<TabGroupColor>(TAB_GROUP_COLORS);
 const LOCK_BUSY_ERROR = 'Another tab operation is already in progress. Try again in a moment.';
 
-function isValidGroupId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
-}
+type MobileUndoRestoreResult = {
+  label: string; restoredTabs: number; skippedClosedTabs: number; removedBookmarkFolders: number;
+};
+
+const isValidGroupId = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
 
 function assertValidWindowId(windowId: number): void {
-  if (!Number.isInteger(windowId) || windowId <= 0) {
-    throw new Error(`Invalid windowId: ${windowId}`);
-  }
+  if (!Number.isInteger(windowId) || windowId <= 0) throw new Error(`Invalid windowId: ${windowId}`);
 }
 
 async function withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
   const lockToken = await acquireMutationLock();
-  if (!lockToken) {
-    throw new Error(LOCK_BUSY_ERROR);
-  }
-  try {
-    return await fn();
-  } finally {
-    await releaseMutationLock(lockToken);
-  }
+  if (!lockToken) throw new Error(LOCK_BUSY_ERROR);
+  try { return await fn(); } finally { await releaseMutationLock(lockToken); }
 }
 
 function isIgnorableUngroupError(err: unknown): boolean {
@@ -48,21 +38,15 @@ export function mobileScopeKey(categoryKey: string, subgroupId: string | null): 
 
 /** Returns the live Chrome `tabGroupId` mapped to `scope`, or `null` if not pushed on mobile. */
 export function getMobileGroupId(
-  win: VirtualTreeWindowState | undefined,
-  categoryKey: string,
-  subgroupId: string | null,
+  win: VirtualTreeWindowState | undefined, categoryKey: string, subgroupId: string | null,
 ): number | null {
   const groupId = win?.mobileGroups?.[mobileScopeKey(categoryKey, subgroupId)];
   return isValidGroupId(groupId) ? groupId : null;
 }
 
-/**
- * Returns `true` iff at least one group in `liveTabGroups` is NOT tracked as an
- * intentional `On Mobile` group in `win.mobileGroups`.
- */
+/** Returns `true` iff at least one group in `liveTabGroups` is NOT tracked as an intentional `Mobile` group. */
 export function hasNonMobileNativeGroups(
-  win: VirtualTreeWindowState | undefined,
-  liveTabGroups: ReadonlyArray<{ id: number }>,
+  win: VirtualTreeWindowState | undefined, liveTabGroups: ReadonlyArray<{ id: number }>,
 ): boolean {
   const mobileGroupIds = new Set<number>();
   if (win?.mobileGroups) {
@@ -73,71 +57,136 @@ export function hasNonMobileNativeGroups(
   return liveTabGroups.some((group) => !mobileGroupIds.has(group.id));
 }
 
-/** Prunes any `win.mobileGroups` entries whose Chrome `groupId` no longer exists in `liveTabGroups`. */
-export async function reconcileMobileGroups(
-  windowId: number,
-  liveTabGroups: ReadonlyArray<{ id: number }>,
-): Promise<boolean> {
-  const liveIds = new Set(liveTabGroups.map((group) => group.id));
-  return mutateVirtualTree((tree) => {
-    const win = tree.windows[String(windowId)];
-    if (!win?.mobileGroups) return false;
-    let mutated = false;
-    for (const [scopeKey, groupId] of Object.entries(win.mobileGroups)) {
-      if (!isValidGroupId(groupId) || !liveIds.has(groupId)) {
-        delete win.mobileGroups[scopeKey];
-        mutated = true;
+function pruneDeadMobileGroupEntries(win: VirtualTreeWindowState, liveGroupIds: Set<number>): boolean {
+  if (!win.mobileGroups) return false;
+  let mutated = false;
+  for (const [scopeKey, groupId] of Object.entries(win.mobileGroups)) {
+    if (!isValidGroupId(groupId) || !liveGroupIds.has(groupId)) { delete win.mobileGroups[scopeKey]; mutated = true; }
+  }
+  return mutated;
+}
+
+function findMajorityGroupId(tabs: readonly chrome.tabs.Tab[], liveGroupIds?: Set<number>): number | null {
+  if (tabs.length === 0) return null;
+  const counts = new Map<number, number>();
+  let bestGroupId: number | null = null;
+  let bestCount = 0;
+  for (const tab of tabs) {
+    if (!isValidGroupId(tab.groupId) || (liveGroupIds && !liveGroupIds.has(tab.groupId))) continue;
+    const nextCount = (counts.get(tab.groupId) ?? 0) + 1;
+    counts.set(tab.groupId, nextCount);
+    if (nextCount > bestCount) { bestCount = nextCount; bestGroupId = tab.groupId; }
+  }
+  return bestGroupId !== null && bestCount * 2 > tabs.length ? bestGroupId : null;
+}
+
+/**
+ * Rebinds `win.mobileGroups` entries to live Chrome tab groups by strict majority of
+ * non-protected member tabs, pruning dead IDs when `liveGroupIds` is provided and never
+ * promoting a subgroup's native group up to its parent category.
+ */
+export function rebindMobileGroupsInWindow(
+  win: VirtualTreeWindowState, liveTabs: chrome.tabs.Tab[], liveGroupIds?: Set<number>,
+  protectedPolicy: ProtectedConfig = DEFAULT_PROTECTED_TABS,
+): boolean {
+  let mutated = liveGroupIds ? pruneDeadMobileGroupEntries(win, liveGroupIds) : false;
+  if (win.mobileGroups) {
+    for (const k of Object.keys(win.mobileGroups)) {
+      if (k.startsWith('sub:') && !win.subgroups[k.slice(4)]) {
+        delete win.mobileGroups[k]; mutated = true;
       }
     }
+  }
+  const liveById = new Map<number, chrome.tabs.Tab>();
+  for (const tab of liveTabs) if (typeof tab.id === 'number') liveById.set(tab.id, tab);
+
+  const bySubgroup = new Map<string, chrome.tabs.Tab[]>();
+  const byCategory = new Map<string, chrome.tabs.Tab[]>();
+  const pushBucket = (map: Map<string, chrome.tabs.Tab[]>, key: string, tab: chrome.tabs.Tab) => {
+    const list = map.get(key) ?? []; list.push(tab); map.set(key, list);
+  };
+  for (const a of Object.values(win.assignments)) {
+    const tab = liveById.get(a.tabId);
+    if (!tab || isTabProtected(tab, protectedPolicy)) continue;
+    if (a.subgroupId && win.subgroups[a.subgroupId]) pushBucket(bySubgroup, a.subgroupId, tab);
+    else if (a.subgroupId === null) pushBucket(byCategory, a.categoryKey, tab);
+  }
+
+  const claimedGroupIds = new Set<number>();
+  for (const subId of Object.keys(win.subgroups)) {
+    const bestGroupId = findMajorityGroupId(bySubgroup.get(subId) ?? [], liveGroupIds);
+    if (bestGroupId === null) continue;
+    claimedGroupIds.add(bestGroupId);
+    const subKey = `sub:${subId}`;
+    win.mobileGroups ??= {};
+    if (win.mobileGroups[subKey] !== bestGroupId) { win.mobileGroups[subKey] = bestGroupId; mutated = true; }
+    const parentCategoryKey = win.subgroups[subId]!.parentCategoryKey;
+    const parentKey = `cat:${parentCategoryKey}`;
+    if (
+      win.mobileGroups[parentKey] === bestGroupId
+      && !(byCategory.get(parentCategoryKey) ?? []).some((t) => t.groupId === bestGroupId)
+    ) {
+      delete win.mobileGroups[parentKey]; mutated = true;
+    }
+  }
+  for (const [catKey, directMembers] of byCategory.entries()) {
+    const bestGroupId = findMajorityGroupId(directMembers, liveGroupIds);
+    if (bestGroupId === null || claimedGroupIds.has(bestGroupId)) continue;
+    const catScope = `cat:${catKey}`;
+    win.mobileGroups ??= {};
+    if (win.mobileGroups[catScope] !== bestGroupId) { win.mobileGroups[catScope] = bestGroupId; mutated = true; }
+  }
+  return mutated;
+}
+
+/** Prunes dead `win.mobileGroups` entries and optionally rebinds scopes from live tabs. */
+export async function reconcileMobileGroups(
+  windowId: number, liveTabGroups: ReadonlyArray<{ id: number }>, liveTabs?: chrome.tabs.Tab[],
+): Promise<boolean> {
+  const liveIds = new Set(liveTabGroups.map((group) => group.id));
+  const protectedPolicy = liveTabs ? (await getTaxonomy()).protectedTabs : undefined;
+  return mutateVirtualTree((tree) => {
+    const win = tree.windows[String(windowId)];
+    if (!win) return false;
+    const mutated = liveTabs
+      ? rebindMobileGroupsInWindow(win, liveTabs, liveIds, protectedPolicy)
+      : pruneDeadMobileGroupEntries(win, liveIds);
     if (mutated) win.updatedAt = new Date().toISOString();
     return mutated;
   });
 }
 
 function collectScopedTabIds(
-  liveTabs: chrome.tabs.Tab[],
-  win: VirtualTreeWindowState | undefined,
-  scope: MobileGroupScope,
-  protectedPolicy: Awaited<ReturnType<typeof getTaxonomy>>['protectedTabs'],
+  liveTabs: chrome.tabs.Tab[], win: VirtualTreeWindowState | undefined, scope: MobileGroupScope, protectedPolicy: ProtectedConfig,
 ): number[] {
   if (!win) return [];
-  const sortedTabs = [...liveTabs].sort((a, b) => a.index - b.index);
   const tabIds: number[] = [];
-  for (const tab of sortedTabs) {
+  for (const tab of [...liveTabs].sort((a, b) => a.index - b.index)) {
     if (typeof tab.id !== 'number' || isTabProtected(tab, protectedPolicy)) continue;
-    const assignment = win.assignments[String(tab.id)];
-    if (!assignment || assignment.categoryKey !== scope.categoryKey) continue;
-    if (scope.subgroupId !== null && assignment.subgroupId !== scope.subgroupId) continue;
+    const a = win.assignments[String(tab.id)];
+    if (!a || a.categoryKey !== scope.categoryKey) continue;
+    if (scope.subgroupId !== null && a.subgroupId !== scope.subgroupId) continue;
     tabIds.push(tab.id);
   }
   return tabIds;
 }
 
 function resolveGroupTitle(
-  scope: MobileGroupScope,
-  win: VirtualTreeWindowState | undefined,
-  categoryLabel: string | undefined,
+  scope: MobileGroupScope, win: VirtualTreeWindowState | undefined, categoryLabel: string | undefined,
 ): string {
   const subgroupTitle = scope.subgroupId ? win?.subgroups[scope.subgroupId]?.title?.trim() : undefined;
   const rawTitle = subgroupTitle || categoryLabel?.trim() || scope.categoryKey;
-  const capped = rawTitle.slice(0, GROUP_TITLE_MAX_LEN).trim();
-  return capped || scope.categoryKey.slice(0, GROUP_TITLE_MAX_LEN);
+  return rawTitle.slice(0, GROUP_TITLE_MAX_LEN).trim() || scope.categoryKey.slice(0, GROUP_TITLE_MAX_LEN);
 }
 
-async function recordMobileGroup(
-  scope: MobileGroupScope,
-  scopeKey: string,
-  groupId: number,
-): Promise<void> {
+async function recordMobileGroup(scope: MobileGroupScope, scopeKey: string, groupId: number): Promise<void> {
   await mutateVirtualTree((nextTree) => {
     const targetWin = ensureWindowState(nextTree, scope.windowId);
     targetWin.mobileGroups ??= {};
     if (scope.subgroupId === null) {
-      for (const existingKey of Object.keys(targetWin.mobileGroups)) {
-        if (!existingKey.startsWith('sub:')) continue;
-        const subId = existingKey.slice(4);
-        if (targetWin.subgroups[subId]?.parentCategoryKey === scope.categoryKey) {
-          delete targetWin.mobileGroups[existingKey];
+      for (const k of Object.keys(targetWin.mobileGroups)) {
+        if (k.startsWith('sub:') && targetWin.subgroups[k.slice(4)]?.parentCategoryKey === scope.categoryKey) {
+          delete targetWin.mobileGroups[k];
         }
       }
     }
@@ -146,13 +195,49 @@ async function recordMobileGroup(
   });
 }
 
-async function clearMobileGroupEntry(windowId: number, scopeKey: string): Promise<void> {
-  await mutateVirtualTree((nextTree) => {
-    const targetWin = nextTree.windows[String(windowId)];
-    if (targetWin?.mobileGroups && scopeKey in targetWin.mobileGroups) {
-      delete targetWin.mobileGroups[scopeKey];
-      targetWin.updatedAt = new Date().toISOString();
+async function createAndLabelNativeGroup(
+  windowId: number, tabIds: [number, ...number[]], title: string, color: TabGroupColor,
+  onOrphaned?: (groupId: number) => Promise<void>,
+): Promise<number> {
+  const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } });
+  try {
+    await chrome.tabGroups.update(groupId, { title, color, collapsed: true });
+    return groupId;
+  } catch (updateErr) {
+    let ungrouped = false;
+    try { await chrome.tabs.ungroup(tabIds); ungrouped = true; } catch { ungrouped = false; }
+    if (!ungrouped && onOrphaned) await onOrphaned(groupId);
+    throw updateErr;
+  }
+}
+
+async function ungroupTabsSafe(tabIds: number[]): Promise<number> {
+  const [firstTabId, ...restTabIds] = tabIds;
+  if (firstTabId === undefined) return 0;
+  try {
+    await chrome.tabs.ungroup([firstTabId, ...restTabIds]);
+    return tabIds.length;
+  } catch (err) {
+    if (!isIgnorableUngroupError(err)) throw err;
+    if (restTabIds.length === 0) return 0;
+    let ungrouped = 0;
+    for (const tabId of tabIds) {
+      try {
+        await chrome.tabs.ungroup([tabId]);
+        ungrouped += 1;
+      } catch (singleErr) {
+        if (!isIgnorableUngroupError(singleErr)) throw singleErr;
+      }
     }
+    return ungrouped;
+  }
+}
+
+async function pushMobileUndo(
+  kind: 'wave7-mobile-push' | 'wave7-mobile-dissolve', label: string, mobileUndo: MobileGroupUndoRecord,
+): Promise<void> {
+  await pushUndoSnapshot({
+    kind, label, createdAt: new Date().toISOString(), tabs: [], previousProvenance: {}, mobileUndo,
   });
 }
 
@@ -162,11 +247,9 @@ async function clearMobileGroupEntry(windowId: number, scopeKey: string): Promis
  */
 export async function pushToMobileGroup(scope: MobileGroupScope): Promise<MobileGroupPushResult> {
   assertValidWindowId(scope.windowId);
-
   return withMutationLock(async () => {
     const [taxonomy, tree, liveTabs, liveTabGroups] = await Promise.all([
-      getTaxonomy(),
-      getVirtualTree(),
+      getTaxonomy(), getVirtualTree(),
       chrome.tabs.query({ windowId: scope.windowId }),
       chrome.tabGroups.query({ windowId: scope.windowId }),
     ]);
@@ -189,30 +272,73 @@ export async function pushToMobileGroup(scope: MobileGroupScope): Promise<Mobile
 
     const knownColor = category && VALID_TAB_GROUP_COLORS.has(category.color) ? category.color : undefined;
     const color = pickGroupColor(scope.categoryKey, knownColor, undefined);
-
-    const groupId = await chrome.tabs.group({
-      tabIds: [firstTabId, ...restTabIds],
-      createProperties: { windowId: scope.windowId },
-    });
-
-    try {
-      await chrome.tabGroups.update(groupId, { title, color, collapsed: true });
-    } catch (updateErr) {
-      let ungrouped = false;
-      try {
-        await chrome.tabs.ungroup([firstTabId, ...restTabIds]);
-        ungrouped = true;
-      } catch {
-        ungrouped = false;
-      }
-      if (!ungrouped) {
-        await recordMobileGroup(scope, scopeKey, groupId);
-      }
-      throw updateErr;
-    }
+    const groupId = await createAndLabelNativeGroup(
+      scope.windowId, [firstTabId, ...restTabIds], title, color,
+      (orphanId) => recordMobileGroup(scope, scopeKey, orphanId),
+    );
 
     await recordMobileGroup(scope, scopeKey, groupId);
-    return { groupId, tabCount: tabIds.length, scopeKey, title };
+    await pushMobileUndo('wave7-mobile-push', `Sync "${title}" to Mobile`, {
+      action: 'push', windowId: scope.windowId, categoryKey: scope.categoryKey, subgroupId: scope.subgroupId,
+      scopeKey, groupId, title, color, tabIds,
+    });
+    return { groupId, tabCount: tabIds.length, scopeKey, title, undoLabel: `Synced "${title}" to Mobile` };
+  });
+}
+
+function collectDissolveTargetTabs(
+  liveTabs: chrome.tabs.Tab[], win: VirtualTreeWindowState | undefined, scope: MobileGroupScope,
+  recordedGroupId: unknown, protectedPolicy: ProtectedConfig = DEFAULT_PROTECTED_TABS,
+): { tabIds: number[]; primaryGroupId: number; ungroupedGroupIds: Set<number> } {
+  const seen = new Set<number>();
+  const tabIds: number[] = [];
+  const groupCounts = new Map<number, number>();
+  const ungroupedGroupIds = new Set<number>();
+  if (isValidGroupId(recordedGroupId)) ungroupedGroupIds.add(recordedGroupId);
+
+  for (const tab of [...liveTabs].sort((a, b) => a.index - b.index)) {
+    if (typeof tab.id !== 'number' || !Number.isInteger(tab.id) || tab.id < 0 || seen.has(tab.id)) continue;
+    const matchesRecorded = isValidGroupId(recordedGroupId) && tab.groupId === recordedGroupId;
+    const a = win?.assignments[String(tab.id)];
+    const matchesScope = Boolean(
+      !isTabProtected(tab, protectedPolicy)
+      && a && a.categoryKey === scope.categoryKey
+      && (scope.subgroupId === null || a.subgroupId === scope.subgroupId)
+      && isValidGroupId(tab.groupId),
+    );
+    if (!matchesRecorded && !matchesScope) continue;
+    seen.add(tab.id);
+    tabIds.push(tab.id);
+    if (isValidGroupId(tab.groupId)) {
+      ungroupedGroupIds.add(tab.groupId);
+      groupCounts.set(tab.groupId, (groupCounts.get(tab.groupId) ?? 0) + 1);
+    }
+  }
+
+  let primaryGroupId = isValidGroupId(recordedGroupId) ? recordedGroupId : 0;
+  if (!(isValidGroupId(recordedGroupId) && groupCounts.has(recordedGroupId))) {
+    let bestCount = 0;
+    for (const [gId, count] of groupCounts.entries()) {
+      if (count > bestCount) { bestCount = count; primaryGroupId = gId; }
+    }
+  }
+  return { tabIds, primaryGroupId, ungroupedGroupIds };
+}
+
+async function clearDissolvedMobileGroups(
+  windowId: number, scopeKey: string, subgroupId: string | null, emptiedGroupIds: Set<number>,
+): Promise<void> {
+  await mutateVirtualTree((nextTree) => {
+    const targetWin = nextTree.windows[String(windowId)];
+    if (!targetWin?.mobileGroups) return;
+    let mutated = false;
+    if (scopeKey in targetWin.mobileGroups) { delete targetWin.mobileGroups[scopeKey]; mutated = true; }
+    for (const [k, gId] of Object.entries(targetWin.mobileGroups)) {
+      if (emptiedGroupIds.has(gId) && (subgroupId === null || k.startsWith('sub:'))) {
+        delete targetWin.mobileGroups[k]; mutated = true;
+      }
+    }
+    if (mutated) targetWin.updatedAt = new Date().toISOString();
   });
 }
 
@@ -222,49 +348,141 @@ export async function pushToMobileGroup(scope: MobileGroupScope): Promise<Mobile
  */
 export async function dissolveMobileGroup(scope: MobileGroupScope): Promise<MobileGroupDissolveResult> {
   assertValidWindowId(scope.windowId);
-
   return withMutationLock(async () => {
     const scopeKey = mobileScopeKey(scope.categoryKey, scope.subgroupId);
-    const tree = await getVirtualTree();
-    const groupId = tree.windows[String(scope.windowId)]?.mobileGroups?.[scopeKey];
+    const [taxonomy, tree, liveTabs, liveTabGroups] = await Promise.all([
+      getTaxonomy(), getVirtualTree(),
+      chrome.tabs.query({ windowId: scope.windowId }),
+      chrome.tabGroups?.query ? chrome.tabGroups.query({ windowId: scope.windowId }) : Promise.resolve([]),
+    ]);
+    const win = tree.windows[String(scope.windowId)];
+    const { tabIds, primaryGroupId, ungroupedGroupIds } = collectDissolveTargetTabs(
+      liveTabs, win, scope, win?.mobileGroups?.[scopeKey], taxonomy.protectedTabs,
+    );
 
-    let dissolvedCount = 0;
-    if (isValidGroupId(groupId)) {
-      const liveTabs = await chrome.tabs.query({ windowId: scope.windowId });
-      const tabIds = liveTabs
-        .filter((tab): tab is chrome.tabs.Tab & { id: number } => typeof tab.id === 'number' && tab.groupId === groupId)
-        .map((tab) => tab.id);
-      const [firstTabId, ...restTabIds] = tabIds;
-      if (firstTabId !== undefined) {
-        try {
-          await chrome.tabs.ungroup([firstTabId, ...restTabIds]);
-          dissolvedCount = tabIds.length;
-        } catch (err) {
-          if (!isIgnorableUngroupError(err)) throw err;
-        }
+    const liveGroup = liveTabGroups.find((g) => g.id === primaryGroupId);
+    const category = taxonomy.categories.find((entry) => entry.categoryKey === scope.categoryKey);
+    const title = liveGroup?.title?.trim() || resolveGroupTitle(scope, win, category?.label);
+    const knownColor = category && VALID_TAB_GROUP_COLORS.has(category.color) ? category.color : undefined;
+    const color = liveGroup && VALID_TAB_GROUP_COLORS.has(liveGroup.color)
+      ? liveGroup.color
+      : pickGroupColor(scope.categoryKey, knownColor, undefined);
+
+    const dissolvedSet = new Set(tabIds);
+    const remainingGroupIds = new Set<number>();
+    for (const tab of liveTabs) {
+      if ((typeof tab.id !== 'number' || !dissolvedSet.has(tab.id)) && isValidGroupId(tab.groupId)) {
+        remainingGroupIds.add(tab.groupId);
       }
     }
+    const emptiedGroupIds = new Set([...ungroupedGroupIds].filter((gId) => !remainingGroupIds.has(gId)));
 
-    await clearMobileGroupEntry(scope.windowId, scopeKey);
-    return { dissolvedCount, scopeKey };
+    // If dissolvedCount === 0, every tab in tabIds threw an ignorable closed/ungrouped error (non-ignorable errors rethrow).
+    const dissolvedCount = await ungroupTabsSafe(tabIds);
+    await clearDissolvedMobileGroups(
+      scope.windowId, scopeKey, scope.subgroupId, dissolvedCount > 0 ? emptiedGroupIds : new Set<number>(),
+    );
+
+    if (dissolvedCount > 0) {
+      await pushMobileUndo('wave7-mobile-dissolve', `Ungroup "${title}" from Mobile`, {
+        action: 'dissolve', windowId: scope.windowId, categoryKey: scope.categoryKey, subgroupId: scope.subgroupId,
+        scopeKey, groupId: primaryGroupId, title, color, tabIds,
+      });
+      return { dissolvedCount, scopeKey, undoLabel: `Ungrouped "${title}" from Mobile` };
+    }
+    return { dissolvedCount: 0, scopeKey };
   });
+}
+
+async function restorePushedMobileUndo(
+  snapshot: UndoSnapshot, mobileUndo: MobileGroupUndoRecord,
+): Promise<MobileUndoRestoreResult> {
+  assertValidWindowId(mobileUndo.windowId);
+  const liveTabs = await chrome.tabs.query({ windowId: mobileUndo.windowId });
+  const ungroupIds = liveTabs
+    .filter((tab): tab is chrome.tabs.Tab & { id: number } => typeof tab.id === 'number' && tab.groupId === mobileUndo.groupId)
+    .map((tab) => tab.id);
+  const ungroupedCount = await ungroupTabsSafe(ungroupIds);
+
+  await mutateVirtualTree((tree) => {
+    const win = tree.windows[String(mobileUndo.windowId)];
+    if (!win?.mobileGroups) return;
+    let mutated = false;
+    for (const [k, gId] of Object.entries(win.mobileGroups)) {
+      if (gId === mobileUndo.groupId) { delete win.mobileGroups[k]; mutated = true; }
+    }
+    if (mutated) win.updatedAt = new Date().toISOString();
+  });
+
+  return {
+    label: snapshot.label ?? `Sync "${mobileUndo.title}" to Mobile`,
+    restoredTabs: ungroupedCount,
+    skippedClosedTabs: Math.max(0, mobileUndo.tabIds.length - ungroupedCount),
+    removedBookmarkFolders: 0,
+  };
+}
+
+async function recordRestoredMobileGroup(mobileUndo: MobileGroupUndoRecord, groupId: number): Promise<void> {
+  await mutateVirtualTree((tree) => {
+    const win = ensureWindowState(tree, mobileUndo.windowId);
+    win.mobileGroups ??= {};
+    win.mobileGroups[mobileUndo.scopeKey] = groupId;
+    for (const k of Object.keys(win.mobileGroups)) {
+      if (k.startsWith('sub:') && k !== mobileUndo.scopeKey && win.mobileGroups[k] === groupId && !win.subgroups[k.slice(4)]) {
+        delete win.mobileGroups[k];
+      }
+    }
+    win.updatedAt = new Date().toISOString();
+  });
+}
+
+async function restoreDissolvedMobileUndo(
+  snapshot: UndoSnapshot, mobileUndo: MobileGroupUndoRecord,
+): Promise<MobileUndoRestoreResult> {
+  assertValidWindowId(mobileUndo.windowId);
+  const [taxonomy, liveTabs] = await Promise.all([getTaxonomy(), chrome.tabs.query({ windowId: mobileUndo.windowId })]);
+  const liveById = new Map<number, chrome.tabs.Tab>();
+  for (const tab of liveTabs) if (typeof tab.id === 'number') liveById.set(tab.id, tab);
+
+  const seen = new Set<number>();
+  const survivingIds: number[] = [];
+  for (const tabId of mobileUndo.tabIds) {
+    if (seen.has(tabId)) continue;
+    seen.add(tabId);
+    const tab = liveById.get(tabId);
+    if (tab && !isTabProtected(tab, taxonomy.protectedTabs)) survivingIds.push(tabId);
+  }
+  const skippedClosedTabs = Math.max(0, seen.size - survivingIds.length);
+  const [firstTabId, ...restTabIds] = survivingIds;
+  const label = snapshot.label ?? `Ungroup "${mobileUndo.title}" from Mobile`;
+  if (firstTabId === undefined) return { label, restoredTabs: 0, skippedClosedTabs, removedBookmarkFolders: 0 };
+
+  const newGroupId = await createAndLabelNativeGroup(
+    mobileUndo.windowId, [firstTabId, ...restTabIds], mobileUndo.title, mobileUndo.color,
+    (orphanId) => recordRestoredMobileGroup(mobileUndo, orphanId),
+  );
+  await recordRestoredMobileGroup(mobileUndo, newGroupId);
+
+  return { label, restoredTabs: survivingIds.length, skippedClosedTabs, removedBookmarkFolders: 0 };
+}
+
+/** Reverses a captured Wave 7 Mobile Group push or dissolve Undo snapshot (caller holds mutation lock). */
+export async function restoreMobileGroupUndo(snapshot: UndoSnapshot): Promise<MobileUndoRestoreResult> {
+  if (!snapshot.mobileUndo) {
+    return { label: snapshot.label ?? 'Undid mobile group action', restoredTabs: 0, skippedClosedTabs: 0, removedBookmarkFolders: 0 };
+  }
+  return snapshot.mobileUndo.action === 'push'
+    ? restorePushedMobileUndo(snapshot, snapshot.mobileUndo)
+    : restoreDissolvedMobileUndo(snapshot, snapshot.mobileUndo);
 }
 
 /** Focuses a target Chrome window (restoring minimized windows to `'normal'`) and activates `tabId`. */
 export async function focusWindowTab(windowId: number, tabId: number): Promise<FocusWindowTabResult> {
   assertValidWindowId(windowId);
-  if (!Number.isInteger(tabId) || tabId <= 0) {
-    throw new Error(`Invalid tabId: ${tabId}`);
-  }
-
+  if (!Number.isInteger(tabId) || tabId <= 0) throw new Error(`Invalid tabId: ${tabId}`);
   const win = await chrome.windows.get(windowId);
   const restoredFromMinimized = win.state === 'minimized';
-  if (restoredFromMinimized) {
-    await chrome.windows.update(windowId, { state: 'normal', focused: true });
-  } else {
-    await chrome.windows.update(windowId, { focused: true });
-  }
+  await chrome.windows.update(windowId, restoredFromMinimized ? { state: 'normal', focused: true } : { focused: true });
   await chrome.tabs.update(tabId, { active: true });
-
   return { focused: true, restoredFromMinimized };
 }

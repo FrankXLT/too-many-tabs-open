@@ -10,6 +10,7 @@ import { removeBookmarkFolders, saveCategoryWithSubgroups, saveTabsAsBundle, typ
 import { restoreBookmarkEditUndo } from '../bookmarks/toolbarSliceOps';
 import { redactUrl } from '../utils/urlUtils';
 import { isTabProtected, undoLastGrouping } from './groupExecutor';
+import { restoreMobileGroupUndo } from './mobileGroupBridge';
 import { restoreCategoryOrder, sortWindowTabsContiguously } from './reorderOps';
 import { reconcilePreviousTree, removeTabsSafe, restoreTabIndices, undoOpenedTabsSnapshot } from './undoOpenTabs';
 
@@ -432,6 +433,11 @@ export async function undoLastAction(): Promise<UndoActionResult> {
         removedBookmarkFolders: res.removedFolders,
         ...(res.failedCount > 0 ? { notice: `Could not restore ${res.failedCount} bookmark item(s)` } : {}),
       };
+    }
+    if (snapshot.kind === 'wave7-mobile-push' || snapshot.kind === 'wave7-mobile-dissolve') {
+      const res = await restoreMobileGroupUndo(snapshot);
+      await popUndoSnapshot();
+      return { ...res, remainingSteps: (await peekUndoStack()).length };
     }
     const summary = snapshot.kind === 'wave2-close-group' || snapshot.kind === 'wave2-save-close' || snapshot.kind === 'wave2-close-tab'
       ? await undoClosedTabsSnapshot(snapshot)

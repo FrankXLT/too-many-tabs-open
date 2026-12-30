@@ -185,8 +185,17 @@ export default defineBackground(() => {
     if (typeof group?.windowId !== 'number' || group.windowId <= 0) return;
     const windowId = group.windowId;
     runSafe(async () => {
-      const liveGroups = await chrome.tabGroups.query({ windowId });
-      await reconcileMobileGroups(windowId, liveGroups);
+      const lockToken = await acquireMutationLock();
+      if (!lockToken) return;
+      try {
+        const [liveGroups, liveTabs] = await Promise.all([
+          chrome.tabGroups.query({ windowId }),
+          chrome.tabs.query({ windowId }),
+        ]);
+        await reconcileMobileGroups(windowId, liveGroups, liveTabs);
+      } finally {
+        await releaseMutationLock(lockToken);
+      }
     });
   });
 

@@ -205,6 +205,7 @@ function buildCurrentTabItems(
       muted: Boolean(t.mutedInfo?.muted),
       pinned: Boolean(t.pinned), protected: isTabProtected(t, taxonomy.protectedTabs),
       assignedBy: winState?.assignments[String(t.id)]?.assignedBy,
+      ...(typeof t.groupId === 'number' && t.groupId >= 0 ? { nativeGroupId: t.groupId } : {}),
     }));
   const openCounts: Record<string, number> = {};
   for (const tab of currentTabs) {

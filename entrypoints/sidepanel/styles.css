@@ -157,14 +157,16 @@ button:focus-visible, summary:focus-visible, select:focus-visible, input:focus-v
 .actions-visible .header-actions, .header-actions.actions-visible { opacity: 1; pointer-events: auto; }
 .header-action-btn { width: 22px; height: 22px; flex: 0 0 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 11px; font-weight: 500; cursor: pointer; transition: background 100ms ease; }
 .header-action-btn:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
-.mobile-pill-btn, .header-action-btn.is-mobile-active { display: inline-flex; align-items: center; gap: 3px; width: auto; height: 19px; flex: 0 0 auto; padding: 2px 6px; border: 0; border-radius: 999px; background: light-dark(#e8f0fe, #1f3350); color: light-dark(#1a73e8, #8ab4f8); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent); font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; opacity: 1; pointer-events: auto; cursor: pointer; }
-.mobile-pill-btn svg, .header-action-btn.is-mobile-active svg { width: 12px; height: 12px; }
-.mobile-pill-btn:hover, .header-action-btn.is-mobile-active:hover { background: light-dark(#d2e3fc, #284266); }
+.mobile-pill-btn, .header-action-btn.is-mobile-active { -webkit-appearance: none; appearance: none; display: inline-flex; align-items: center; gap: 3px; width: auto; height: 19px; flex: 0 0 auto; padding: 2px 6px; border: 0; border-radius: 999px; background: light-dark(#e8f0fe, #1f3350); color: light-dark(#1a73e8, #8ab4f8); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent); font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; opacity: 1; pointer-events: auto; cursor: pointer; transition: background 100ms ease, box-shadow 100ms ease; }
+.mobile-pill-btn svg, .header-action-btn.is-mobile-active svg { width: 12px; height: 12px; flex: 0 0 auto; }
+.mobile-pill-x { margin-inline-start: 1px; font-size: 11.5px; line-height: 1; opacity: 0.72; transition: opacity 100ms ease; }
+.mobile-pill-btn:hover, .header-action-btn.is-mobile-active:hover { background: light-dark(#d2e3fc, #284266); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent); }
+.mobile-pill-btn:hover .mobile-pill-x, .mobile-pill-btn:focus-visible .mobile-pill-x { opacity: 1; }
 .header-actions:has(.is-mobile-active) { opacity: 1; pointer-events: auto; padding-inline-start: 14px; }
-.group-header:not(:hover):not(:focus-within):not(.actions-visible) .header-actions:has(.is-mobile-active) > .header-action-btn:not(.is-mobile-active),
-.subgroup-header:not(:hover):not(:focus-within):not(.actions-visible) .header-actions:has(.is-mobile-active) > .header-action-btn:not(.is-mobile-active) { display: none; }
+.group-header:not(:hover):not(:focus-within):not(.actions-visible) .header-actions:has(.is-mobile-active) > :not(.is-mobile-active),
+.subgroup-header:not(:hover):not(:focus-within):not(.actions-visible) .header-actions:has(.is-mobile-active) > :not(.is-mobile-active) { display: none; }
 .group-header:has(> .header-actions .is-mobile-active) .group-toggle,
-.subgroup-header:has(> .header-actions .is-mobile-active) .subgroup-toggle { padding-inline-end: 82px; }
+.subgroup-header:has(> .header-actions .is-mobile-active) .subgroup-toggle { padding-inline-end: 84px; }
 
 .drag-grip { width: 14px; height: 16px; flex: 0 0 14px; display: inline-flex; align-items: center; justify-content: center; opacity: 0; cursor: grab; color: inherit; -webkit-user-select: none; user-select: none; touch-action: none; transition: opacity 120ms ease; }
 .drag-grip svg { width: 12px; height: 12px; }

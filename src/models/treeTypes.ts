@@ -3,7 +3,7 @@
  * and cross-source Side Panel data contracts.
  */
 
-import type { ProvenanceEntry, UndoTabRecord } from './types';
+import type { ProvenanceEntry, TabGroupColor, UndoTabRecord } from './types';
 import type { BookmarkUndoRecord } from './wave5Types';
 
 /** Virtual Intent Subgroup nested inside a Level-1 Category (per-window). */
@@ -70,7 +70,22 @@ export type UndoSnapshotKind =
   | 'wave2-move'
   | 'wave4-split'
   | 'wave4-open-bookmarks'
-  | 'wave5-bookmark-edit';
+  | 'wave5-bookmark-edit'
+  | 'wave7-mobile-push'
+  | 'wave7-mobile-dissolve';
+
+/** Captured Mobile Group push/dissolve descriptor enabling Undo restoration. */
+export interface MobileGroupUndoRecord {
+  action: 'push' | 'dissolve';
+  windowId: number;
+  categoryKey: string;
+  subgroupId: string | null;
+  scopeKey: string;
+  groupId: number;
+  title: string;
+  color: TabGroupColor;
+  tabIds: number[];
+}
 
 /** Saved bundle backup captured for Undo restoration after Open & Clear. */
 export interface SavedBundleUndoBackup {
@@ -96,6 +111,7 @@ export interface UndoSnapshot {
   openedTabIds?: number[];
   restoredBundleBackup?: SavedBundleUndoBackup;
   bookmarkUndo?: BookmarkUndoRecord;
+  mobileUndo?: MobileGroupUndoRecord;
 }
 
 /** Single bookmark entry inside a saved bundle folder (`Other Bookmarks/TMTO Saved/<Category>/<Bundle>`). */
@@ -181,6 +197,7 @@ export interface PanelTabItem {
   pinned: boolean;
   protected: boolean;
   assignedBy?: 'rule' | 'ai' | 'user' | 'opener' | 'bookmark' | 'rehydrated';
+  nativeGroupId?: number;
 }
 
 /** Root bucket identifier for Chrome's bookmark tree roots. */

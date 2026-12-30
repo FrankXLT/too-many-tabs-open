@@ -151,12 +151,14 @@ export type MobileGroupPushResult = {
   tabCount: number;
   scopeKey: string;
   title: string;
+  undoLabel?: string;
 };
 
 /** Summary returned after dissolving a Mobile Group back out of Chrome's native tab strip. */
 export type MobileGroupDissolveResult = {
   dissolvedCount: number;
   scopeKey: string;
+  undoLabel?: string;
 };
 
 /** Summary returned after reopening a recently closed window snapshot. */

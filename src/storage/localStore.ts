@@ -1,5 +1,5 @@
 import {
-  DEFAULT_GEMINI_MODEL, DEFAULT_PREFERENCES, MUTATION_LOCK_TTL_MS, STORAGE_KEYS, UNDO_STACK_MAX,
+  DEFAULT_GEMINI_MODEL, DEFAULT_PREFERENCES, MUTATION_LOCK_TTL_MS, STORAGE_KEYS, TAB_GROUP_COLORS, UNDO_STACK_MAX,
   createDefaultCorrectionLedger, createDefaultTaxonomy,
 } from '../config/constants';
 import type {
@@ -399,12 +399,18 @@ export async function replaceProvenance(next: Record<string, ProvenanceEntry>): 
 
 const VALID_UNDO_KINDS = new Set<string>([
   'wave1-group', 'wave2-organize', 'wave2-split', 'wave2-dissolve',
-  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move', 'wave4-split', 'wave4-open-bookmarks', 'wave5-bookmark-edit',
+  'wave2-close-tab', 'wave2-close-group', 'wave2-save-close', 'wave2-move',
+  'wave4-split', 'wave4-open-bookmarks', 'wave5-bookmark-edit', 'wave7-mobile-push', 'wave7-mobile-dissolve',
 ]);
 
+const VALID_GROUP_COLORS = new Set<string>(TAB_GROUP_COLORS);
 const isStringArray = (v: unknown): boolean => Array.isArray(v) && v.every((s) => typeof s === 'string');
 const isRestoredBundleBackup = (v: unknown): boolean => isPlainObject(v) && typeof v.categoryKey === 'string' && typeof v.categoryLabel === 'string' && typeof v.bundleTitle === 'string' && (v.folderId === undefined || typeof v.folderId === 'string') && Array.isArray(v.tabs) && v.tabs.every((t) => isPlainObject(t) && typeof t.title === 'string' && typeof t.url === 'string');
 const isBookmarkUndo = (v: unknown): boolean => isPlainObject(v) && typeof v.reason === 'string' && isStringArray(v.createdFolderIds) && (v.backupFolderId === undefined || typeof v.backupFolderId === 'string') && Array.isArray(v.rootNodes) && v.rootNodes.every((n) => isPlainObject(n) && typeof n.id === 'string' && typeof n.parentId === 'string' && typeof n.index === 'number' && Number.isFinite(n.index) && typeof n.title === 'string' && (n.url === undefined || typeof n.url === 'string'));
+const isMobileUndo = (v: unknown, kind: string): boolean => isPlainObject(v) && v.action === (kind === 'wave7-mobile-push' ? 'push' : 'dissolve')
+  && typeof v.windowId === 'number' && Number.isInteger(v.windowId) && v.windowId > 0 && typeof v.categoryKey === 'string' && v.categoryKey.length > 0
+  && (v.subgroupId === null || (typeof v.subgroupId === 'string' && v.subgroupId.length > 0)) && typeof v.scopeKey === 'string' && v.scopeKey === (v.subgroupId ? `sub:${v.subgroupId}` : `cat:${v.categoryKey}`)
+  && typeof v.groupId === 'number' && Number.isInteger(v.groupId) && v.groupId >= 0 && typeof v.title === 'string' && typeof v.color === 'string' && VALID_GROUP_COLORS.has(v.color) && Array.isArray(v.tabIds) && v.tabIds.every((id) => typeof id === 'number' && Number.isInteger(id) && id >= 0);
 
 function isUndoSnapshot(value: unknown): value is UndoSnapshot {
   return (
@@ -416,7 +422,8 @@ function isUndoSnapshot(value: unknown): value is UndoSnapshot {
     (value.previousCategoryOrder === undefined || isStringArray(value.previousCategoryOrder)) &&
     (value.openedTabIds === undefined || (Array.isArray(value.openedTabIds) && value.openedTabIds.every((n) => typeof n === 'number' && Number.isFinite(n)))) &&
     (value.restoredBundleBackup === undefined || isRestoredBundleBackup(value.restoredBundleBackup)) &&
-    (value.bookmarkUndo === undefined || isBookmarkUndo(value.bookmarkUndo))
+    (value.bookmarkUndo === undefined || isBookmarkUndo(value.bookmarkUndo)) &&
+    (value.kind === 'wave7-mobile-push' || value.kind === 'wave7-mobile-dissolve' ? isMobileUndo(value.mobileUndo, value.kind) : value.mobileUndo === undefined)
   );
 }
 

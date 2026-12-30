@@ -245,6 +245,7 @@ describe('pushToMobileGroup', () => {
       tabCount: 2,
       scopeKey: 'cat:research',
       title: 'Research',
+      undoLabel: 'Synced "Research" to Mobile',
     });
     expect(env.chromeStub.tabs.group).toHaveBeenCalledWith({
       tabIds: [10, 11],
@@ -359,7 +360,11 @@ describe('dissolveMobileGroup', () => {
 
     const result = await dissolveMobileGroup({ windowId: 1, categoryKey: 'research', subgroupId: null });
 
-    expect(result).toEqual({ dissolvedCount: 2, scopeKey: 'cat:research' });
+    expect(result).toEqual({
+      dissolvedCount: 2,
+      scopeKey: 'cat:research',
+      undoLabel: 'Ungrouped "Research" from Mobile',
+    });
     expect(env.chromeStub.tabs.ungroup).toHaveBeenCalledWith([10, 11]);
     expect(env.tabsMap.get(10)?.groupId).toBe(-1);
     expect(env.tabsMap.get(11)?.groupId).toBe(-1);
@@ -407,7 +412,7 @@ describe('dissolveMobileGroup', () => {
 });
 
 describe('hasNonMobileNativeGroups & reconcileMobileGroups', () => {
-  it('suppresses migration banner when only On Mobile groups exist and shows it when unknown native groups exist', () => {
+  it('suppresses migration banner when only Mobile groups exist and shows it when unknown native groups exist', () => {
     const win = mockTreeState.tree.windows['1']!;
     win.mobileGroups = { 'cat:research': 700, 'sub:sg-arch': 701 };
 

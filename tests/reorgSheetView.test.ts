@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBookmarksViewState } from '../entrypoints/sidepanel/bookmarksView';
 import {
@@ -335,4 +337,46 @@ describe('reorgSheetView & wave5Wiring Wave 5 contracts', () => {
 
     controller.dispose();
   });
+
+  it('renders controls directly into container without nesting a duplicate .reorg-sheet and marks active mode pill', () => {
+    const container = new DomNode('DIV');
+    container.className = 'reorg-sheet';
+    const cb = makeSheetCallbacks();
+
+    renderReorgSheet(container as unknown as HTMLElement, makeSheetState({ mode: 'category_purpose' }), cb);
+    expect(container.querySelectorAll('.reorg-sheet')).toHaveLength(0);
+    expect(container.children.map((c) => c.className)).toEqual([
+      'reorg-mode-group',
+      'reorg-checks',
+      'reorg-hierarchy-row',
+      'reorg-guidance-row',
+      'reorg-exclusion-note',
+    ]);
+
+    for (const mode of ['existing', 'category', 'category_purpose'] as const) {
+      renderReorgSheet(container as unknown as HTMLElement, makeSheetState({ mode }), cb);
+      const modeBtns = container.querySelectorAll('.reorg-mode-btn');
+      expect(modeBtns.map((b) => b.textContent)).toEqual(['Existing', 'Category', 'Category + Purpose']);
+      for (const btn of modeBtns) {
+        const active = btn.dataset.mode === mode;
+        expect(btn.classList.contains('reorg-mode-btn')).toBe(true);
+        expect(btn.classList.contains('is-active')).toBe(active);
+        expect(btn.getAttribute('aria-checked')).toBe(String(active));
+      }
+    }
+  });
+
+  it('keeps reorgSheet.css pill reset rules, elevated active box-shadow, zero !important, and <= 500 lines', () => {
+    const cssPath = resolve(process.cwd(), 'entrypoints/sidepanel/reorgSheet.css');
+    const css = readFileSync(cssPath, 'utf8');
+    const lineCount = css.replace(/\r?\n$/, '').split(/\r?\n/).length;
+
+    expect(css).toContain('appearance: none');
+    expect(css).toContain('-webkit-appearance: none');
+    expect(css).toContain('border-radius: 999px');
+    expect(css).toMatch(/\.reorg-mode-btn\.is-active[\s\S]*?box-shadow:\s*0 1px 2px/);
+    expect(css).not.toContain('!important');
+    expect(lineCount).toBeLessThanOrEqual(500);
+  });
 });
+
