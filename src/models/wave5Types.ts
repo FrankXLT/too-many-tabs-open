@@ -42,7 +42,16 @@ export interface BookmarkUndoNode {
 export interface BookmarkUndoRecord {
   rootNodes: BookmarkUndoNode[];
   createdFolderIds: string[];
+  createdBookmarkIds?: string[];
   backupFolderId?: string;
+  moveMeta?: { bookmarkId: string; previousParentId: string; previousIndex: number; newParentId: string; newIndex: number; title: string };
+  restoredBundleBackup?: {
+    folderTitle: string;
+    parentId: string;
+    index: number;
+    categoryKey: string;
+    items: Array<{ title: string; url: string; subgroupName?: string | null; originalIndex: number }>;
+  };
   reason: string;
 }
 
@@ -53,6 +62,7 @@ export interface UnifiedBookmarkLeafNode {
   parentId: string;
   title: string;
   url: string;
+  index?: number;
   dateAdded?: number;
   sourceRoot: 'bookmarks-bar' | 'other' | 'mobile';
   toolbarState: 'full' | 'none';
@@ -64,8 +74,11 @@ export interface UnifiedBookmarkFolderNode {
   kind: 'folder';
   id: string;
   parentId: string;
+  chromeFolderId?: string;
+  chromeParentId?: string;
   title: string;
   path: string[];
+  index?: number;
   dateAdded?: number;
   directBookmarkCount: number;
   totalBookmarkCount: number;

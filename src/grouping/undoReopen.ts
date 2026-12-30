@@ -6,7 +6,8 @@ import {
   cloneVirtualTree, ensureWindowState, getVirtualTree, mutateVirtualTree, pruneEmptySubgroups,
 } from '../storage/virtualTreeStore';
 import { scheduleDeviceSync } from '../storage/syncStore';
-import { removeBookmarkFolders, saveCategoryWithSubgroups, saveTabsAsBundle, type SaveTabInput } from '../bookmarks/bookmarkStore';
+import { getBookmarksApi, removeBookmarkFolders, restoreBundleItemsToFolder, saveCategoryWithSubgroups, saveTabsAsBundle, type SaveTabInput } from '../bookmarks/bookmarkStore';
+import { computeBookmarkUndoMoveIndex, restoreBookmarkSubtreeExact } from '../bookmarks/bookmarkUndoOps';
 import { restoreBookmarkEditUndo } from '../bookmarks/toolbarSliceOps';
 import { redactUrl } from '../utils/urlUtils';
 import { isTabProtected, undoLastGrouping } from './groupExecutor';
@@ -18,7 +19,7 @@ const LOCK_BUSY_ERROR = 'Another tab operation is already in progress. Try again
 
 export interface UndoActionResult {
   label: string; restoredTabs: number; remainingSteps: number; skippedClosedTabs: number; removedBookmarkFolders: number;
-  closedTabs?: number; notice?: string;
+  closedTabs?: number; notice?: string; isBookmarkAction?: boolean; restoredCount?: number; reason?: string; ok?: boolean;
 }
 
 interface CloseCandidates {
@@ -403,6 +404,67 @@ async function undoVirtualTreeSnapshot(snapshot: UndoSnapshot): Promise<Omit<Und
   return { label: snapshot.label ?? 'Undid virtual tree change', restoredTabs, skippedClosedTabs, removedBookmarkFolders: 0 };
 }
 
+async function undoBookmarkEditSnapshot(snapshot: UndoSnapshot): Promise<UndoActionResult> {
+  const bu = snapshot.bookmarkUndo;
+  const build = (label: string, count: number, rem: number, failed: number, removed = 0, reason?: string, ok = true): UndoActionResult => ({
+    ...(ok ? {} : { ok: false }), label, restoredTabs: count, restoredCount: count, remainingSteps: rem, skippedClosedTabs: failed,
+    removedBookmarkFolders: removed, isBookmarkAction: true, ...(reason ? { reason } : {}),
+    ...(failed > 0 ? { notice: `Could not restore ${failed} bookmark item(s)` } : {}),
+  });
+  const failNoPop = async (failed: number, removed: number, reason?: string) =>
+    build(`Could not restore ${failed} bookmark item(s)`, 0, (await peekUndoStack()).length, failed, removed, reason, false);
+  if (!bu) { await popUndoSnapshot(); return build(snapshot.label ?? 'Undid bookmark edit', 0, (await peekUndoStack()).length, 0); }
+  const api = getBookmarksApi();
+  if (bu.reason === 'delete-saved-bundle' && bu.rootNodes.length > 0) {
+    const { restoredCount, failedCount } = await restoreBookmarkSubtreeExact(api, bu.rootNodes);
+    if (failedCount > 0 && restoredCount === 0) return failNoPop(failedCount, 0, bu.reason);
+    await popUndoSnapshot();
+    return build(snapshot.label ?? 'Restored saved bundle', restoredCount, (await peekUndoStack()).length, failedCount, 0, bu.reason);
+  }
+  if (bu.restoredBundleBackup) {
+    const b = bu.restoredBundleBackup;
+    const categoryLabel = (await getTaxonomy()).categories.find((c) => c.categoryKey === b.categoryKey)?.label || b.categoryKey;
+    const tabs = [...b.items].sort((a, x) => a.originalIndex - x.originalIndex).map((it) => ({ title: it.title, url: it.url }));
+    const res = await restoreBundleItemsToFolder({ categoryLabel, bundleTitle: b.folderTitle, tabs });
+    let failed = res.failedTabs.length;
+    if (api && res.folderId && b.parentId && b.index >= 0) {
+      try { await api.move(res.folderId, { parentId: b.parentId, index: b.index }); } catch { failed += 1; }
+    }
+    if (failed > 0 && res.restoredCount === 0) return failNoPop(failed, 0, bu.reason);
+    await popUndoSnapshot();
+    return build(snapshot.label ?? `Restored "${b.folderTitle}"`, res.restoredCount, (await peekUndoStack()).length, failed, 0, bu.reason);
+  }
+  const res = await restoreBookmarkEditUndo(bu);
+  const removedFolders = res.removedFolders ?? 0, removedBookmarks = (res as { removedBookmarks?: number }).removedBookmarks ?? 0;
+  let count = res.restoredCount + removedFolders + removedBookmarks, failed = res.failedCount;
+  if (api && bu.reason === 'update-bookmark') {
+    for (const r of bu.rootNodes) {
+      if (r.url === undefined) continue;
+      let live: chrome.bookmarks.BookmarkTreeNode | undefined;
+      try { [live] = await api.get(r.id); } catch { if (res.restoredCount === 0) failed += 1; continue; }
+      if (live && live.url !== r.url) {
+        try { await api.update(r.id, { url: r.url }); count = Math.max(count, 1); } catch { failed += 1; }
+      }
+    }
+  }
+  if (api && bu.moveMeta) {
+    const m = bu.moveMeta;
+    let live: chrome.bookmarks.BookmarkTreeNode | undefined;
+    try { [live] = await api.get(m.bookmarkId); } catch { if (res.restoredCount === 0) failed += 1; }
+    if (live && (live.parentId !== m.previousParentId || (typeof live.index === 'number' && live.index !== m.previousIndex))) {
+      const rawIdx = computeBookmarkUndoMoveIndex(live.index ?? m.newIndex, m.previousIndex, live.parentId === m.previousParentId, true);
+      try {
+        const siblingCount = (await api.getChildren(m.previousParentId)).length;
+        await api.move(m.bookmarkId, { parentId: m.previousParentId, index: Math.min(Math.max(0, rawIdx), siblingCount) });
+        count = Math.max(count, 1);
+      } catch { failed += 1; }
+    }
+  }
+  if (failed > 0 && count === 0) return failNoPop(failed, removedFolders, bu.reason);
+  await popUndoSnapshot();
+  return build(snapshot.label ?? 'Undid bookmark edit', count, (await peekUndoStack()).length, failed, removedFolders, bu.reason);
+}
+
 /** Reverses the newest Undo snapshot (Wave 1 native grouping, Wave 2 virtual tree / close / save-close, or Wave 4 bookmark open). */
 export async function undoLastAction(): Promise<UndoActionResult> {
   const lockToken = await acquireMutationLock();
@@ -419,20 +481,7 @@ export async function undoLastAction(): Promise<UndoActionResult> {
       return await undoOpenedTabsSnapshot(snapshot);
     }
     if (snapshot.kind === 'wave5-bookmark-edit') {
-      if (!snapshot.bookmarkUndo) {
-        await popUndoSnapshot();
-        return { label: snapshot.label ?? 'Undid bookmark edit', restoredTabs: 0, remainingSteps: (await peekUndoStack()).length, skippedClosedTabs: 0, removedBookmarkFolders: 0 };
-      }
-      const res = await restoreBookmarkEditUndo(snapshot.bookmarkUndo);
-      await popUndoSnapshot();
-      return {
-        label: snapshot.label ?? 'Undid bookmark edit',
-        restoredTabs: res.restoredCount,
-        remainingSteps: (await peekUndoStack()).length,
-        skippedClosedTabs: res.failedCount,
-        removedBookmarkFolders: res.removedFolders,
-        ...(res.failedCount > 0 ? { notice: `Could not restore ${res.failedCount} bookmark item(s)` } : {}),
-      };
+      return await undoBookmarkEditSnapshot(snapshot);
     }
     if (snapshot.kind === 'wave7-mobile-push' || snapshot.kind === 'wave7-mobile-dissolve') {
       const res = await restoreMobileGroupUndo(snapshot);

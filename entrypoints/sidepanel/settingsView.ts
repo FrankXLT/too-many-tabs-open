@@ -33,6 +33,7 @@ export interface SettingsController {
   syncFromData(data: PanelData): void;
   bind(callbacks: SettingsCallbacks): void;
   hideApiKey(): void;
+  openCategoryEditor(categoryKey: string): void;
 }
 
 function reqEl<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -336,22 +337,23 @@ function renderActivity(el: SettingsElements, data: PanelData): void {
   }
 }
 
-function bindTabSwitcher(el: SettingsElements): void {
+function selectSettingsTab(el: SettingsElements, index: number, focus: boolean): void {
   const pairs = [[el.tabBtnSettings, el.tabPanelSettings], [el.tabBtnActivity, el.tabPanelActivity]] as const;
-  const selectTab = (index: number, focus: boolean) => {
-    pairs.forEach(([tab, panel], i) => {
-      const selected = i === index;
-      tab.setAttribute('aria-selected', selected ? 'true' : 'false'); tab.tabIndex = selected ? 0 : -1; panel.hidden = !selected;
-    });
-    if (index === 1) setApiKeyVisible(el, false);
-    const target = pairs[index]; if (focus && target) target[0].focus();
-  };
-  selectTab(el.tabBtnActivity.getAttribute('aria-selected') === 'true' ? 1 : 0, false);
-  pairs.forEach(([tab], idx) => {
-    tab.addEventListener('click', () => selectTab(idx, false));
+  pairs.forEach(([tab, panel], i) => {
+    const selected = i === index;
+    tab.setAttribute('aria-selected', selected ? 'true' : 'false'); tab.tabIndex = selected ? 0 : -1; panel.hidden = !selected;
+  });
+  if (index === 1) setApiKeyVisible(el, false);
+  const target = pairs[index]; if (focus && target) target[0].focus();
+}
+
+function bindTabSwitcher(el: SettingsElements): void {
+  selectSettingsTab(el, el.tabBtnActivity.getAttribute('aria-selected') === 'true' ? 1 : 0, false);
+  ([el.tabBtnSettings, el.tabBtnActivity] as const).forEach((tab, idx) => {
+    tab.addEventListener('click', () => selectSettingsTab(el, idx, false));
     tab.addEventListener('keydown', (ev) => {
       const nextIdx = ({ ArrowLeft: (idx + 1) % 2, ArrowRight: (idx + 1) % 2, Home: 0, End: 1 } as Record<string, number>)[ev.key];
-      if (nextIdx !== undefined) { ev.preventDefault(); selectTab(nextIdx, true); }
+      if (nextIdx !== undefined) { ev.preventDefault(); selectSettingsTab(el, nextIdx, true); }
     });
   });
 }
@@ -425,6 +427,21 @@ function bindCategoriesAndProtection(ctx: SettingsCtx): void {
   el.btnClearActivity.addEventListener('click', () => runAction(ctx, async () => { await clearActivityLog(); return 'Activity log cleared.'; }, 'Failed to clear activity log.', 'neutral'));
 }
 
+function openCategoryEditor(ctx: SettingsCtx, categoryKey: string): void {
+  selectSettingsTab(ctx.el, 0, false);
+  if (ctx.newCardHandle) { ctx.newCardHandle.rowEl.remove(); ctx.newCardHandle = null; }
+  const cats = ctx.latestData?.taxonomy.categories;
+  const alias = resolveCategoryKeyAlias(categoryKey);
+  const targetKey = cats && !cats.some((c) => c.categoryKey === categoryKey) && cats.some((c) => c.categoryKey === alias) ? alias : categoryKey;
+  ctx.editingCategoryKey = cats && !cats.some((c) => c.categoryKey === targetKey) ? null : targetKey;
+  if (ctx.latestData) renderCategoriesList(ctx, ctx.latestData);
+  const handle = ctx.cardHandles.get(targetKey);
+  const cardEl = handle?.rowEl ?? Array.from(ctx.el.categoriesList.querySelectorAll<HTMLElement>('[data-category-key]')).find((n) => n.getAttribute('data-category-key') === targetKey);
+  cardEl?.scrollIntoView?.({ block: 'nearest' });
+  if (handle) handle.focusName();
+  else cardEl?.querySelector<HTMLInputElement>('input')?.focus();
+}
+
 /** Creates the Settings & Activity controller bound to the Side Panel DOM. */
 export function createSettingsController(): SettingsController {
   const ctx: SettingsCtx = { el: querySettingsElements(), latestData: null, callbacks: null, editingCategoryKey: null, openCardHandle: null, newCardHandle: null, cardHandles: new Map(), scopeToggleSeq: new Map(), savedBadgeTimer: null, deviceLabelSeq: 0, deviceLabelQueue: Promise.resolve() };
@@ -443,5 +460,6 @@ export function createSettingsController(): SettingsController {
     },
     bind(callbacks: SettingsCallbacks): void { ctx.callbacks = callbacks; if (bound) return; bound = true; bindTabSwitcher(ctx.el); bindDeviceAndGemini(ctx); bindCategoriesAndProtection(ctx); },
     hideApiKey(): void { setApiKeyVisible(ctx.el, false); },
+    openCategoryEditor(categoryKey: string): void { openCategoryEditor(ctx, categoryKey); },
   };
 }

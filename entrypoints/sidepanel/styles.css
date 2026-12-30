@@ -60,7 +60,6 @@ button:focus-visible, summary:focus-visible, select:focus-visible, input:focus-v
 .panel-shell:has(#view-settings:not([hidden])) #view-bookmarks { display: none; }
 
 .panel-shell[data-view='bookmarks'] .split-btn,
-.panel-shell[data-view='bookmarks'] #btn-undo,
 .panel-shell[data-view='bookmarks'] #native-groups-banner,
 .panel-shell[data-view='bookmarks'] #rollup-bar,
 .panel-shell[data-view='bookmarks'] #view-tree { display: none; }

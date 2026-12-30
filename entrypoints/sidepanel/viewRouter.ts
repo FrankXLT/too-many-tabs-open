@@ -31,6 +31,8 @@ export interface ViewRouterCallbacks {
   closeReorgSheet?: () => void;
   hasOpenGraduationBanner?: () => boolean;
   closeGraduationBanner?: () => void;
+  hasOpenContextMenu?: () => boolean;
+  closeContextMenu?: () => void;
 }
 
 export interface ViewRouter {
@@ -125,6 +127,7 @@ export function createViewRouter(el: ViewRouterElements, cb: ViewRouterCallbacks
     if (typeof Element !== 'undefined' && event.target instanceof Element && event.target.closest('.rename-input')) {
       return false;
     }
+    if (cb.hasOpenContextMenu?.()) { event.preventDefault(); cb.closeContextMenu?.(); return true; }
     if (cb.hasOpenOrganizeMenu()) { event.preventDefault(); cb.closeOrganizeMenu(); return true; }
     if (mode === 'bookmarks' && cb.hasOpenReorgSheet?.()) { event.preventDefault(); cb.closeReorgSheet?.(); return true; }
     if (mode === 'bookmarks' && cb.hasOpenBookmarkPicker()) {

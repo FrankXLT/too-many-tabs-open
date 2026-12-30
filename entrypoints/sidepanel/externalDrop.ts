@@ -4,8 +4,6 @@
  * ignoring internal tree drags and rejecting non-HTTP(S) schemes or prose text.
  */
 
-import { getActiveTreeDrag } from './treeDragDrop';
-
 export interface ExternalDropTarget {
   categoryKey?: string | null;
   subgroupId?: string | null;
@@ -18,6 +16,26 @@ export interface ParsedExternalLink {
 
 const EXTERNAL_DROP_OVER_CLASS = 'external-drop-over';
 const HTTP_URL_RE = /^https?:\/\/\S+$/i;
+const internalDragPredicates = new Set<() => boolean>();
+
+/**
+ * Registers an internal drag predicate so external drop detection rejects active
+ * internal drags without circular imports. Returns an unsubscribe function.
+ */
+export function registerInternalDragPredicate(predicate: () => boolean): () => void {
+  internalDragPredicates.add(predicate);
+  return () => {
+    internalDragPredicates.delete(predicate);
+  };
+}
+
+/** Returns `true` if any registered internal drag predicate is currently active. */
+export function isAnyInternalDragActive(): boolean {
+  for (const predicate of internalDragPredicates) {
+    if (predicate()) return true;
+  }
+  return false;
+}
 
 function validateHttpUrl(raw: string): string | null {
   if (!raw || /\s/.test(raw) || !HTTP_URL_RE.test(raw)) return null;
@@ -36,7 +54,7 @@ function validateHttpUrl(raw: string): string | null {
  * or the payload contains non-HTTP(S) schemes or multi-word prose.
  */
 export function parseExternalDropData(dt: DataTransfer | null | undefined): ParsedExternalLink | null {
-  if (!dt || getActiveTreeDrag() !== null) return null;
+  if (!dt || isAnyInternalDragActive()) return null;
 
   const uriList = dt.getData('text/uri-list') ?? '';
   const firstCandidate = uriList
@@ -59,7 +77,7 @@ export function parseExternalDropData(dt: DataTransfer | null | undefined): Pars
  * (not an internal tree drag) based on advertised MIME types.
  */
 export function isPotentialExternalDrag(dt: DataTransfer | null | undefined): boolean {
-  if (!dt || getActiveTreeDrag() !== null) return false;
+  if (!dt || isAnyInternalDragActive()) return false;
   const types = Array.from(dt.types ?? []);
   return types.includes('text/uri-list') || types.includes('text/plain');
 }
@@ -96,7 +114,7 @@ export function bindExternalLinkDropZone(
     const link = parseExternalDropData(event.dataTransfer);
     if (!link) {
       const types = Array.from(event.dataTransfer?.types ?? []);
-      if (getActiveTreeDrag() === null && types.includes('text/uri-list')) {
+      if (!isAnyInternalDragActive() && types.includes('text/uri-list')) {
         event.preventDefault();
         event.stopPropagation();
       }

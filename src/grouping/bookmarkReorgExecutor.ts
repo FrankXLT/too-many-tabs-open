@@ -11,12 +11,25 @@ import type {
 import { getBookmarksApi, isFolderNode, isHttpUrl } from '../bookmarks/bookmarkStore';
 import { isExcludedTmtoFolderTitle } from '../bookmarks/bookmarkTree';
 import { captureBookmarkSubtreeUndo, ensureFolderPath, pruneEmptyAncestorFolders, resolveRootIds } from '../bookmarks/toolbarSliceOps';
-import { normalizeFolderSegment } from '../bookmarks/unifiedBookmarkTree';
+import { buildFolderColorKey, normalizeFolderSegment } from '../bookmarks/unifiedBookmarkTree';
 import { appendActivity } from '../storage/activityLog';
 import { acquireMutationLock, getProvenance, pushUndoSnapshot, releaseMutationLock } from '../storage/localStore';
+import * as wave7Store from '../storage/wave7Store';
 
 type BookmarksApi = typeof chrome.bookmarks;
 type BookmarkTreeNode = chrome.bookmarks.BookmarkTreeNode;
+
+/** Options controlling bookmark reorganization execution. */
+export interface AcceptReorgOptions { protectedFolderKeys?: string[] | ReadonlySet<string>; }
+type ProtectedKeysStore = { getProtectedFolderKeys?: () => Promise<readonly string[]>; getWave7State: () => Promise<{ protectedFolderKeys?: readonly string[] }> };
+const toProtectedKeySet = (raw?: Iterable<string>): ReadonlySet<string> => new Set(Array.from(raw ?? [], (k) => (typeof k === 'string' ? k.trim() : '')).filter(Boolean));
+async function loadProtectedFolderKeys(explicit?: Iterable<string>): Promise<ReadonlySet<string>> {
+  if (explicit) return toProtectedKeySet(explicit);
+  try {
+    const store = wave7Store as ProtectedKeysStore;
+    return toProtectedKeySet(typeof store.getProtectedFolderKeys === 'function' ? await store.getProtectedFolderKeys() : (await store.getWave7State()).protectedFolderKeys);
+  } catch { return new Set(); }
+}
 
 interface LiveBookmarkEntry { node: BookmarkTreeNode; parentId: string; rootId: string; }
 interface ApplyContext {
@@ -142,14 +155,21 @@ function collectProtectedSubtree(node: BookmarkTreeNode, protectedIds: Set<strin
   for (const child of node.children ?? []) collectProtectedSubtree(child, protectedIds);
 }
 
-function indexLiveBookmarks(tree: readonly BookmarkTreeNode[], otherId: string, participatingRootSet: ReadonlySet<string>) {
+/** Indexes live HTTP bookmarks in participating roots while isolating TMTO and user-protected subtrees. */
+export function indexLiveBookmarks(
+  tree: readonly BookmarkTreeNode[], otherId: string, participatingRootSet: ReadonlySet<string>,
+  mobileId?: string | null, protectedFolderKeys?: string[] | ReadonlySet<string>,
+) {
+  const protectedKeys = toProtectedKeySet(protectedFolderKeys);
   const liveBookmarks = new Map<string, LiveBookmarkEntry>();
   const protectedFolderIds = new Set<string>();
-  const walk = (nodes: readonly BookmarkTreeNode[], parentId: string, rootId: string, isOtherTop: boolean) => {
+  const walk = (nodes: readonly BookmarkTreeNode[], parentId: string, rootId: string, isOtherTop: boolean, isMobile: boolean, path: string[]) => {
     for (const node of nodes) {
       if (isFolderNode(node)) {
-        if (isOtherTop && isProtectedTmtoFolderTitle(node.title)) { collectProtectedSubtree(node, protectedFolderIds); continue; }
-        walk(node.children ?? [], node.id, rootId, false);
+        const nextPath = [...path, node.title];
+        const folderKey = buildFolderColorKey(nextPath, isMobile ? 'mobile' : undefined);
+        if ((isOtherTop && isProtectedTmtoFolderTitle(node.title)) || (folderKey && protectedKeys.has(folderKey))) { collectProtectedSubtree(node, protectedFolderIds); continue; }
+        walk(node.children ?? [], node.id, rootId, false, isMobile, nextPath);
         continue;
       }
       if (isHttpUrl(node.url)) liveBookmarks.set(node.id, { node, parentId: node.parentId ?? parentId, rootId });
@@ -157,7 +177,8 @@ function indexLiveBookmarks(tree: readonly BookmarkTreeNode[], otherId: string, 
   };
   for (const rootNode of tree[0]?.children ?? []) {
     if (isFolderNode(rootNode) && participatingRootSet.has(rootNode.id)) {
-      walk(rootNode.children ?? [], rootNode.id, rootNode.id, rootNode.id === otherId);
+      const isMobile = mobileId ? rootNode.id === mobileId : rootNode.folderType === 'mobile' || normalizeFolderSegment(rootNode.title) === 'mobile bookmarks' || rootNode.id === '3';
+      walk(rootNode.children ?? [], rootNode.id, rootNode.id, rootNode.id === otherId, isMobile, []);
     }
   }
   return { liveBookmarks, protectedFolderIds };
@@ -260,7 +281,9 @@ async function removeVerifiedDuplicates(proposal: ReorgProposal, keptIds: Readon
 }
 
 /** Applies a bookmark reorganization proposal safely under lock with Undo and optional rolling backup. */
-export async function acceptBookmarkReorganization(proposal: ReorgProposal): Promise<ReorgAcceptResult> {
+export async function acceptBookmarkReorganization(
+  proposal: ReorgProposal, options?: AcceptReorgOptions | string[] | ReadonlySet<string>,
+): Promise<ReorgAcceptResult> {
   const api = getBookmarksApi();
   if (!api) throw new Error('Chrome bookmarks API is unavailable.');
   const token = await acquireMutationLock();
@@ -283,7 +306,9 @@ export async function acceptBookmarkReorganization(proposal: ReorgProposal): Pro
       backupFolderId = backup.backupFolderId || undefined;
     }
 
-    const { liveBookmarks, protectedFolderIds } = indexLiveBookmarks(await api.getTree(), otherId, participatingRootSet);
+    const explicitKeys = Array.isArray(options) || options instanceof Set ? options : (options as AcceptReorgOptions | undefined)?.protectedFolderKeys;
+    const [tree, protectedKeys] = await Promise.all([api.getTree(), loadProtectedFolderKeys(explicitKeys)]);
+    const { liveBookmarks, protectedFolderIds } = indexLiveBookmarks(tree, otherId, participatingRootSet, mobileId, protectedKeys);
     const retainedItems = proposal.scope.includeBookmarksBar
       ? (proposal.retainedToolbarItems ?? []).filter((item) => liveBookmarks.get(item.bookmarkId)?.rootId === barId)
       : [];

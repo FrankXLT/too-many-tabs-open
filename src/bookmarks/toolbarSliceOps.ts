@@ -154,7 +154,8 @@ export async function captureBookmarkSubtreeUndo(rootIds: readonly string[], rea
   return { rootNodes, createdFolderIds: [], reason };
 }
 
-function collectProtectedIds(idx: TreeIdx, roots: ReturnType<typeof resolveRootsSync>, backupId?: string): Set<string> {
+/** Collects bookmark roots, backup subtree, and TMTO protected folders that must not be mutated. */
+export function collectProtectedIds(idx: TreeIdx, roots: ReturnType<typeof resolveRootsSync>, backupId?: string): Set<string> {
   const out = new Set<string>([roots.barId, roots.otherId, roots.mobileId].filter((id): id is string => !!id));
   const addSub = (id: string): void => { if (!out.has(id)) { out.add(id); for (const c of idx.kids.get(id) ?? []) addSub(c); } };
   if (backupId) addSub(backupId);
@@ -181,6 +182,7 @@ function computeDepths(nodes: readonly BookmarkUndoNode[]): Map<string, number> 
 async function moveAndRenameNodes(
   api: BApi, nodes: readonly BookmarkUndoNode[], depths: ReadonlyMap<string, number>,
   idx: TreeIdx, idMap: ReadonlyMap<string, string>, protectedIds: ReadonlySet<string>, restored: Set<string>,
+  skipMoveId?: string,
 ): Promise<number> {
   const ordered = nodes
     .filter((rec) => { const mid = idMap.get(rec.id); return !!mid && !protectedIds.has(mid); })
@@ -194,9 +196,10 @@ async function moveAndRenameNodes(
     const dest = idx.kids.get(pid) ?? [];
     const curIdx = live.parentId === pid ? dest.indexOf(mid) : -1;
     const targetIdx = Math.min(Math.max(0, rec.index), live.parentId === pid ? Math.max(0, dest.length - 1) : dest.length);
-    if (live.parentId !== pid || curIdx !== targetIdx) {
+    if (mid !== skipMoveId && (live.parentId !== pid || curIdx !== targetIdx)) {
       try {
-        await api.move(mid, { parentId: pid, index: targetIdx });
+        const apiIndex = live.parentId === pid && targetIdx > curIdx ? targetIdx + 1 : targetIdx;
+        await api.move(mid, { parentId: pid, index: apiIndex });
         const oldList = live.parentId ? idx.kids.get(live.parentId) : undefined;
         if (oldList) { const oi = oldList.indexOf(mid); if (oi >= 0) oldList.splice(oi, 1); }
         dest.splice(targetIdx, 0, mid); idx.kids.set(pid, dest);
@@ -214,9 +217,9 @@ async function moveAndRenameNodes(
 /** Reverses a bookmark edit without acquiring `tmto:mutationLock` (caller holds lock). */
 export async function restoreBookmarkEditUndo(
   record: BookmarkUndoRecord,
-): Promise<{ restoredCount: number; removedFolders: number; failedCount: number }> {
+): Promise<{ restoredCount: number; removedBookmarks: number; removedFolders: number; failedCount: number }> {
   const api = getBookmarksApi();
-  if (!api) return { restoredCount: 0, removedFolders: 0, failedCount: record.rootNodes.length };
+  if (!api) return { restoredCount: 0, removedBookmarks: 0, removedFolders: 0, failedCount: record.rootNodes.length };
   let tree = await api.getTree(), idx = indexTree(tree);
   const protectedIds = collectProtectedIds(idx, resolveRootsSync(tree), record.backupFolderId);
   const idMap = new Map(record.rootNodes.filter((r) => idx.byId.has(r.id)).map((r) => [r.id, r.id]));
@@ -233,19 +236,32 @@ export async function restoreBookmarkEditUndo(
     } catch { failedCount += 1; }
   }
   if (recreated) idx = indexTree((tree = await api.getTree()));
-  failedCount += await moveAndRenameNodes(api, record.rootNodes, depths, idx, idMap, protectedIds, restored);
+  failedCount += await moveAndRenameNodes(api, record.rootNodes, depths, idx, idMap, protectedIds, restored, record.moveMeta?.bookmarkId);
   const origMapped = new Set(idMap.values());
+  let removedBookmarks = 0;
+  if (record.createdBookmarkIds?.length) {
+    for (const bid of [...new Set(record.createdBookmarkIds)].reverse()) {
+      if (!bid || protectedIds.has(bid) || origMapped.has(bid)) continue;
+      let n: BNode | undefined;
+      try { [n] = await api.get(bid); } catch { continue; }
+      if (n && !n.children && !isFolderNode(n) && !!n.url) {
+        try { await api.remove(bid); removedBookmarks += 1; } catch { failedCount += 1; }
+      }
+    }
+  }
   let removedFolders = 0;
   for (const fid of [...new Set(record.createdFolderIds)].reverse()) {
     if (!fid || protectedIds.has(fid) || origMapped.has(fid)) continue;
-    try {
-      const [n] = await api.get(fid);
-      if (n && isFolderNode(n) && n.parentId && !isProtectedTitle(n.title) && (await api.getChildren(fid)).length === 0) {
-        await api.remove(fid); removedFolders += 1;
-      }
-    } catch { /* Already deleted or inaccessible. */ }
+    let n: BNode | undefined;
+    try { [n] = await api.get(fid); } catch { continue; }
+    if (!n || !isFolderNode(n) || !n.parentId || isProtectedTitle(n.title)) continue;
+    let kids: BNode[] = [];
+    try { kids = await api.getChildren(fid); } catch { failedCount += 1; continue; }
+    if (kids.length === 0) {
+      try { await api.remove(fid); removedFolders += 1; } catch { failedCount += 1; }
+    }
   }
-  return { restoredCount: restored.size, removedFolders, failedCount };
+  return { restoredCount: restored.size, removedBookmarks, removedFolders, failedCount };
 }
 
 /** Walks `pathSegments` under `rootId` case-insensitively, creating only missing folders. */
@@ -350,7 +366,7 @@ async function moveSingleBookmark(api: BApi, req: ToolbarSliceRequest, roots: Ro
     moved = true;
     await pruneEmptyAncestorFolders(api, live.parentId, stops);
   } catch (err) {
-    if (moved || createdIds.length > 0) await commitUndoAndLog(label, undo, createdIds).catch(() => undefined);
+    if (moved || createdIds.length > 0) await commitUndoAndLog(label, undo, createdIds);
     throw err;
   }
   await commitUndoAndLog(label, undo, createdIds);

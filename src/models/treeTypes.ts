@@ -209,6 +209,7 @@ export interface ChromeBookmarkLeafNode {
   parentId: string;
   title: string;
   url: string;
+  index?: number;
   dateAdded?: number;
 }
 
@@ -217,6 +218,7 @@ export interface ChromeBookmarkFolderNode {
   id: string;
   parentId: string;
   title: string;
+  index?: number;
   dateAdded?: number;
   directBookmarkCount: number;
   totalBookmarkCount: number;

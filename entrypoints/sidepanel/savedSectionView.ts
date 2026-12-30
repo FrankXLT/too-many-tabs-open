@@ -264,9 +264,15 @@ function renderSavedBundle(
   const group = createEl('div', 'bm-bundle');
   group.dataset.groupColor = color;
   group.dataset.folderId = bundle.folderId;
+  group.dataset.categoryKey = bundle.categoryKey;
+  group.dataset.bundleFolderId = bundle.folderId;
+  group.dataset.bundleTitle = display.title;
 
   const header = createEl('div', 'bm-bundle-header');
   header.dataset.groupColor = color;
+  header.dataset.categoryKey = bundle.categoryKey;
+  header.dataset.bundleFolderId = bundle.folderId;
+  header.dataset.bundleTitle = display.title;
 
   const toggle = createEl('button', 'bm-bundle-toggle');
   toggle.type = 'button';

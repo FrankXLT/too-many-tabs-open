@@ -11,6 +11,7 @@ import type { VirtualTreeState } from '../models/treeTypes';
 import type { CategoryEntry, CategorySplitSuggestion, HierarchyPrefs, Preferences, SubcategoryPersistenceEntry, TabGroupColor, TaxonomyEnvelope, Wave7PanelSnapshot, Wave7StateEnvelope } from '../models/types';
 import { normalizeRuleDomain, pinDomainRule, readCustomHubsSafe } from './domainRuleStore';
 import { isPlainObject } from './envelope';
+import { isValidFolderColorPathKey } from './folderColorStore';
 import { generateUuid, getPreferences, getTaxonomy, mutatePreferences, mutateTaxonomy } from './localStore';
 import { applyCategoryScopePatch, filterCategoriesByScope, isTabCategoryEnabled, migrateTaxonomyForWave7, nextUnusedTabGroupColor, normalizeWave7Prefs, resolveCategoryKeyAlias, slugifyCategoryKey } from './taxonomyMigration';
 import { getVirtualTree, mutateVirtualTree, pruneEmptySubgroups } from './virtualTreeStore';
@@ -18,6 +19,7 @@ import { getVirtualTree, mutateVirtualTree, pruneEmptySubgroups } from './virtua
 const WAVE7_SESSION_ID_KEY = 'tmto:wave7SessionId';
 const PERSISTENCE_STALE_MS = 60 * 24 * 60 * 60 * 1000;
 const PERSISTENCE_MAX_ENTRIES = 200;
+const PROTECTED_FOLDER_KEYS_MAX = 200;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 let fallbackSessionId: string | null = null;
 
@@ -40,6 +42,14 @@ const appendUniqueTail = (list: string[], nextVal: string, limit: number): strin
 const cleanStrings = (raw: unknown, limit: number, filter?: (s: string) => boolean): string[] =>
   Array.isArray(raw) ? raw.reduce<string[]>((acc, s) => (typeof s === 'string' && s.trim() && (!filter || filter(s)) ? appendUniqueTail(acc, s, limit) : acc), []) : [];
 
+const normalizeProtectedFolderKey = (raw: unknown): string | null =>
+  typeof raw === 'string' && isValidFolderColorPathKey(raw.trim()) ? raw.trim() : null;
+const cleanProtectedFolderKeys = (raw: unknown): string[] =>
+  Array.isArray(raw) ? raw.reduce<string[]>((acc, k) => {
+    const key = normalizeProtectedFolderKey(k);
+    return key ? appendUniqueTail(acc, key, PROTECTED_FOLDER_KEYS_MAX) : acc;
+  }, []) : [];
+
 function parseWave7State(raw: unknown): Wave7StateEnvelope {
   const base: Record<string, unknown> = {};
   if (isPlainObject(raw)) for (const [k, v] of Object.entries(raw)) if (!FORBIDDEN_KEYS.has(k)) base[k] = v;
@@ -58,6 +68,8 @@ function parseWave7State(raw: unknown): Wave7StateEnvelope {
   };
   if (Array.isArray(base.keptSubgroupIds)) next.keptSubgroupIds = cleanStrings(base.keptSubgroupIds, 100);
   else delete next.keptSubgroupIds;
+  if (Array.isArray(base.protectedFolderKeys)) next.protectedFolderKeys = cleanProtectedFolderKeys(base.protectedFolderKeys);
+  else delete next.protectedFolderKeys;
   return next;
 }
 
@@ -130,6 +142,25 @@ export const dismissSplitSuggestion = (splitId: string, keepAsSubgroup?: boolean
     return { ...c, dismissedSplitIds, keptSubgroupIds: appendUniqueTail(existingKept, trimmed, 100) };
   });
 };
+
+/** Returns the normalized list of protected bookmark folder keys from `tmto:wave7State`. */
+export async function getProtectedFolderKeys(): Promise<string[]> {
+  return [...((await getWave7State()).protectedFolderKeys ?? [])];
+}
+
+/** Adds or removes `pathKey` in `tmto:wave7State.protectedFolderKeys` under the Wave 7 state lock. */
+export async function toggleProtectedFolderKey(pathKey: string, isProtected: boolean): Promise<string[]> {
+  const normalized = normalizeProtectedFolderKey(pathKey);
+  if (!normalized) throw new Error('Invalid protected folder pathKey.');
+  return runStateOp(async () => {
+    const current = await getWave7State();
+    const existing = current.protectedFolderKeys ?? [];
+    if (existing.includes(normalized) === isProtected) return [...existing];
+    const nextKeys = isProtected ? appendUniqueTail(existing, normalized, PROTECTED_FOLDER_KEYS_MAX) : existing.filter((k) => k !== normalized);
+    await chrome.storage.local.set({ [STORAGE_KEYS.local.wave7State]: { ...current, protectedFolderKeys: nextKeys } });
+    return [...nextKeys];
+  });
+}
 
 /** Updates a category's tab/bookmark surface scopes in `tmto:taxonomy` via alias resolution. */
 export async function updateCategoryScopes(categoryKey: string, appliesToTabs: boolean, appliesToBookmarks: boolean): Promise<TaxonomyEnvelope> {
@@ -388,5 +419,6 @@ export async function getWave7PanelSnapshot(): Promise<Wave7PanelSnapshot> {
     liveTabsCategoryCount: tabCats.length,
     liveTabsCategoryCap: WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP,
     activeTabCount: liveTabs.length > 0 ? liveTabs.length : totalAssigned,
+    protectedFolderKeys: state.protectedFolderKeys ? [...state.protectedFolderKeys] : [],
   };
 }

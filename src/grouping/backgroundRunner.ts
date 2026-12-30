@@ -1,5 +1,5 @@
 import type {
-  ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, ModelCache, Wave7Response,
+  ActiveRunKind, ActiveRunState, ActivityTone, BackgroundResponse, ModelCache, Wave7fActionResult, Wave7Response,
 } from '../models/types';
 import type { GraduationSignature } from '../models/wave6Types';
 import { DEFAULT_PREFERENCES } from '../config/constants';
@@ -40,6 +40,7 @@ import { handleWave4Message } from './wave4MessageHandler';
 import { handleWave5Message } from './wave5MessageHandler';
 import { handleWave6Message } from './wave6MessageHandler';
 import { handleWave7Message } from './wave7MessageHandler';
+import { handleWave7fMessage } from './wave7fMessageHandler';
 
 const STALE_RUN_MS = 150_000;
 const IDLE_RUN: ActiveRunState = { running: false, kind: null, startedAt: null };
@@ -217,6 +218,10 @@ async function handleActiveRunMessage(raw: Record<string, unknown>, type: string
   if (type === 'tmto:undo') {
     return runWithActiveState('undo', async () => {
       const res = await undoLastAction();
+      if (res.ok === false) {
+        const error = res.label || 'Nothing to restore.';
+        await safeLog(error, 'warning'); return { ok: false, error };
+      }
       await safeLog(`Undid "${res.label}" (restored ${res.restoredTabs} tab(s)).`, 'info');
       return { ok: true, data: res };
     });
@@ -444,7 +449,7 @@ async function handleWave3Message(raw: Record<string, unknown>, type: string): P
 }
 
 /** Handles validated background control messages and returns a structured response envelope. */
-export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundResponse<unknown> | Wave7Response> {
+export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundResponse<unknown> | Wave7Response | Wave7fActionResult> {
   if (!isPlainObject(raw) || typeof raw.type !== 'string') return invalidReq('Unknown background request.');
   if (raw.type === 'tmto:getStatus') {
     const [activeRun, activityLog, undoStack] = await Promise.all([readEffectiveActiveRun(), getActivityLog(), peekUndoStack()]);
@@ -454,6 +459,7 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
     ?? (await handleWave5Message(raw, { runWithActive: runWithActiveState }))
     ?? (await handleWave6Message(raw))
     ?? (await handleWave7Message(raw))
+    ?? (await handleWave7fMessage(raw))
     ?? (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))

@@ -54,6 +54,7 @@ export type Wave7StateEnvelope = {
   schemaVersion: 1;
   persistence: Record<string, SubcategoryPersistenceEntry>;
   dismissedSplitIds: string[];
+  protectedFolderKeys?: string[];
   [key: string]: unknown;
 };
 
@@ -72,6 +73,7 @@ export type Wave7PanelSnapshot = {
   liveTabsCategoryCount: number;
   liveTabsCategoryCap: number;
   activeTabCount: number;
+  protectedFolderKeys?: string[];
 };
 
 /** Discriminated Wave 7 request messages sent from UI surfaces to background. */

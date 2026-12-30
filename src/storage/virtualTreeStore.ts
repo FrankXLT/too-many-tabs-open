@@ -295,6 +295,37 @@ export async function toggleSubgroupCollapsed(windowId: number, subgroupId: stri
   });
 }
 
+/** Explicitly sets collapsed state for a category in `windowId`, skipping storage writes when unchanged. */
+export async function setCategoryCollapsed(windowId: number, categoryKey: string, collapsed: boolean): Promise<boolean> {
+  return runLocked(enqueueTreeOp, 'tmto:virtualTree', async () => {
+    if (!categoryKey) return false;
+    const tree = await readVirtualTreeUnlocked();
+    const win = tree.windows[String(windowId)];
+    const isCollapsed = win ? win.collapsedCategories.includes(categoryKey) : false;
+    if (isCollapsed === collapsed) return collapsed;
+    const targetWin = win ?? ensureWindowState(tree, windowId);
+    if (collapsed) targetWin.collapsedCategories.push(categoryKey);
+    else targetWin.collapsedCategories = targetWin.collapsedCategories.filter((k) => k !== categoryKey);
+    targetWin.updatedAt = new Date().toISOString();
+    await writeVirtualTreeUnlocked(tree);
+    return collapsed;
+  });
+}
+
+/** Explicitly sets collapsed state for a subgroup in `windowId`, skipping storage writes when unchanged or missing. */
+export async function setSubgroupCollapsed(windowId: number, subgroupId: string, collapsed: boolean): Promise<boolean> {
+  return runLocked(enqueueTreeOp, 'tmto:virtualTree', async () => {
+    const tree = await readVirtualTreeUnlocked();
+    const win = tree.windows[String(windowId)];
+    const sub = win?.subgroups[subgroupId];
+    if (!sub || sub.collapsed === collapsed) return sub ? sub.collapsed : false;
+    sub.collapsed = collapsed;
+    win.updatedAt = new Date().toISOString();
+    await writeVirtualTreeUnlocked(tree);
+    return sub.collapsed;
+  });
+}
+
 /** Reconciles the virtual tree against live Chrome tabs, saving only if changes occurred. */
 export async function reconcileTreeWithTabs(liveTabs: Array<{ id?: number; windowId: number }>): Promise<VirtualTreeState> {
   const liveTabWin = new Map<number, number>();

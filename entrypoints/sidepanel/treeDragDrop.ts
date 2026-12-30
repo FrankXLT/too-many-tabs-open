@@ -1,5 +1,7 @@
 import type { PanelTabItem } from '../../src/models/types';
+import { isPotentialExternalDrag, registerInternalDragPredicate } from './externalDrop';
 import type { TreeCallbacks } from './panelState';
+import { bindSpringLoadExpand, cancelActiveSpringExpand, SPRING_EXPAND_DELAY_MS } from './springLoadExpand';
 
 /** Active drag payload inside the side-panel virtual tab tree. */
 export type ActiveTreeDrag =
@@ -7,13 +9,22 @@ export type ActiveTreeDrag =
   | { kind: 'subgroup'; subgroupId: string; categoryKey: string }
   | { kind: 'category'; categoryKey: string };
 
+/** Optional callbacks notified when a collapsed header spring-expands during a drag. */
+export interface TreeSpringExpandCallbacks {
+  onExpandCategory?: (categoryKey: string) => void;
+  onExpandSubgroup?: (subgroupId: string) => void;
+}
+
 const DRAG_CLASSES = ['dragging', 'drag-over', 'drop-before', 'drop-after', 'is-dragging'] as const;
 const DRAG_SELECTOR = '.dragging, .drag-over, .drop-before, .drop-after, .is-dragging';
 let activeTreeDrag: ActiveTreeDrag | null = null;
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
 let onTreeDragStartCb: ((drag: ActiveTreeDrag) => void) | null = null;
 let onTreeDragEndCb: (() => void) | null = null;
+let springExpandCallbacks: TreeSpringExpandCallbacks = {};
 let docDragEndRegistered = false;
+
+registerInternalDragPredicate(() => activeTreeDrag !== null);
 
 /** Returns the active tree drag payload, if a tree drag is in progress. */
 export function getActiveTreeDrag(): ActiveTreeDrag | null { return activeTreeDrag; }
@@ -21,14 +32,17 @@ export function getActiveTreeDrag(): ActiveTreeDrag | null { return activeTreeDr
 /** Sets the active tree drag payload (also useful for deterministic tests). */
 export function setActiveTreeDrag(drag: ActiveTreeDrag | null): void { activeTreeDrag = drag; }
 
-/** Clears the active tree drag payload. */
-export function clearActiveTreeDrag(): void { activeTreeDrag = null; }
+/** Clears the active tree drag payload and cancels any armed spring-load expand. */
+export function clearActiveTreeDrag(): void { activeTreeDrag = null; cancelActiveSpringExpand(); }
 
 /** Registers an optional callback invoked whenever a tree drag starts. */
 export function setTreeDragStartCallback(cb: ((drag: ActiveTreeDrag) => void) | null): void { onTreeDragStartCb = cb; }
 
 /** Registers an optional callback invoked whenever tree drag state is cleared. */
 export function setTreeDragEndCallback(cb: (() => void) | null): void { onTreeDragEndCb = cb; }
+
+/** Registers optional callbacks invoked when a collapsed category or subgroup spring-expands. */
+export function setTreeSpringExpandCallbacks(cb: TreeSpringExpandCallbacks): void { springExpandCallbacks = cb ?? {}; }
 
 /** Returns whether pointer Y is in the upper half of a target bounding box. */
 export function isPointerBeforeMidpoint(clientY: number, rect: { top: number; height: number }): boolean {
@@ -82,6 +96,7 @@ export function announceTreeMove(message: string): void {
 
 function clearTreeDragState(fromEl: Element | null): void {
   activeTreeDrag = null;
+  cancelActiveSpringExpand();
   clearDragClasses(fromEl?.closest('.tree-container') ?? (typeof document !== 'undefined' ? document.querySelector('.tree-container') : null));
   onTreeDragEndCb?.();
 }
@@ -107,7 +122,7 @@ function ensureDocumentDragEndListener(): void {
     if (e.key !== 'Escape' || !activeTreeDrag) return;
     if (document.querySelector?.('#tab-move-popover:not([hidden]), #organize-menu:popover-open')) return;
     if (cancelActiveTreeDrag()) { e.preventDefault?.(); e.stopPropagation?.(); }
-  });
+  }, true);
 }
 
 ensureDocumentDragEndListener();
@@ -216,6 +231,33 @@ export function wireTabDragEvents(
   });
 }
 
+function isTreeHeaderCollapsed(headerEl: HTMLElement): boolean {
+  if (headerEl.getAttribute?.('aria-expanded') === 'false' || headerEl.classList?.contains?.('is-collapsed')) return true;
+  return headerEl.querySelector?.('.group-toggle, .subgroup-toggle')?.getAttribute?.('aria-expanded') === 'false';
+}
+
+function findHeaderChildrenContainer(headerEl: HTMLElement): HTMLElement | null {
+  const toggle = headerEl.querySelector?.('.group-toggle, .subgroup-toggle, [aria-controls]') as HTMLElement | null;
+  const controlsId = headerEl.getAttribute?.('aria-controls') || toggle?.getAttribute?.('aria-controls');
+  const controlled = controlsId && typeof document !== 'undefined' ? document.getElementById?.(controlsId) : null;
+  if (controlled) return controlled;
+  if (headerEl.nextElementSibling) return headerEl.nextElementSibling as HTMLElement;
+  const host = headerEl.parentElement ?? headerEl.closest?.('.group-section, .subgroup');
+  return (host?.querySelector?.('.group-body, .subgroup-body, .group-children, .subgroup-children') as HTMLElement | null) ?? null;
+}
+
+function expandTreeHeaderInPlace(headerEl: HTMLElement): void {
+  headerEl.classList?.remove?.('is-collapsed');
+  headerEl.parentElement?.classList?.remove?.('is-collapsed');
+  headerEl.closest?.('.group-section, .subgroup')?.classList?.remove?.('is-collapsed');
+  headerEl.setAttribute?.('aria-expanded', 'true');
+  (headerEl.querySelector?.('.group-toggle, .subgroup-toggle, [aria-expanded]') as HTMLElement | null)?.setAttribute?.('aria-expanded', 'true');
+  const caret = headerEl.querySelector?.('.caret-tab-icon, .caret') as HTMLElement | null;
+  if (caret?.style) caret.style.transform = '';
+  const childrenEl = findHeaderChildrenContainer(headerEl);
+  if (childrenEl) childrenEl.hidden = false;
+}
+
 /** Wires a category/subgroup header or loose zone as a drop target for tabs and category-level subgroup re-parenting. */
 export function wireHeaderDropTarget(
   el: HTMLElement, categoryKey: string | null, subgroupId: string | null, treeCb: TreeCallbacks,
@@ -232,6 +274,7 @@ export function wireHeaderDropTarget(
     if (!el.contains(e.relatedTarget as Node | null)) el.classList.remove('drag-over');
   });
   el.addEventListener('drop', (e) => {
+    cancelActiveSpringExpand();
     const dragged = activeTreeDrag;
     if (!accepts(dragged) || !dragged) return;
     e.preventDefault(); e.stopPropagation();
@@ -248,6 +291,18 @@ export function wireHeaderDropTarget(
       treeCb.onReorderSubgroup(dragged.subgroupId, categoryKey, siblingIds.filter((id) => id !== dragged.subgroupId).length);
     }
   });
+  if (categoryKey !== null) {
+    bindSpringLoadExpand(el, {
+      delayMs: SPRING_EXPAND_DELAY_MS,
+      isCollapsed: () => isTreeHeaderCollapsed(el),
+      canAcceptDrag: (e) => getActiveTreeDrag() !== null || isPotentialExternalDrag(e.dataTransfer),
+      onExpand: () => {
+        expandTreeHeaderInPlace(el);
+        if (subgroupId) springExpandCallbacks.onExpandSubgroup?.(subgroupId);
+        else springExpandCallbacks.onExpandCategory?.(categoryKey);
+      },
+    });
+  }
 }
 
 /** Wires HTML5 drag-and-drop for subgroup reordering within or across categories. */

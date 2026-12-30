@@ -60,6 +60,8 @@ export interface TreeCallbacks {
   onToggleMute: (tabId: number, nextMuted: boolean) => void;
   onToggleCategory: (categoryKey: string) => void;
   onToggleSubgroup: (subgroupId: string) => void;
+  onExpandCategory?: (categoryKey: string) => void;
+  onExpandSubgroup?: (subgroupId: string) => void;
   onSplitCategory: (categoryKey: string) => void;
   onSaveCloseCategory: (categoryKey: string) => void;
   onCloseCategory: (categoryKey: string) => void;

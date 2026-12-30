@@ -67,7 +67,8 @@ function buildFolderChildren(
   let directCount = 0;
   let totalCount = 0;
 
-  for (const node of nodes) {
+  for (const [rawIdx, node] of nodes.entries()) {
+    const index = typeof node.index === 'number' ? node.index : rawIdx;
     if (isFolderNode(node)) {
       const isExcluded =
         (excludedFolderId !== null && node.id === excludedFolderId) ||
@@ -80,6 +81,7 @@ function buildFolderChildren(
         id: node.id,
         parentId: node.parentId ?? parentId,
         title: node.title,
+        index,
         ...(node.dateAdded !== undefined ? { dateAdded: node.dateAdded } : {}),
         directBookmarkCount: sub.directCount,
         totalBookmarkCount: sub.totalCount,
@@ -96,6 +98,7 @@ function buildFolderChildren(
       parentId: node.parentId ?? parentId,
       title: node.title || node.url,
       url: node.url,
+      index,
       ...(node.dateAdded !== undefined ? { dateAdded: node.dateAdded } : {}),
     });
     directCount += 1;

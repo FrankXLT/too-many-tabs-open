@@ -13,11 +13,12 @@ import type { RetainedToolbarItem } from '../models/wave5Types';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGeminiRawJson } from '../ai/geminiAdapter';
 import { type ReorgCandidateBookmark, buildReorgJsonSchema, buildReorgPromptText, buildReorgSystemInstruction, buildTweakPromptText, detectDuplicateBookmarks, matchLocalBookmarkCategory, redactBookmarkForPrompt, validateAndMaterializeFolders } from '../ai/bookmarkReorgSchema';
 import { isExcludedTmtoFolderTitle, listChromeBookmarkRootsExcludingSaved } from '../bookmarks/bookmarkTree';
+import { buildFolderColorKey } from '../bookmarks/unifiedBookmarkTree';
 import { listDomainRules, normalizeRuleDomain } from '../storage/domainRuleStore';
 import { generateUuid, getModelCache, getSecrets, getTaxonomy } from '../storage/localStore';
 import { updateActiveRunPhase } from '../storage/activityLog';
 import { filterCategoriesByScope, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
-import { getWave7State } from '../storage/wave7Store';
+import * as wave7Store from '../storage/wave7Store';
 import { evaluateCategorySplits, type SplitCategoryCandidate, type SplitSliceCandidate } from './categorySplitAdvisor';
 import { clampMaxDepth, inferSubgroupLens, normalizeSubgroupBounds } from './hierarchyPolicy';
 import { buildToolbarLeafMeta, computeToolbarBarMeta, partitionToolbarRootItems } from './toolbarRootRetention';
@@ -36,7 +37,17 @@ const RENAME_RE = /^\s*rename\s+(?:folder\s+)?["']?([^"']+?)["']?\s+to\s+["']?([
 const ROOT_SPECS: ReadonlyArray<readonly ['bookmarks-bar' | 'mobile' | 'other', string, string]> = [['bookmarks-bar', 'bookmarks bar', '1'], ['mobile', 'mobile bookmarks', '3'], ['other', 'other bookmarks', '2']];
 
 /** Options controlling a non-destructive bookmark reorganization dry-run preview. */
-export interface PreviewReorgOptions { mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance?: string; onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch; }
+export interface PreviewReorgOptions { mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance?: string; onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch; protectedFolderKeys?: string[] | ReadonlySet<string>; }
+
+type ProtectedKeysStore = { getProtectedFolderKeys?: () => Promise<readonly string[]>; getWave7State: () => Promise<{ protectedFolderKeys?: readonly string[] }> };
+const toProtectedKeySet = (raw?: Iterable<string>): ReadonlySet<string> => new Set(Array.from(raw ?? [], (k) => (typeof k === 'string' ? k.trim() : '')).filter(Boolean));
+async function loadProtectedFolderKeys(explicit?: Iterable<string>): Promise<ReadonlySet<string>> {
+  if (explicit) return toProtectedKeySet(explicit);
+  try {
+    const store = wave7Store as ProtectedKeysStore;
+    return toProtectedKeySet(typeof store.getProtectedFolderKeys === 'function' ? await store.getProtectedFolderKeys() : (await store.getWave7State()).protectedFolderKeys);
+  } catch { return new Set(); }
+}
 
 const scopeForMode = (mode: BookmarkReorgMode, scope: BookmarkReorgScopeOptions): BookmarkReorgScopeOptions => (mode === 'category_purpose' ? { ...scope } : { ...scope, purposeSubfolders: false });
 const isValidHttpUrl = (rawUrl: unknown): rawUrl is string => {
@@ -48,30 +59,42 @@ const resolveRootKind = (node: chrome.bookmarks.BookmarkTreeNode): 'bookmarks-ba
   return ROOT_SPECS.find(([k, t, id]) => node.folderType === k || title === t || node.id === id)?.[0] ?? null;
 };
 
-async function countExcludedNonHttpBookmarks(): Promise<number> {
+async function countExcludedNonHttpBookmarks(protectedKeys: ReadonlySet<string> = new Set()): Promise<number> {
   if (typeof chrome === 'undefined' || typeof chrome.bookmarks?.getTree !== 'function') return 0;
   let tree: chrome.bookmarks.BookmarkTreeNode[];
   try { tree = await chrome.bookmarks.getTree(); } catch { return 0; }
   let count = 0;
-  const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], isOtherRoot: boolean) => {
+  const walk = (nodes: readonly chrome.bookmarks.BookmarkTreeNode[], rootKind: 'bookmarks-bar' | 'mobile' | 'other' | null, path: string[]) => {
     for (const n of nodes) {
-      if (n.url === undefined) { if (!(isOtherRoot && isExcludedTmtoFolderTitle(n.title))) walk(n.children ?? [], false); } else if (!isValidHttpUrl(n.url)) count += 1;
+      if (n.url === undefined) {
+        if (rootKind === 'other' && path.length === 0 && isExcludedTmtoFolderTitle(n.title)) continue;
+        const nextPath = [...path, n.title];
+        const key = rootKind ? buildFolderColorKey(nextPath, rootKind === 'mobile' ? 'mobile' : undefined) : '';
+        if (!key || !protectedKeys.has(key)) walk(n.children ?? [], rootKind, nextPath);
+      } else if (!isValidHttpUrl(n.url)) count += 1;
     }
   };
-  for (const top of tree[0]?.children ?? []) if (top.url === undefined) walk(top.children ?? [], resolveRootKind(top) === 'other');
+  for (const top of tree[0]?.children ?? []) if (top.url === undefined) walk(top.children ?? [], resolveRootKind(top), []);
   return count;
 }
 
-function collectCandidatesFromRoots(roots: readonly ChromeBookmarkRoot[], scope: BookmarkReorgScopeOptions) {
+/** Collects reorganizable bookmark candidates and existing folder titles while skipping protected subtrees. */
+export function collectCandidatesFromRoots(
+  roots: readonly ChromeBookmarkRoot[], scope: BookmarkReorgScopeOptions, protectedFolderKeys?: string[] | ReadonlySet<string>,
+) {
+  const protectedKeys = toProtectedKeySet(protectedFolderKeys);
   const candidates: ReorgCandidateBookmark[] = []; const titles = new Map<string, string>();
   const walk = (items: readonly ChromeBookmarkTreeItem[], sourceRoot: 'bookmarks-bar' | 'other' | 'mobile', path: string[]) => {
     const barMeta = sourceRoot === 'bookmarks-bar' && path.length === 0 ? computeToolbarBarMeta(items) : null;
     for (let idx = 0; idx < items.length; idx += 1) {
       const item = items[idx]!;
       if (item.kind === 'folder') {
+        const nextPath = [...path, item.title];
+        const folderKey = buildFolderColorKey(nextPath, sourceRoot === 'mobile' ? 'mobile' : undefined);
+        if (folderKey && protectedKeys.has(folderKey)) continue;
         const clean = item.title.trim();
         if (clean && !titles.has(normLabel(clean))) titles.set(normLabel(clean), clean);
-        walk(item.children, sourceRoot, [...path, item.title]);
+        walk(item.children, sourceRoot, nextPath);
       } else {
         candidates.push({
           bookmarkId: item.id, title: item.title, url: item.url, sourceRoot, folderPath: path,
@@ -151,10 +174,10 @@ function applyLocalTweak(folders: readonly ReorgProposalFolder[], instruction: s
   return { folders: folders.map(renameWalk), changed };
 }
 
-function collectProposalCandidates(proposal: ReorgProposal, allRoots: readonly ChromeBookmarkRoot[]) {
-  const { candidates: allLive } = collectCandidatesFromRoots(allRoots, { ...proposal.scope, includeBookmarksBar: true, includeMobile: true });
+function collectProposalCandidates(proposal: ReorgProposal, allRoots: readonly ChromeBookmarkRoot[], protectedKeys: ReadonlySet<string> = new Set()) {
+  const { candidates: allLive } = collectCandidatesFromRoots(allRoots, { ...proposal.scope, includeBookmarksBar: true, includeMobile: true }, protectedKeys);
   const liveById = new Map(allLive.map((item) => [item.bookmarkId, item]));
-  const { existingFolderTitles } = collectCandidatesFromRoots(allRoots, proposal.scope);
+  const { existingFolderTitles } = collectCandidatesFromRoots(allRoots, proposal.scope, protectedKeys);
   const keepersById = new Map<string, ReorgCandidateBookmark>();
   const walk = (nodes: ReadonlyArray<ReorgProposalFolder | ReorgProposalBookmark>, path: string[]) => {
     for (const n of nodes) {
@@ -211,7 +234,7 @@ async function computeBookmarkSplitSuggestions(rootFolders: readonly ReorgPropos
   const { categories, totalEligibleItems } = collectCategorySplitsInput(rootFolders, taxonomy);
   if (totalEligibleItems === 0 || categories.length === 0) return [];
   let persistenceBySliceKey: Record<string, SubcategoryPersistenceEntry> = {}; let dismissedSplitIds = new Set<string>();
-  try { const w7 = await getWave7State(); persistenceBySliceKey = w7.persistence; dismissedSplitIds = new Set(w7.dismissedSplitIds); } catch { /* best-effort */ }
+  try { const w7 = await wave7Store.getWave7State(); persistenceBySliceKey = w7.persistence; dismissedSplitIds = new Set(w7.dismissedSplitIds); } catch { /* best-effort */ }
   return evaluateCategorySplits({
     surface: 'bookmarks', totalEligibleItems, categories,
     activeTabsCategoryCount: filterCategoriesByScope(taxonomy.categories, 'tabs').length,
@@ -272,10 +295,11 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
   let active = true; let apiKey = '';
   await emitPhase('local_rules', options.onPhase, 'Scanning bookmarks and local rules...');
   try {
-    const [roots, excludedCount, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), countExcludedNonHttpBookmarks(), getTaxonomy(), readGeminiCreds()]);
+    const protectedKeys = await loadProtectedFolderKeys(options.protectedFolderKeys);
+    const [roots, excludedCount, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), countExcludedNonHttpBookmarks(protectedKeys), getTaxonomy(), readGeminiCreds()]);
     apiKey = creds.apiKey;
     const rules = await listDomainRules(taxonomy); const enabledCats = filterCategoriesByScope(taxonomy.categories, 'bookmarks');
-    const { candidates, existingFolderTitles } = collectCandidatesFromRoots(roots, effectiveScope);
+    const { candidates, existingFolderTitles } = collectCandidatesFromRoots(roots, effectiveScope, protectedKeys);
     const { keepers, duplicateIds } = effectiveScope.mergeDuplicates ? detectDuplicateBookmarks(candidates) : { keepers: candidates, duplicateIds: [] };
     const keepersById = new Map(keepers.map((k) => [k.bookmarkId, k]));
     let engine: 'ai' | 'local' = 'local'; let modelId = 'local-rules'; let fallbackReason: string | undefined; let rootFolders: ReorgProposalFolder[];
@@ -314,7 +338,7 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
 
 /** Refines an existing dry-run proposal via Gemini or deterministic local rename/flatten commands. */
 export async function tweakBookmarkReorganization(
-  proposal: ReorgProposal, instruction: string, options?: { onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch },
+  proposal: ReorgProposal, instruction: string, options?: { onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch; protectedFolderKeys?: string[] | ReadonlySet<string> },
 ): Promise<ReorgProposal> {
   const startedAt = Date.now(); const clean = instruction.trim(); const effectiveScope = scopeForMode(proposal.mode, proposal.scope);
   const maxDepth = clampMaxDepth(effectiveScope.maxDepth ?? proposal.maxDepth, 'bookmarks');
@@ -326,10 +350,10 @@ export async function tweakBookmarkReorganization(
   let active = true; let apiKey = '';
   await emitPhase('local_rules', options?.onPhase, 'Preparing proposal tweak...');
   try {
-    const [roots, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), getTaxonomy(), readGeminiCreds()]);
+    const [roots, protectedKeys, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), loadProtectedFolderKeys(options?.protectedFolderKeys), getTaxonomy(), readGeminiCreds()]);
     apiKey = creds.apiKey;
     const rules = await listDomainRules(taxonomy); const enabledCats = filterCategoriesByScope(taxonomy.categories, 'bookmarks');
-    const { keepersById, existingTitles } = collectProposalCandidates(proposal, roots);
+    const { keepersById, existingTitles } = collectProposalCandidates(proposal, roots, protectedKeys);
     const nextGuidance = clean ? (proposal.guidance ? `${proposal.guidance}\n${clean}` : clean) : proposal.guidance;
     let finalFolders = proposal.rootFolders; let phase: ReorgProgressPhase = 'error'; let phaseMsg = ''; let patch: Partial<ReorgProposal>;
 

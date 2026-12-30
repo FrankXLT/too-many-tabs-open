@@ -12,6 +12,8 @@ import type {
 } from './wave5Types';
 import type { GraduationAction, ScopedRuleKind } from './wave6Types';
 import type { Wave7MessageRequest } from './wave7Types';
+import type { Wave7fMessageRequest } from './wave7fTypes';
+export type { BookmarkMoveUndoMeta, Wave7fActionResult, Wave7fMessageRequest } from './wave7fTypes';
 
 /** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
 export type TabGroupColor =
@@ -464,7 +466,8 @@ export type BackgroundRequest =
   | { type: 'tmto:addCustomChameleonHub'; hubHost: string }
   | { type: 'tmto:removeCustomChameleonHub'; hubHost: string }
   | { type: 'tmto:setBookmarkFolderColor'; pathKey: string; color: TabGroupColor | null }
-  | Wave7MessageRequest;
+  | Wave7MessageRequest
+  | Wave7fMessageRequest;
 
 /** Standard response envelope returned by the background service worker. */
 export type BackgroundResponse<T = unknown> =
