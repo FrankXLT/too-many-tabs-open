@@ -5,7 +5,9 @@
 
 import { normalizeUrlForDedupe } from '../ai/bookmarkReorgSchema';
 import { BOOKMARK_BACKUPS_MAX, BOOKMARK_BACKUPS_ROOT_NAME } from '../config/constants';
-import type { ReorgAcceptResult, ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder } from '../models/types';
+import type {
+  ReorgAcceptResult, ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder, RetainedToolbarItem,
+} from '../models/types';
 import { getBookmarksApi, isFolderNode, isHttpUrl } from '../bookmarks/bookmarkStore';
 import { isExcludedTmtoFolderTitle } from '../bookmarks/bookmarkTree';
 import { captureBookmarkSubtreeUndo, ensureFolderPath, pruneEmptyAncestorFolders, resolveRootIds } from '../bookmarks/toolbarSliceOps';
@@ -162,13 +164,19 @@ function indexLiveBookmarks(tree: readonly BookmarkTreeNode[], otherId: string, 
 }
 
 function collectKeptBookmarkIds(
-  folders: readonly ReorgProposalFolder[], liveBookmarks: ReadonlyMap<string, LiveBookmarkEntry>, out: Set<string>,
+  folders: readonly ReorgProposalFolder[],
+  liveBookmarks: ReadonlyMap<string, LiveBookmarkEntry>,
+  out: Set<string>,
+  retainedToolbarItems: readonly RetainedToolbarItem[] = [],
 ): void {
   for (const folder of folders) {
     for (const child of folder.children) {
       if (child.kind === 'folder') collectKeptBookmarkIds([child], liveBookmarks, out);
       else if (liveBookmarks.has(child.bookmarkId)) out.add(child.bookmarkId);
     }
+  }
+  for (const item of retainedToolbarItems) {
+    if (liveBookmarks.has(item.bookmarkId)) out.add(item.bookmarkId);
   }
 }
 
@@ -276,12 +284,16 @@ export async function acceptBookmarkReorganization(proposal: ReorgProposal): Pro
     }
 
     const { liveBookmarks, protectedFolderIds } = indexLiveBookmarks(await api.getTree(), otherId, participatingRootSet);
+    const retainedItems = proposal.scope.includeBookmarksBar
+      ? (proposal.retainedToolbarItems ?? []).filter((item) => liveBookmarks.get(item.bookmarkId)?.rootId === barId)
+      : [];
     const keptBookmarkIds = new Set<string>();
-    collectKeptBookmarkIds(proposal.rootFolders, liveBookmarks, keptBookmarkIds);
+    collectKeptBookmarkIds(proposal.rootFolders, liveBookmarks, keptBookmarkIds, retainedItems);
 
     const ctx: ApplyContext = {
       api, barId, otherId, includeBookmarksBar: proposal.scope.includeBookmarksBar, liveBookmarks,
-      processedBookmarkIds: new Set(), emptiedParentIds: new Set(), createdFolderIds: [],
+      processedBookmarkIds: new Set(retainedItems.map((item) => item.bookmarkId).filter(Boolean)),
+      emptiedParentIds: new Set(), createdFolderIds: [],
       folderCache: new Map(), appliedMoves: 0, promotedCount: 0, removedDuplicates: 0,
     };
     let undoCommitted = false;

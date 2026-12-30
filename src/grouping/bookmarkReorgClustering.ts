@@ -60,8 +60,16 @@ export function makeProposalFolder(
   };
 }
 
-const toProposalBookmark = (item: ReorgCandidateBookmark, categoryKey: string | null, action: 'keep' | 'move'): ReorgProposalBookmark =>
-  ({ kind: 'bookmark', bookmarkId: item.bookmarkId, title: item.title, url: item.url, categoryKey, toolbarPromoted: item.sourceRoot === 'bookmarks-bar', sourceRoot: item.sourceRoot, action });
+const toProposalBookmark = (item: ReorgCandidateBookmark, categoryKey: string | null, action: 'keep' | 'move'): ReorgProposalBookmark => ({
+  kind: 'bookmark', bookmarkId: item.bookmarkId, title: item.title, url: item.url, categoryKey,
+  toolbarPromoted: item.sourceRoot === 'bookmarks-bar', sourceRoot: item.sourceRoot, action,
+  ...(item.originToolbarRoot === true ? {
+    originToolbarRoot: true, ...(item.rootIndex !== undefined ? { rootIndex: item.rootIndex } : {}),
+    ...(item.lastFolderIndex !== undefined ? { lastFolderIndex: item.lastFolderIndex } : {}),
+    ...(item.hasFollowingFolder !== undefined ? { hasFollowingFolder: item.hasFollowingFolder } : {}),
+    ...(item.isAfterLastFolder !== undefined ? { isAfterLastFolder: item.isAfterLastFolder } : {}),
+  } : {}),
+});
 const isDurableBookmarkLabel = (label: string, domains: string[] = []): boolean =>
   !isJunkSubgroupLabel(label) && (inferSubgroupLens({ surface: 'bookmarks', label, domains }) === 'purpose' || isDurableSubcategoryLens('subcategory', label));
 

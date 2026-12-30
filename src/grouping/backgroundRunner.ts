@@ -22,6 +22,7 @@ import {
   dismissClosedWindow, openTabFromClosedWindow, reopenClosedWindow,
   scheduleWindowFingerprintSave, tryRehydrateWindow,
 } from '../storage/windowPersistence';
+import { isTabProtected } from './groupExecutor';
 import {
   invalidReq, parseDeviceItems, parseFreedomMode, parseIntVal, parseNullStr, parseOptNullStr,
   parseReqStr, parseScopeMode, parseStrArr, parseTabId, parseTabIdArr, parseWindowId,
@@ -283,11 +284,13 @@ async function executeMoveTab(raw: Record<string, unknown>): Promise<BackgroundR
       if (prevCategoryKey !== categoryKey && tabUrl) {
         try {
           const taxonomy = await getTaxonomy();
-          const res = await recordManualDragCorrection({
-            tabUrl, tabTitle: liveTab?.title ?? '', fromCategoryKey: prevCategoryKey, toCategoryKey: categoryKey, taxonomy,
-          });
-          pendingGraduation = res.pendingGraduation;
-          await recordDomainLearn([{ urlOrDomain: tabUrl, categoryKey, source: 'drag' }], taxonomy);
+          if (liveTab && !isTabProtected(liveTab, taxonomy.protectedTabs)) {
+            const res = await recordManualDragCorrection({
+              tabUrl, tabTitle: liveTab.title ?? '', fromCategoryKey: prevCategoryKey, toCategoryKey: categoryKey, taxonomy,
+            });
+            pendingGraduation = res.pendingGraduation;
+            await recordDomainLearn([{ urlOrDomain: tabUrl, categoryKey, source: 'drag' }], taxonomy);
+          }
         } catch (err: unknown) {
           await safeLog(`Drag learning failed: ${err instanceof Error ? err.message : 'unknown error'}`, 'warning');
         }

@@ -191,7 +191,7 @@ describe('localStore Gemini 4 migration and model cache', () => {
     });
   });
 
-  it('resetDefaultCategories() restores 8 default categories, drops custom/legacy ones, preserves protectedTabs and unknown fields, and increments revision', async () => {
+  it('resetDefaultCategories() restores 9 default categories, drops custom/legacy ones, preserves protectedTabs and unknown fields, and increments revision', async () => {
     store[STORAGE_KEYS.local.device] = {
       deviceId: 'device-1',
       deviceLabel: 'Chrome Desktop',
@@ -260,6 +260,7 @@ describe('localStore Gemini 4 migration and model cache', () => {
       'shopping',
       'finance',
       'research',
+      'news',
       'entertainment',
       'travel',
     ]);

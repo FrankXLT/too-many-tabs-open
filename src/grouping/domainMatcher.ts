@@ -76,10 +76,26 @@ const BUILTIN_RULE_SPECS: ReadonlyArray<readonly [string, readonly string[], rea
   [
     'research',
     [
-      'wikipedia.org', 'arxiv.org', 'medium.com', 'substack.com', 'nytimes.com', 'arstechnica.com',
-      'theverge.com', 'stackoverflow.com', 'mdn.io', 'developer.mozilla.org', 'allrecipes.com',
+      'wikipedia.org', 'arxiv.org', 'medium.com', 'substack.com', 'stackoverflow.com', 'mdn.io',
+      'developer.mozilla.org', 'allrecipes.com', 'cooking.nytimes.com', 'developer.nytimes.com',
+      'developer.bbc.co.uk',
     ],
-    ['article', 'wiki', 'guide', 'tutorial', 'recipe', 'research', 'paper', 'news', 'essay', 'how to', 'reference'],
+    [
+      'article', 'wiki', 'guide', 'tutorial', 'recipe', 'research', 'paper', 'essay', 'how to', 'reference',
+      'datasheet', 'documentation', 'reference manual', 'diy', 'genealogy',
+    ],
+  ],
+  [
+    'news',
+    [
+      'foxnews.com', 'nytimes.com', 'wsj.com', 'washingtonpost.com', 'apnews.com', 'reuters.com', 'bbc.com',
+      'bbc.co.uk', 'cnn.com', 'npr.org', 'thebaynet.com', 'slashdot.org', 'arstechnica.com', 'theverge.com',
+      'techcrunch.com', 'weather.com', 'wunderground.com', 'accuweather.com', 'weather.gov',
+      'chart.maryland.gov', 'mdot.maryland.gov/traffic', 'mta.maryland.gov/service-alerts',
+    ],
+    [
+      'news', 'breaking', 'headlines', 'forecast', 'weather', 'radar', 'traffic', 'transit alert', 'sports score',
+    ],
   ],
   [
     'entertainment',
@@ -102,15 +118,26 @@ const BUILTIN_RULE_SPECS: ReadonlyArray<readonly [string, readonly string[], rea
   ],
 ];
 
-/** Secondary starter domain & keyword fallback rules keyed by the 8 default categories. */
+/** Secondary starter domain & keyword fallback rules keyed by the default starter categories. */
 export const BUILTIN_FALLBACK_RULES: Record<string, BuiltinCategoryRule> = Object.fromEntries(
   BUILTIN_RULE_SPECS.map(([key, domains, keywords]) => [key, { domains, keywords }]),
+);
+
+const NEWS_DOMAINS_SET = new Set(
+  (BUILTIN_FALLBACK_RULES.news?.domains ?? []).map((domain) => domain.split('/')[0] ?? domain),
 );
 
 const WORK_COMPAT_HINTS = [
   'tutorial', 'guide', 'how to', 'docs', 'api', 'programming',
   'typescript', 'javascript', 'python', 'demo', 'review', 'walkthrough',
 ];
+
+function isResearchSubdomainOfNews(subdomainHost: string): boolean {
+  const hostLower = subdomainHost.trim().toLowerCase();
+  if (!hostLower.startsWith('docs.') && !hostLower.startsWith('developer.')) return false;
+  const rest = hostLower.replace(/^(?:docs|developer)\./, '');
+  return NEWS_DOMAINS_SET.has(rest) || Array.from(NEWS_DOMAINS_SET).some((domain) => rest.endsWith(`.${domain}`));
+}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -148,15 +175,19 @@ function longestDomainMatch(subdomainHost: string, pathStem: string, domains: re
   return best;
 }
 
-function countKeywordHits(haystack: string, keywords: readonly string[]): number {
+function countKeywordHits(haystack: string, keywords: readonly string[]): { hits: number; phraseHits: number } {
   let hits = 0;
+  let phraseHits = 0;
   for (const rawKeyword of keywords) {
     const kw = rawKeyword.trim().toLowerCase();
     if (!kw) continue;
     const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegex(kw)}(?:s|es|ing|ed)?(?:$|[^a-z0-9])`);
-    if (pattern.test(haystack)) hits += 1;
+    if (pattern.test(haystack)) {
+      hits += 1;
+      if (/\s/.test(kw)) phraseHits += 1;
+    }
   }
-  return hits;
+  return { hits, phraseHits };
 }
 
 function buildHaystack(title: string, subdomainHost: string, pathStem: string): string {
@@ -201,17 +232,25 @@ function scoreCategoryForTab(
   const userDomainLen = longestDomainMatch(tab.subdomainHost, tab.pathStem, cat.matchDomains);
   if (userDomainLen > 0) return { categoryKey: cat.categoryKey, source: 'user-domain', score: 100 + userDomainLen };
 
-  const userKeywordHits = countKeywordHits(haystack, cat.keywords);
-  if (userKeywordHits > 0) return { categoryKey: cat.categoryKey, source: 'user-keyword', score: 50 + userKeywordHits * 5 };
+  const userKw = countKeywordHits(haystack, cat.keywords);
+  if (userKw.hits > 0) {
+    return { categoryKey: cat.categoryKey, source: 'user-keyword', score: 50 + userKw.hits * 5 + userKw.phraseHits * 3 };
+  }
 
-  const builtin = BUILTIN_FALLBACK_RULES[resolveCategoryKeyAlias(cat.categoryKey).toLowerCase()];
+  const canonicalKey = resolveCategoryKeyAlias(cat.categoryKey).toLowerCase();
+  const builtin = BUILTIN_FALLBACK_RULES[canonicalKey];
   if (!builtin) return null;
 
-  const builtinDomainLen = longestDomainMatch(tab.subdomainHost, tab.pathStem, builtin.domains);
+  let builtinDomainLen = longestDomainMatch(tab.subdomainHost, tab.pathStem, builtin.domains);
+  if (canonicalKey === 'research' && isResearchSubdomainOfNews(tab.subdomainHost)) {
+    builtinDomainLen = Math.max(builtinDomainLen, tab.subdomainHost.trim().length);
+  }
   if (builtinDomainLen > 0) return { categoryKey: cat.categoryKey, source: 'builtin-domain', score: 30 + builtinDomainLen };
 
-  const builtinKeywordHits = countKeywordHits(haystack, builtin.keywords);
-  if (builtinKeywordHits > 0) return { categoryKey: cat.categoryKey, source: 'builtin-keyword', score: 10 + builtinKeywordHits * 3 };
+  const builtinKw = countKeywordHits(haystack, builtin.keywords);
+  if (builtinKw.hits > 0) {
+    return { categoryKey: cat.categoryKey, source: 'builtin-keyword', score: 10 + builtinKw.hits * 3 + builtinKw.phraseHits * 4 };
+  }
 
   return null;
 }
@@ -233,7 +272,7 @@ export function matchTabToCategory(
 function hasCategoryOverlap(tab: EligibleTabInfo, cat: CategoryEntry): boolean {
   const haystack = buildHaystack(tab.title, tab.subdomainHost, tab.pathStem);
   if (scoreCategoryForTab(tab, cat, haystack) !== null) return true;
-  return cat.categoryKey === 'productivity' && countKeywordHits(haystack, WORK_COMPAT_HINTS) > 0;
+  return cat.categoryKey === 'productivity' && countKeywordHits(haystack, WORK_COMPAT_HINTS).hits > 0;
 }
 
 function isHighConfidenceMatch(match: MatchResult | null, targetKeyLower: string): boolean {

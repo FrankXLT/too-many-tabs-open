@@ -90,10 +90,13 @@ const runPreferencesOp = <T>(fn: () => Promise<T>): Promise<T> => withBrowserLoc
 
 async function readTaxonomyUnlocked(): Promise<{ raw: unknown; taxonomy: TaxonomyEnvelope; changed: boolean }> {
   const device = await ensureDeviceInfo();
-  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy);
-  const raw = stored[STORAGE_KEYS.local.taxonomy];
+  const raw = (await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy))[STORAGE_KEYS.local.taxonomy];
   const fallback = createDefaultTaxonomy(device.deviceId);
   const parsed = parseEnvelope<TaxonomyEnvelope>(raw, fallback, { categories: 'categoryKey' });
+  if (isPlainObject(raw) && raw.wave7eNewsSeeded !== true) {
+    if (raw.wave7eNewsSeeded === false) parsed.wave7eNewsSeeded = false;
+    else delete parsed.wave7eNewsSeeded;
+  }
   if (!isPlainObject(parsed.protectedTabs) || !Array.isArray(parsed.protectedTabs.protectedDomains)) parsed.protectedTabs = fallback.protectedTabs;
   if (!Array.isArray(parsed.categories)) parsed.categories = fallback.categories;
   return { raw, ...migrateTaxonomyForWave7(parsed) };
@@ -116,8 +119,7 @@ export async function getTaxonomy(): Promise<TaxonomyEnvelope> {
 /** Updates and persists `tmto:taxonomy`, preserving unknown fields and incrementing revision. */
 export async function saveTaxonomy(next: TaxonomyEnvelope): Promise<TaxonomyEnvelope> {
   const device = await ensureDeviceInfo();
-  const stored = await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy);
-  const raw = stored[STORAGE_KEYS.local.taxonomy];
+  const raw = (await chrome.storage.local.get(STORAGE_KEYS.local.taxonomy))[STORAGE_KEYS.local.taxonomy];
   const updated = updateEnvelope<TaxonomyEnvelope>(raw, next, createDefaultTaxonomy(device.deviceId), { categories: 'categoryKey' });
   await chrome.storage.local.set({ [STORAGE_KEYS.local.taxonomy]: updated });
   return updated;

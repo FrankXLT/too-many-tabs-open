@@ -8,7 +8,7 @@ import { filterCrossSourceMatches, matchesSearchQuery } from '../../src/grouping
 import { mobileScopeKey } from '../../src/grouping/mobileGroupBridge';
 import type {
   CategoryEntry, CrossSourceCategoryMatches,
-  PanelTabItem, VirtualSubgroup,
+  PanelTabItem, TabGroupColor, VirtualSubgroup,
 } from '../../src/models/types';
 import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
 import { isTabCategoryEnabled } from '../../src/storage/taxonomyMigration';
@@ -17,20 +17,12 @@ import { createFaviconElement } from '../../src/ui/favicon';
 import {
   createAudioIcon, createCaretDownIcon, createCloseXIcon,
   createDissolveUpIcon, createDragGripIcon, createMobilePhoneIcon,
-  createMutedAudioIcon, createPinIcon, createSaveCloseBookmarkIcon, createSplitForkIcon,
+  createMoveToCategoryIcon, createMutedAudioIcon, createPinIcon,
+  createSaveCloseBookmarkIcon, createSplitForkIcon,
 } from '../../src/ui/icons';
-import {
-  bindExternalLinkDropZone,
-  type ExternalDropTarget,
-  type ParsedExternalLink,
-} from './externalDrop';
-import {
-  createEl,
-  type CrossSourceCallbacks, type PanelData, type TreeCallbacks,
-} from './panelState';
-import {
-  wireCategoryDrag, wireHeaderDropTarget, wireSubgroupDrag, wireTabDragEvents,
-} from './treeDragDrop';
+import { bindExternalLinkDropZone, type ExternalDropTarget, type ParsedExternalLink } from './externalDrop';
+import { createEl, type CrossSourceCallbacks, type PanelData, type TreeCallbacks } from './panelState';
+import { wireCategoryDrag, wireHeaderDropTarget, wireSubgroupDrag, wireTabDragEvents } from './treeDragDrop';
 
 export interface RenderTreeOptions {
   searchQuery: string;
@@ -40,6 +32,8 @@ export interface RenderTreeOptions {
   pinnedDomains?: ReadonlyMap<string, string>;
   mobileGroups?: Readonly<Record<string, number>>;
   onExternalDrop?: (link: ParsedExternalLink, target: ExternalDropTarget) => void;
+  onOpenMoveMenu?: (anchorEl: HTMLButtonElement, tab: PanelTabItem, currentCategoryKey: string | null) => void;
+  onCategoryLoadSnapshot?: (snapshot: { loadedKeys: Set<string>; enabledTabCategories: Array<{ categoryKey: string; label: string; color: TabGroupColor }> }) => void;
 }
 
 interface CategoryRenderBucket {
@@ -139,6 +133,12 @@ function renderTabRow(
       pinBtn.setAttribute('aria-pressed', String(isPinnedHere));
       row.appendChild(pinBtn);
     }
+  }
+  if (options.onOpenMoveMenu) {
+    const moveBtn = createIconBtn(createMoveToCategoryIcon(), 'tab-move-btn', 'Move to category', 'Move to category', () => options.onOpenMoveMenu?.(moveBtn, tab, categoryKey));
+    moveBtn.setAttribute('aria-haspopup', 'menu');
+    moveBtn.setAttribute('aria-expanded', 'false');
+    row.appendChild(moveBtn);
   }
   row.appendChild(createIconBtn(createCloseXIcon(), 'tab-close-btn', 'Close tab', `Close ${label}`, () => treeCb.onCloseTab(tab.tabId)));
   row.addEventListener('click', () => treeCb.onFocusTab(tab.tabId, tab.windowId));
@@ -282,12 +282,7 @@ function renderCsGroup(
       titleBtn.appendChild(subSpan);
     }
     titleBtn.addEventListener('click', item.onTitleClick ?? item.onAction);
-    row.append(
-      chk,
-      createFaviconElement(item.url, item.favIconUrl, 14),
-      titleBtn,
-      makeActionBtn(item.actionLabel, item.onAction),
-    );
+    row.append(chk, createFaviconElement(item.url, item.favIconUrl, 14), titleBtn, makeActionBtn(item.actionLabel, item.onAction));
     section.appendChild(row);
   }
   sync();
@@ -439,6 +434,16 @@ export function renderMainTree(
       list.push(tab);
       catSubs?.set(validSub.subgroupId, list);
     } else bucket.directTabs.push(tab);
+  }
+
+  if (options.onCategoryLoadSnapshot) {
+    const loadedKeys = new Set<string>();
+    const enabledTabCategories: Array<{ categoryKey: string; label: string; color: TabGroupColor }> = [];
+    for (const cat of data.taxonomy.categories) {
+      if ((buckets.get(cat.categoryKey)?.totalOpenCount ?? 0) > 0) loadedKeys.add(cat.categoryKey);
+      if (isTabCategoryEnabled(cat)) enabledTabCategories.push({ categoryKey: cat.categoryKey, label: cat.label, color: cat.color });
+    }
+    options.onCategoryLoadSnapshot({ loadedKeys, enabledTabCategories });
   }
 
   let visibleOpenTabs = ungroupedTabs.length;

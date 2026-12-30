@@ -9,6 +9,7 @@ import type {
   ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder, ReorgProposalStats,
   SubcategoryPersistenceEntry, TaxonomyEnvelope,
 } from '../models/types';
+import type { RetainedToolbarItem } from '../models/wave5Types';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGeminiRawJson } from '../ai/geminiAdapter';
 import { type ReorgCandidateBookmark, buildReorgJsonSchema, buildReorgPromptText, buildReorgSystemInstruction, buildTweakPromptText, detectDuplicateBookmarks, matchLocalBookmarkCategory, redactBookmarkForPrompt, validateAndMaterializeFolders } from '../ai/bookmarkReorgSchema';
 import { isExcludedTmtoFolderTitle, listChromeBookmarkRootsExcludingSaved } from '../bookmarks/bookmarkTree';
@@ -19,6 +20,7 @@ import { filterCategoriesByScope, resolveCategoryKeyAlias } from '../storage/tax
 import { getWave7State } from '../storage/wave7Store';
 import { evaluateCategorySplits, type SplitCategoryCandidate, type SplitSliceCandidate } from './categorySplitAdvisor';
 import { clampMaxDepth, inferSubgroupLens, normalizeSubgroupBounds } from './hierarchyPolicy';
+import { buildToolbarLeafMeta, computeToolbarBarMeta, partitionToolbarRootItems } from './toolbarRootRetention';
 import {
   LOOSE_FOLDER_RE, applySoftMaxReorgPressure, buildLocalReorgFolders, clusterItemsByLabel,
   collectProposalLeaves, computeToolbarState, extractDepth3Label, extractPurposeCue,
@@ -63,13 +65,20 @@ async function countExcludedNonHttpBookmarks(): Promise<number> {
 function collectCandidatesFromRoots(roots: readonly ChromeBookmarkRoot[], scope: BookmarkReorgScopeOptions) {
   const candidates: ReorgCandidateBookmark[] = []; const titles = new Map<string, string>();
   const walk = (items: readonly ChromeBookmarkTreeItem[], sourceRoot: 'bookmarks-bar' | 'other' | 'mobile', path: string[]) => {
-    for (const item of items) {
+    const barMeta = sourceRoot === 'bookmarks-bar' && path.length === 0 ? computeToolbarBarMeta(items) : null;
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const item = items[idx]!;
       if (item.kind === 'folder') {
         const clean = item.title.trim();
         if (clean && !titles.has(normLabel(clean))) titles.set(normLabel(clean), clean);
         walk(item.children, sourceRoot, [...path, item.title]);
       } else {
-        candidates.push({ bookmarkId: item.id, title: item.title, url: item.url, sourceRoot, folderPath: path, inNamedFolder: path.length > 0 && path.some((s) => !LOOSE_FOLDER_RE.test(s.trim())), ...(item.dateAdded !== undefined ? { dateAdded: item.dateAdded } : {}) });
+        candidates.push({
+          bookmarkId: item.id, title: item.title, url: item.url, sourceRoot, folderPath: path,
+          inNamedFolder: path.length > 0 && path.some((s) => !LOOSE_FOLDER_RE.test(s.trim())),
+          ...(item.dateAdded !== undefined ? { dateAdded: item.dateAdded } : {}),
+          ...(barMeta ? buildToolbarLeafMeta(idx, barMeta) : {}),
+        });
       }
     }
   };
@@ -82,7 +91,7 @@ function collectCandidatesFromRoots(roots: readonly ChromeBookmarkRoot[], scope:
 
 /** Computes aggregate move, creation, dedupe, promotion, and rename counts for a proposal tree. */
 export function computeReorgStats(
-  folders: readonly ReorgProposalFolder[], origById: ReadonlyMap<string, ReorgCandidateBookmark>, duplicateCount: number,
+  folders: readonly ReorgProposalFolder[], origById: ReadonlyMap<string, ReorgCandidateBookmark>, duplicateCount: number, retainedCount?: number,
 ): ReorgProposalStats {
   let movedCount = 0; let createdFolders = 0; let promotedCount = 0; let renamedFolders = 0;
   const walk = (nodes: ReadonlyArray<ReorgProposalFolder | ReorgProposalBookmark>, path: string[]) => {
@@ -94,7 +103,10 @@ export function computeReorgStats(
     }
   };
   walk(folders, []);
-  return { movedCount, createdFolders, dedupedCount: Math.max(0, duplicateCount), promotedCount, renamedFolders };
+  return {
+    movedCount, createdFolders, dedupedCount: Math.max(0, duplicateCount), promotedCount, renamedFolders,
+    ...(retainedCount !== undefined ? { retainedCount: Math.max(0, retainedCount) } : {}),
+  };
 }
 
 async function readGeminiCreds(): Promise<{ apiKey: string; modelId: string }> {
@@ -147,7 +159,15 @@ function collectProposalCandidates(proposal: ReorgProposal, allRoots: readonly C
   const walk = (nodes: ReadonlyArray<ReorgProposalFolder | ReorgProposalBookmark>, path: string[]) => {
     for (const n of nodes) {
       if (n.kind === 'folder') { walk(n.children, [...path, n.title]); continue; }
-      keepersById.set(n.bookmarkId, liveById.get(n.bookmarkId) ?? { bookmarkId: n.bookmarkId, title: n.title, url: n.url, sourceRoot: n.sourceRoot, folderPath: path, inNamedFolder: path.length > 0 });
+      keepersById.set(n.bookmarkId, liveById.get(n.bookmarkId) ?? {
+        bookmarkId: n.bookmarkId, title: n.title, url: n.url, sourceRoot: n.sourceRoot, folderPath: path, inNamedFolder: path.length > 0,
+        ...(n.originToolbarRoot === true ? {
+          originToolbarRoot: true, ...(n.rootIndex !== undefined ? { rootIndex: n.rootIndex } : {}),
+          ...(n.lastFolderIndex !== undefined ? { lastFolderIndex: n.lastFolderIndex } : {}),
+          ...(n.hasFollowingFolder !== undefined ? { hasFollowingFolder: n.hasFollowingFolder } : {}),
+          ...(n.isAfterLastFolder !== undefined ? { isAfterLastFolder: n.isAfterLastFolder } : {}),
+        } : {}),
+      });
     }
   };
   walk(proposal.rootFolders, []);
@@ -207,7 +227,14 @@ const finishProposal = (
   keepersById: ReadonlyMap<string, ReorgCandidateBookmark>, startedAt: number, patch: Partial<ReorgProposal>,
 ): ReorgProposal => {
   const { fallbackReason: _prev, ...base } = proposal;
-  return { ...base, scope, rootFolders, stats: computeReorgStats(rootFolders, keepersById, proposal.removedDuplicateIds.length), elapsedMs: Math.max(0, Date.now() - startedAt), createdAt: new Date().toISOString(), ...patch };
+  const rawRetained = patch.retainedToolbarItems ?? base.retainedToolbarItems;
+  const retainedToolbarItems = rawRetained?.map((item) => ({ ...item, predictedFolderPath: [...item.predictedFolderPath] }));
+  return {
+    ...base, scope, rootFolders,
+    ...(retainedToolbarItems !== undefined ? { retainedToolbarItems } : {}),
+    stats: computeReorgStats(rootFolders, keepersById, proposal.removedDuplicateIds.length, retainedToolbarItems?.length),
+    elapsedMs: Math.max(0, Date.now() - startedAt), createdAt: new Date().toISOString(), ...patch,
+  };
 };
 
 async function requestAiFolders(
@@ -262,11 +289,19 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
       }
     } else rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, bounds);
     active = false;
+    const retainEnabled = Boolean(effectiveScope.includeBookmarksBar) && effectiveScope.retainToolbarQuickLaunch !== false;
+    let retainedToolbarItems: RetainedToolbarItem[] | undefined;
+    if (retainEnabled) {
+      const partitioned = partitionToolbarRootItems(rootFolders, keepersById);
+      rootFolders = partitioned.rootFolders;
+      retainedToolbarItems = partitioned.retainedToolbarItems;
+    }
     const splitSuggestions = await computeBookmarkSplitSuggestions(rootFolders, taxonomy, existingFolderTitles);
     await emitPhase('proposed', options.onPhase, 'Dry-run proposal ready.');
     return {
       proposalId: generateUuid(), mode: options.mode, scope: effectiveScope, guidance, engine, modelId, tweaked: false,
-      stats: computeReorgStats(rootFolders, keepersById, duplicateIds.length), rootFolders, removedDuplicateIds: duplicateIds,
+      stats: computeReorgStats(rootFolders, keepersById, duplicateIds.length, retainedToolbarItems?.length),
+      rootFolders, ...(retainedToolbarItems !== undefined ? { retainedToolbarItems } : {}), removedDuplicateIds: duplicateIds,
       excludedCount, elapsedMs: Math.max(0, Date.now() - startedAt), ...(fallbackReason ? { fallbackReason } : {}),
       createdAt: new Date().toISOString(), splitSuggestions, maxDepth, minSubgroupItems, softMaxSubgroupItems,
     };

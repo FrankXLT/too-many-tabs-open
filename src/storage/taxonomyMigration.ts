@@ -18,6 +18,24 @@ const LEGACY_MEDIA_DESCS = new Set<string>([
   'streaming video, music, podcasts, gaming, and sports.',
 ]);
 
+/** Canonical key for the Wave 7E starter News category. */
+export const WAVE7E_NEWS_CATEGORY_KEY = 'news';
+
+/** Default exclusion hints merged onto uncustomized Research during Wave 7E migration. */
+export const WAVE7E_RESEARCH_EXCLUDES: readonly string[] = [
+  'breaking news',
+  'daily news headlines',
+  'weather forecasts',
+  'live traffic alerts',
+];
+
+const LEGACY_RESEARCH_DESC =
+  'News, long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups.';
+
+const DEFAULT_RESEARCH_DESC =
+  DEFAULT_CATEGORIES.find((cat) => cat.categoryKey === 'research')?.description ??
+  'Long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups.';
+
 /** Resolves legacy category key aliases case-insensitively, returning trimmed input otherwise. */
 export function resolveCategoryKeyAlias(key: string): string {
   const trimmed = key.trim();
@@ -116,9 +134,79 @@ function normalizeCategoryForWave7(cat: CategoryEntry): {
   return { category, canonicalKey, isCanonical, changed };
 }
 
+function appendMissingCaseInsensitive(existing: readonly string[], additions: readonly string[]): string[] {
+  const seen = new Set(existing.map((item) => item.trim().toLowerCase()));
+  const result = [...existing];
+  for (const item of additions) {
+    const normalized = item.trim().toLowerCase();
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+function buildDefaultNewsCategory(sortOrderIndex: number, includeSortOrder: boolean): CategoryEntry | null {
+  const def = DEFAULT_CATEGORIES.find((cat) => cat.categoryKey === WAVE7E_NEWS_CATEGORY_KEY);
+  if (!def) return null;
+  const entry: CategoryEntry = {
+    ...def,
+    enabled: true,
+    appliesToTabs: true,
+    appliesToBookmarks: true,
+    excludeHints: [...def.excludeHints],
+    matchDomains: [...def.matchDomains],
+    keywords: [...def.keywords],
+  };
+  if (includeSortOrder) entry.sortOrder = sortOrderIndex;
+  return entry;
+}
+
+function mergeResearchNewsExcludes(merged: CategoryEntry[]): boolean {
+  let updated = false;
+  for (let i = 0; i < merged.length; i += 1) {
+    const cat = merged[i]!;
+    if (resolveCategoryKeyAlias(cat.categoryKey).toLowerCase() !== 'research') continue;
+    if (cat.label.trim().toLowerCase() !== 'research') continue;
+
+    const descLower = cat.description.trim().toLowerCase();
+    const isLegacyDesc = descLower === LEGACY_RESEARCH_DESC.toLowerCase();
+    const isNewDefaultDesc = descLower === DEFAULT_RESEARCH_DESC.toLowerCase();
+    const existingExcludes = Array.isArray(cat.excludeHints) ? cat.excludeHints : [];
+    if (!isLegacyDesc && !isNewDefaultDesc && existingExcludes.length > 0) continue;
+
+    const nextDescription = isLegacyDesc ? DEFAULT_RESEARCH_DESC : cat.description;
+    const nextExcludeHints = appendMissingCaseInsensitive(existingExcludes, WAVE7E_RESEARCH_EXCLUDES);
+    if (nextDescription !== cat.description || nextExcludeHints.length !== existingExcludes.length) {
+      merged[i] = { ...cat, description: nextDescription, excludeHints: nextExcludeHints };
+      updated = true;
+    }
+  }
+  return updated;
+}
+
+function applyWave7eNewsMigration(merged: CategoryEntry[]): void {
+  const hasNews = merged.some((c) => resolveCategoryKeyAlias(c.categoryKey).toLowerCase() === WAVE7E_NEWS_CATEGORY_KEY);
+  let newsPresent = hasNews;
+  if (!hasNews && filterCategoriesByScope(merged, 'tabs').length < WAVE7_HIERARCHY.LIVE_TABS_CATEGORY_CAP) {
+    const includeSortOrder = merged.some((c) => typeof c.sortOrder === 'number');
+    const maxSortOrder = merged.reduce(
+      (max, c) => (typeof c.sortOrder === 'number' && Number.isFinite(c.sortOrder) ? Math.max(max, c.sortOrder) : max),
+      -1,
+    );
+    const seededNews = buildDefaultNewsCategory(maxSortOrder + 1, includeSortOrder);
+    if (seededNews) {
+      merged.push(seededNews);
+      newsPresent = true;
+    }
+  }
+  if (newsPresent) mergeResearchNewsExcludes(merged);
+}
+
 /**
- * Migrates a taxonomy envelope to Wave 7: resolves legacy `'media'` -> `'entertainment'` aliases,
- * merges duplicate entries cleanly, and backfills missing surface scopes without clobbering extras.
+ * Migrates a taxonomy envelope to Wave 7/7E: resolves legacy `'media'` -> `'entertainment'` aliases,
+ * merges duplicate entries cleanly, backfills missing surface scopes, and performs one-shot Wave 7E News seeding.
  */
 export function migrateTaxonomyForWave7(taxonomy: TaxonomyEnvelope): { taxonomy: TaxonomyEnvelope; changed: boolean } {
   const merged: CategoryEntry[] = [];
@@ -154,10 +242,15 @@ export function migrateTaxonomyForWave7(taxonomy: TaxonomyEnvelope): { taxonomy:
     };
   }
 
+  if (taxonomy.wave7eNewsSeeded !== true) {
+    applyWave7eNewsMigration(merged);
+    return { taxonomy: { ...taxonomy, categories: merged, wave7eNewsSeeded: true }, changed: true };
+  }
+
   return changed ? { taxonomy: { ...taxonomy, categories: merged }, changed: true } : { taxonomy, changed: false };
 }
 
-/** Returns true if the taxonomy matches the 8 default keys/order/labels with no custom domains. */
+/** Returns true if the taxonomy matches the 9 default keys/order/labels with no custom domains. */
 export function isDefaultUncustomizedTaxonomy(taxonomy: TaxonomyEnvelope): boolean {
   if (taxonomy.categories.length !== DEFAULT_CATEGORIES.length) return false;
   return taxonomy.categories.every((cat, index) => {

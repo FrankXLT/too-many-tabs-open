@@ -144,7 +144,7 @@ describe('reorderOps & backgroundRunner reorder messages', () => {
       const res = await reorderCategories(1, ['entertainment', 'shopping']);
       expect(res).toEqual({
         moved: true,
-        order: ['entertainment', 'shopping', 'productivity', 'inbox', 'social', 'finance', 'research', 'travel'],
+        order: ['entertainment', 'shopping', 'productivity', 'inbox', 'social', 'finance', 'research', 'news', 'travel'],
       });
 
       const saved = await getTaxonomy() as unknown as Record<string, unknown> & Awaited<ReturnType<typeof getTaxonomy>>;

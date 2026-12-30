@@ -113,15 +113,16 @@ describe('updateEnvelope', () => {
 });
 
 describe('createDefaultTaxonomy', () => {
-  it('produces 8 enabled one-word categories in exact order with Chrome colors and excludeHints', () => {
+  it('produces 9 enabled one-word categories in exact order with Chrome colors and excludeHints', () => {
     const taxonomy = createDefaultTaxonomy('device-123');
     expect(taxonomy.schemaVersion).toBe(1);
     expect(taxonomy.originDeviceId).toBe('device-123');
-    expect(taxonomy.categories).toHaveLength(8);
+    expect(taxonomy.wave7eNewsSeeded).toBe(true);
+    expect(taxonomy.categories).toHaveLength(9);
 
     const enabled = taxonomy.categories.filter((cat) => cat.enabled);
     const disabled = taxonomy.categories.filter((cat) => !cat.enabled);
-    expect(enabled).toHaveLength(8);
+    expect(enabled).toHaveLength(9);
     expect(disabled).toHaveLength(0);
 
     expect(taxonomy.categories.map((cat) => [cat.categoryKey, cat.color])).toEqual([
@@ -131,6 +132,7 @@ describe('createDefaultTaxonomy', () => {
       ['shopping', 'orange'],
       ['finance', 'green'],
       ['research', 'purple'],
+      ['news', 'grey'],
       ['entertainment', 'red'],
       ['travel', 'yellow'],
     ]);
@@ -144,7 +146,8 @@ describe('createDefaultTaxonomy', () => {
       social: ['email inboxes', 'direct-message portals'],
       shopping: [],
       finance: [],
-      research: [],
+      research: ['breaking news', 'daily news headlines', 'weather forecasts', 'live traffic alerts'],
+      news: ['deep technical documentation', 'how-to tutorials', 'reference manuals', 'two-way discussion forums'],
       entertainment: [],
       travel: [],
     });

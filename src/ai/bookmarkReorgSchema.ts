@@ -16,6 +16,7 @@ export interface ReorgCandidateBookmark {
   folderPath: string[];
   inNamedFolder: boolean;
   dateAdded?: number;
+  originToolbarRoot?: boolean; rootIndex?: number; lastFolderIndex?: number; hasFollowingFolder?: boolean; isAfterLastFolder?: boolean;
 }
 
 const TRACKING_PARAMS = new Set<string>([
@@ -91,7 +92,7 @@ function scrubTextAndInlineUrls(raw: string): string {
 /** Redacts URL secrets, opaque path tokens, emails, and JWTs before sending a bookmark to Gemini. */
 export function redactBookmarkForPrompt(
   item: ReorgCandidateBookmark,
-): { id: string; title: string; host: string; path: string; folder: string; root: string; cat?: string } {
+): { id: string; title: string; host: string; path: string; folder: string; root: string; cat?: string; barIdx?: number; hasFollowingFolder?: boolean; afterLastFolder?: boolean } {
   const { sanitizedUrl } = redactUrl(item.url);
   const signals = extractUrlSignals(sanitizedUrl);
   const rawTitle = item.title.trim();
@@ -106,6 +107,8 @@ export function redactBookmarkForPrompt(
     id: item.bookmarkId, title: collapsed.length <= TITLE_MAX_LEN ? collapsed : collapsed.slice(0, TITLE_MAX_LEN).trimEnd(),
     host: signals.subdomainHost, path: signals.pathStem,
     folder: item.folderPath.map((seg) => scrubTextAndInlineUrls(seg.trim())).filter(Boolean).join('/'), root: item.sourceRoot,
+    ...(item.originToolbarRoot === true ? { ...(item.rootIndex !== undefined ? { barIdx: item.rootIndex } : {}),
+      hasFollowingFolder: Boolean(item.hasFollowingFolder), afterLastFolder: Boolean(item.isAfterLastFolder) } : {}),
   };
 }
 
@@ -195,6 +198,7 @@ export function buildReorgSystemInstruction(
     subgroupGuidance,
     scope.drainLoose ? 'File loose bookmarks (empty folder) into appropriate folders.' : 'Respect existing folder boundaries for already-filed bookmarks.',
     scope.includeBookmarksBar ? 'Bookmarks-bar items are included; never drop toolbar bookmarks.' : 'Only non-toolbar bookmarks are included.',
+    'Items with `barIdx`, `hasFollowingFolder`, or `afterLastFolder` come from the Bookmarks Bar root; assign a category/subgroup so 1-click filing works (deterministic retention guards keep quick-launch links at root).',
     'If a bookmark includes a `cat` hint from local rules, prefer that category unless clearly contradicted.',
     catList ? `Categories:\n${catList}` : '',
   ].filter(Boolean).join('\n');
@@ -335,6 +339,8 @@ function materializeWithCounts(folder: WorkingFolder, pathSegments: string[]): {
       return {
         kind: 'bookmark', bookmarkId: b.bookmarkId, title: b.title, url: b.url, categoryKey: folder.categoryKey,
         toolbarPromoted: b.sourceRoot === 'bookmarks-bar', sourceRoot: b.sourceRoot, action: samePath ? 'keep' : 'move',
+        ...(b.originToolbarRoot === true ? { originToolbarRoot: true, ...(b.rootIndex !== undefined ? { rootIndex: b.rootIndex } : {}), ...(b.lastFolderIndex !== undefined ? { lastFolderIndex: b.lastFolderIndex } : {}),
+          ...(b.hasFollowingFolder !== undefined ? { hasFollowingFolder: b.hasFollowingFolder } : {}), ...(b.isAfterLastFolder !== undefined ? { isAfterLastFolder: b.isAfterLastFolder } : {}) } : {}),
       };
     }),
   ];

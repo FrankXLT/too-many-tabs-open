@@ -3,13 +3,7 @@
  * Proposal Progress/Action Footer Bar, and Dry-Run Proposal Preview Tree.
  */
 import { WAVE7_HIERARCHY } from '../../src/config/constants';
-import {
-  SOFT_MAX_SUBGROUP_OPTIONS,
-  clampMaxDepth,
-  clampMinSubgroupItems,
-  clampSoftMaxSubgroupItems,
-  normalizeSubgroupBounds,
-} from '../../src/grouping/hierarchyPolicy';
+import { SOFT_MAX_SUBGROUP_OPTIONS, clampMaxDepth, clampMinSubgroupItems, clampSoftMaxSubgroupItems, normalizeSubgroupBounds } from '../../src/grouping/hierarchyPolicy';
 import type {
   BookmarkReorgMode, BookmarkReorgScopeOptions, CategoryEntry,
   ReorgProgressPhase, ReorgProposal, ReorgProposalBookmark, ReorgProposalFolder,
@@ -19,11 +13,9 @@ import { createFaviconElement } from '../../src/ui/favicon';
 import { createCaretDownIcon, createFolderIcon, createToolbarWindowIcon } from '../../src/ui/icons';
 import { buildReorgSplitSuggestionsCard } from './categorySplitBannerView';
 import { createEl } from './panelState';
+import { decorateToolbarRootBookmarkRow, renderKeptOnToolbarRootSection } from './reorgToolbarRootView';
 
-export type ReorgBooleanScopeKey = Exclude<
-  keyof BookmarkReorgScopeOptions,
-  'maxDepth' | 'minSubgroupItems' | 'softMaxSubgroupItems'
->;
+export type ReorgBooleanScopeKey = Exclude<keyof BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems' | 'softMaxSubgroupItems'>;
 
 export interface ReorgSheetState {
   open: boolean;
@@ -70,6 +62,7 @@ const SCOPE_OPTIONS: ReadonlyArray<{ key: ReorgBooleanScopeKey; label: string }>
   { key: 'renameExisting', label: 'Rename existing folders' },
   { key: 'includeBookmarksBar', label: 'Include Bookmarks Bar' },
   { key: 'includeMobile', label: 'Include Mobile' },
+  { key: 'retainToolbarQuickLaunch', label: 'Keep quick-launch links on Toolbar root' },
 ];
 const DEPTH_LEVELS: readonly DepthLevel[] = [1, 2, 3];
 const MIN_SUBGROUP_OPTIONS: readonly number[] = Array.from(
@@ -152,13 +145,14 @@ function buildModeControl(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTML
 function buildScopeGrid(state: ReorgSheetState, cb: ReorgSheetCallbacks): HTMLDivElement {
   const grid = createEl('div', 'reorg-checks');
   for (const item of SCOPE_OPTIONS) {
+    if (item.key === 'retainToolbarQuickLaunch' && state.scope.includeBookmarksBar !== true) continue;
     const isPurpose = item.key === 'purposeSubfolders';
     const purposeLocked = isPurpose && state.mode !== 'category_purpose';
     const label = createEl('label', purposeLocked ? 'reorg-check is-disabled' : 'reorg-check');
     if (purposeLocked) label.dataset.disabled = 'true';
     const checkbox = createEl('input', 'reorg-checkbox');
     checkbox.type = 'checkbox'; checkbox.dataset.scopeKey = item.key;
-    checkbox.checked = isPurpose ? state.mode === 'category_purpose' && state.scope.purposeSubfolders : state.scope[item.key];
+    checkbox.checked = isPurpose ? state.mode === 'category_purpose' && state.scope.purposeSubfolders : Boolean(state.scope[item.key] ?? (item.key === 'retainToolbarQuickLaunch'));
     checkbox.disabled = state.busy || purposeLocked;
     checkbox.addEventListener('change', () => { if (!state.busy && !purposeLocked) cb.onScopeToggle(item.key, checkbox.checked); });
     label.append(checkbox, createEl('span', undefined, item.label));
@@ -397,7 +391,9 @@ function createDisabledToolbarBtn(state: 'full' | 'partial' | 'none', label: str
   return btn;
 }
 
-function renderProposalBookmark(bookmark: ReorgProposalBookmark, catByKey: ReadonlyMap<string, CategoryEntry>): HTMLDivElement {
+function renderProposalBookmark(
+  bookmark: ReorgProposalBookmark, catByKey: ReadonlyMap<string, CategoryEntry>, onToggleRetainItem?: (bookmarkId: string, retain: boolean) => void,
+): HTMLDivElement {
   const row = createEl('div', 'bm-leaf-row');
   row.dataset.bookmarkId = bookmark.bookmarkId; row.dataset.action = bookmark.action; row.dataset.sourceRoot = bookmark.sourceRoot;
   const host = getSafeHostname(bookmark.url);
@@ -411,10 +407,13 @@ function renderProposalBookmark(bookmark: ReorgProposalBookmark, catByKey: Reado
   if (host) main.appendChild(createEl('span', 'bm-domain', host));
   const cat = bookmark.categoryKey ? catByKey.get(bookmark.categoryKey) : undefined;
   row.append(main, createCategoryDotSlot(cat), createDisabledToolbarBtn(bookmark.toolbarPromoted ? 'full' : 'none', label));
+  if (onToggleRetainItem) decorateToolbarRootBookmarkRow(row, bookmark, (id) => onToggleRetainItem(id, true));
   return row;
 }
 
-function renderProposalFolder(folder: ReorgProposalFolder, catByKey: ReadonlyMap<string, CategoryEntry>): HTMLDivElement {
+function renderProposalFolder(
+  folder: ReorgProposalFolder, catByKey: ReadonlyMap<string, CategoryEntry>, onToggleRetainItem?: (bookmarkId: string, retain: boolean) => void,
+): HTMLDivElement {
   const title = folder.title || 'Untitled folder';
   const wrapper = createEl('div', 'bm-folder'); wrapper.dataset.action = folder.action;
   const row = createEl('div', 'bm-folder-row'); row.dataset.action = folder.action;
@@ -441,7 +440,7 @@ function renderProposalFolder(folder: ReorgProposalFolder, catByKey: ReadonlyMap
   if (folder.children.length > 0) {
     const childrenWrap = createEl('div', 'bm-trunk-children');
     for (const child of folder.children) {
-      childrenWrap.appendChild(child.kind === 'folder' ? renderProposalFolder(child, catByKey) : renderProposalBookmark(child, catByKey));
+      childrenWrap.appendChild(child.kind === 'folder' ? renderProposalFolder(child, catByKey, onToggleRetainItem) : renderProposalBookmark(child, catByKey, onToggleRetainItem));
     }
     toggle.addEventListener('click', () => {
       const next = toggle.getAttribute('aria-expanded') === 'false';
@@ -459,7 +458,7 @@ export function renderProposalPreviewTree(
   container: HTMLElement,
   proposal: ReorgProposal,
   categories: readonly CategoryEntry[],
-  cb?: Pick<ReorgSheetCallbacks, 'onPromoteSplit' | 'onDismissSplit'>,
+  cb?: Pick<ReorgSheetCallbacks, 'onPromoteSplit' | 'onDismissSplit'> & { onToggleRetainItem?: (bookmarkId: string, retain: boolean) => void },
 ): void {
   const catByKey = new Map<string, CategoryEntry>();
   for (const cat of categories) catByKey.set(cat.categoryKey, cat);
@@ -467,6 +466,7 @@ export function renderProposalPreviewTree(
   const summary = [`${proposal.stats.movedCount} moved`, `${proposal.stats.createdFolders} new`, `${proposal.stats.dedupedCount} deduped`];
   if (proposal.stats.renamedFolders > 0) summary.push(`${proposal.stats.renamedFolders} renamed`);
   if (proposal.stats.promotedCount > 0) summary.push(`${proposal.stats.promotedCount} bar`);
+  if ((proposal.stats.retainedCount ?? 0) > 0) summary.push(`${proposal.stats.retainedCount} kept on bar`);
 
   const header = createEl('div', 'proposal-preview-header');
   const summaryEl = createEl('span', 'proposal-preview-summary', summary.join(' · '));
@@ -481,16 +481,16 @@ export function renderProposalPreviewTree(
     note.setAttribute('role', 'note'); nodes.push(note);
   }
   if (proposal.splitSuggestions?.length) {
-    const splitCard = buildReorgSplitSuggestionsCard(proposal.splitSuggestions, {
-      onPromote: (s) => cb?.onPromoteSplit?.(s),
-      onDismiss: (s) => cb?.onDismissSplit?.(s),
-    });
+    const splitCard = buildReorgSplitSuggestionsCard(proposal.splitSuggestions, { onPromote: (s) => cb?.onPromoteSplit?.(s), onDismiss: (s) => cb?.onDismissSplit?.(s) });
     if (splitCard) nodes.push(splitCard);
+  }
+  if (proposal.retainedToolbarItems?.length) {
+    nodes.push(renderKeptOnToolbarRootSection(proposal.retainedToolbarItems, (id) => cb?.onToggleRetainItem?.(id, false)));
   }
   if (proposal.rootFolders.length === 0) nodes.push(createEl('p', 'bm-empty', 'No folders in proposal.'));
   else {
     const rootWrap = createEl('div', 'bm-root proposal-preview-tree');
-    for (const folder of proposal.rootFolders) rootWrap.appendChild(renderProposalFolder(folder, catByKey));
+    for (const folder of proposal.rootFolders) rootWrap.appendChild(renderProposalFolder(folder, catByKey, cb?.onToggleRetainItem));
     nodes.push(rootWrap);
   }
   container.replaceChildren(...nodes);

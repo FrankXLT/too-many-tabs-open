@@ -23,6 +23,7 @@ export interface BookmarkReorgScopeOptions {
   renameExisting: boolean;
   includeBookmarksBar: boolean;
   includeMobile: boolean;
+  retainToolbarQuickLaunch?: boolean;
   maxDepth?: DepthLevel;
   minSubgroupItems?: number;
   softMaxSubgroupItems?: number;
@@ -106,6 +107,26 @@ export interface ReorgProposalBookmark {
   toolbarPromoted: boolean;
   sourceRoot: 'bookmarks-bar' | 'other' | 'mobile';
   action: 'keep' | 'move';
+  originToolbarRoot?: boolean;
+  rootIndex?: number;
+  lastFolderIndex?: number;
+  isAfterLastFolder?: boolean;
+  hasFollowingFolder?: boolean;
+}
+
+/** Loose quick-launch bookmark retained on the Bookmarks Bar root during reorganization. */
+export interface RetainedToolbarItem {
+  bookmarkId: string;
+  title: string;
+  url: string;
+  sourceRoot: 'bookmarks-bar';
+  rootIndex: number;
+  lastFolderIndex?: number;
+  hasFollowingFolder?: boolean;
+  isAfterLastFolder?: boolean;
+  predictedCategoryKey: string | null;
+  predictedFolderPath: string[];
+  reason: string;
 }
 
 /** Proposed folder structure within a reorganization preview. */
@@ -127,6 +148,7 @@ export interface ReorgProposalStats {
   dedupedCount: number;
   promotedCount: number;
   renamedFolders: number;
+  retainedCount?: number;
 }
 
 /** Complete AI/local bookmark reorganization proposal. */
@@ -140,6 +162,7 @@ export interface ReorgProposal {
   tweaked: boolean;
   stats: ReorgProposalStats;
   rootFolders: ReorgProposalFolder[];
+  retainedToolbarItems?: RetainedToolbarItem[];
   removedDuplicateIds: string[];
   excludedCount: number;
   elapsedMs: number;
@@ -209,4 +232,5 @@ export const DEFAULT_REORG_SCOPE: BookmarkReorgScopeOptions = {
   renameExisting: false,
   includeBookmarksBar: false,
   includeMobile: false,
+  retainToolbarQuickLaunch: true,
 };

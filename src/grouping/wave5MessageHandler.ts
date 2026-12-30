@@ -34,6 +34,7 @@ const SCOPE_KEYS = [
 ] as const;
 const ALLOWED_SCOPE_KEYS: ReadonlySet<string> = new Set([
   ...SCOPE_KEYS,
+  'retainToolbarQuickLaunch',
   'maxDepth',
   'minSubgroupItems',
   'softMaxSubgroupItems',
@@ -95,6 +96,9 @@ function parseReorgScope(value: unknown): BookmarkReorgScopeOptions | undefined 
   for (const key of SCOPE_KEYS) {
     if (typeof value[key] !== 'boolean') return undefined;
   }
+  if (value.retainToolbarQuickLaunch !== undefined && typeof value.retainToolbarQuickLaunch !== 'boolean') {
+    return undefined;
+  }
   let maxDepth: BookmarkReorgScopeOptions['maxDepth'];
   if (value.maxDepth !== undefined) {
     const rawDepth = parseIntVal(value.maxDepth);
@@ -127,10 +131,22 @@ function parseReorgScope(value: unknown): BookmarkReorgScopeOptions | undefined 
     renameExisting: value.renameExisting as boolean,
     includeBookmarksBar: value.includeBookmarksBar as boolean,
     includeMobile: value.includeMobile as boolean,
+    ...(typeof value.retainToolbarQuickLaunch === 'boolean'
+      ? { retainToolbarQuickLaunch: value.retainToolbarQuickLaunch }
+      : {}),
     ...(maxDepth !== undefined ? { maxDepth } : {}),
     ...(bounds && rawMin !== undefined ? { minSubgroupItems: bounds.minSubgroupItems } : {}),
     ...(bounds && rawSoftMax !== undefined ? { softMaxSubgroupItems: bounds.softMaxSubgroupItems } : {}),
   };
+}
+
+function isValidToolbarPosFields(obj: Record<string, unknown>): boolean {
+  const rootIdxOk = obj.rootIndex === undefined || (parseIntVal(obj.rootIndex) ?? -1) >= 0;
+  const lastFolderOk = obj.lastFolderIndex === undefined || (parseIntVal(obj.lastFolderIndex) ?? -2) >= -1;
+  const hasFollowOk = obj.hasFollowingFolder === undefined || typeof obj.hasFollowingFolder === 'boolean';
+  const isAfterOk = obj.isAfterLastFolder === undefined || typeof obj.isAfterLastFolder === 'boolean';
+  const nonContradictory = !(obj.hasFollowingFolder === true && obj.isAfterLastFolder === true);
+  return rootIdxOk && lastFolderOk && hasFollowOk && isAfterOk && nonContradictory;
 }
 
 function isValidProposalNode(node: unknown): boolean {
@@ -139,7 +155,9 @@ function isValidProposalNode(node: unknown): boolean {
   if (node.kind === 'bookmark') {
     return parseReqStr(node.bookmarkId) !== undefined
       && typeof node.title === 'string'
-      && typeof node.url === 'string';
+      && typeof node.url === 'string'
+      && (node.originToolbarRoot === undefined || typeof node.originToolbarRoot === 'boolean')
+      && isValidToolbarPosFields(node);
   }
   return false;
 }
@@ -150,6 +168,20 @@ function isValidProposalFolder(node: unknown): node is ReorgProposalFolder {
   return node.children.every(isValidProposalNode);
 }
 
+function isValidRetainedToolbarItem(item: unknown): boolean {
+  if (!isPlainObject(item)) return false;
+  const rootIndex = parseIntVal(item.rootIndex);
+  return parseReqStr(item.bookmarkId) !== undefined
+    && typeof item.title === 'string'
+    && typeof item.url === 'string'
+    && item.sourceRoot === 'bookmarks-bar'
+    && rootIndex !== undefined && rootIndex >= 0
+    && (item.predictedCategoryKey === null || typeof item.predictedCategoryKey === 'string')
+    && parseReqStrArr(item.predictedFolderPath) !== undefined
+    && typeof item.reason === 'string'
+    && isValidToolbarPosFields(item);
+}
+
 function parseReorgProposal(value: unknown): ReorgProposal | undefined {
   if (!isPlainObject(value)) return undefined;
   const mode = parseReorgMode(value.mode);
@@ -157,6 +189,20 @@ function parseReorgProposal(value: unknown): ReorgProposal | undefined {
   const removedDuplicateIds = parseReqStrArr(value.removedDuplicateIds);
   if (!mode || !scope || !Array.isArray(value.rootFolders) || !removedDuplicateIds) return undefined;
   if (!value.rootFolders.every(isValidProposalFolder)) return undefined;
+  if (value.retainedToolbarItems !== undefined) {
+    if (!Array.isArray(value.retainedToolbarItems) || !value.retainedToolbarItems.every(isValidRetainedToolbarItem)) {
+      return undefined;
+    }
+    if (!scope.includeBookmarksBar && value.retainedToolbarItems.length > 0) {
+      return undefined;
+    }
+  }
+  if (value.stats !== undefined) {
+    if (!isPlainObject(value.stats)) return undefined;
+    if (value.stats.retainedCount !== undefined && (parseIntVal(value.stats.retainedCount) ?? -1) < 0) {
+      return undefined;
+    }
+  }
   return { ...value, mode, scope, removedDuplicateIds } as unknown as ReorgProposal;
 }
 

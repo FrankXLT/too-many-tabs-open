@@ -68,6 +68,7 @@ export type TaxonomyEnvelope = WithUnknownFields<{
   originDeviceId: string;
   protectedTabs: ProtectedConfig;
   categories: CategoryEntry[];
+  wave7eNewsSeeded?: boolean;
 }>;
 
 /** Wave 5 manual-drag correction ledger entry (dormant in Waves 1-4). */

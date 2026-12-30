@@ -1,7 +1,8 @@
 import { STORAGE_KEYS } from '../../src/config/constants';
 import { classifyChameleonHub } from '../../src/grouping/chameleonHubs';
-import type { BackgroundRequest, CloseGroupResult, ExternalLinkDropResult, OpenBookmarksResult, OrganizeRunResult, RestoreBookmarkResult, SplitCategoryResult } from '../../src/models/types';
+import type { BackgroundRequest, CloseGroupResult, ExternalLinkDropResult, OpenBookmarksResult, OrganizeRunResult, RestoreBookmarkResult, SplitCategoryResult, TabGroupColor } from '../../src/models/types';
 import { getActiveRun } from '../../src/storage/activityLog';
+import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
 import { savePreferences } from '../../src/storage/localStore';
 import { toggleCategoryCollapsed, toggleSubgroupCollapsed } from '../../src/storage/virtualTreeStore';
 import { createBackArrowIcon, createBookmarkOutlineIcon, createCaretDownIcon, createCircleBackArrowIcon, createCloseXIcon, createGearIcon, createPlusIcon, createSearchIcon, createUndoIcon } from '../../src/ui/icons';
@@ -11,8 +12,10 @@ import { closeBookmarkPicker, createBookmarksViewState, hasOpenBookmarkPicker, r
 import { bindExternalLinkDropZone, type ExternalDropTarget, type ParsedExternalLink } from './externalDrop';
 import { loadPanelData, sendBg, type CrossSourceCallbacks, type PanelData, type TreeCallbacks } from './panelState';
 import { createSettingsController, type SettingsController } from './settingsView';
-import { getActiveTreeDrag, setTreeDragEndCallback } from './treeDragDrop';
+import { createTabMovePopoverController, type TabMovePopoverController } from './tabMovePopover';
+import { cancelActiveTreeDrag, getActiveTreeDrag, setTreeDragEndCallback, setTreeDragStartCallback } from './treeDragDrop';
 import { renderMainTree, renderRollupBar, type RenderTreeOptions } from './treeView';
+import { createUnloadedDropShelfController, type UnloadedDropShelfController } from './unloadedCategoryDropView';
 import { createViewRouter, type ViewRouter } from './viewRouter';
 import { buildWave3Callbacks, wireOrganizeMenu, type OrganizeSelection, type Wave3Callbacks } from './wave3Menu';
 import { createWave5Controller, type Wave5Controller } from './wave5Wiring';
@@ -23,55 +26,47 @@ const TOAST_DISMISS_MS = 6_000;
 const LIVE_DEBOUNCE_MS = 120;
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-function reqEl<T extends HTMLElement = HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`Missing sidepanel element #${id}`);
-  return node as T;
-}
+const reqEl = <T extends HTMLElement = HTMLElement>(id: string): T => { const n = document.getElementById(id); if (!n) throw new Error(`Missing sidepanel element #${id}`); return n as T; };
 
 function queryElements() {
   const sel = (s: string): HTMLElement => { const n = document.querySelector<HTMLElement>(s); if (!n) throw new Error(`Missing ${s}`); return n; };
-  const btn = (id: string) => reqEl<HTMLButtonElement>(id);
-  const div = (id: string) => reqEl<HTMLDivElement>(id);
+  const btn = (id: string) => reqEl<HTMLButtonElement>(id), div = (id: string) => reqEl<HTMLDivElement>(id);
   return {
     panelShell: sel('.panel-shell'), topBar: sel('.top-bar'), searchIcon: sel('.search-icon'),
     btnBookmarksBack: btn('btn-bookmarks-back'), btnBookmarks: btn('btn-bookmarks'), btnOrganizePrimary: btn('btn-organize-primary'),
     btnOrganizeCaret: btn('btn-organize-caret'), organizeMenu: div('organize-menu'), btnUndo: btn('btn-undo'),
     btnNewTab: btn('btn-new-tab'), btnSettings: btn('btn-settings'), nativeGroupsBanner: div('native-groups-banner'),
     btnUngroupNative: btn('btn-ungroup-native'), btnSearchToggle: btn('btn-search-toggle'), searchOverlay: div('search-overlay'),
-    searchInput: reqEl<HTMLInputElement>('search-input'), btnSearchClose: btn('btn-search-close'),
-    undoToast: div('undo-toast'), undoToastText: reqEl<HTMLSpanElement>('undo-toast-text'),
-    btnToastUndo: btn('btn-toast-undo'), btnToastDismiss: btn('btn-toast-dismiss'),
+    searchInput: reqEl<HTMLInputElement>('search-input'), btnSearchClose: btn('btn-search-close'), undoToast: div('undo-toast'),
+    undoToastText: reqEl<HTMLSpanElement>('undo-toast-text'), btnToastUndo: btn('btn-toast-undo'), btnToastDismiss: btn('btn-toast-dismiss'),
     viewTree: reqEl('view-tree'), treeContainer: div('tree-container'), emptyWindowState: div('empty-window-state'),
     viewBookmarks: reqEl('view-bookmarks'), rollupBar: reqEl('rollup-bar'), rollupCount: reqEl<HTMLSpanElement>('rollup-count'),
     rollupContainer: div('rollup-container'), statusFooter: reqEl('status-footer'), statusFooterDot: reqEl('status-footer-dot'),
-    statusFooterLabel: reqEl('status-footer-label'), statusFooterTimer: reqEl('status-footer-timer'),
-    viewSettings: reqEl('view-settings'), btnSettingsBack: btn('btn-settings-back'),
-    bookmarksOrgSlot: sel('#bookmarks-org-slot'), btnBmReorg: btn('btn-bm-reorg'), reorgSheet: reqEl('reorg-sheet'),
-    proposalBar: div('proposal-bar'), graduationBanner: div('graduation-banner'), splitBannerEl: div('split-suggestion-banner'),
-    hierarchySlotEl: div('hierarchy-prefs-slot'),
+    statusFooterLabel: reqEl('status-footer-label'), statusFooterTimer: reqEl('status-footer-timer'), viewSettings: reqEl('view-settings'),
+    btnSettingsBack: btn('btn-settings-back'), bookmarksOrgSlot: sel('#bookmarks-org-slot'), btnBmReorg: btn('btn-bm-reorg'),
+    reorgSheet: reqEl('reorg-sheet'), proposalBar: div('proposal-bar'), graduationBanner: div('graduation-banner'),
+    splitBannerEl: div('split-suggestion-banner'), hierarchySlotEl: div('hierarchy-prefs-slot'), unloadedDropShelf: div('unloaded-drop-shelf'),
   };
 }
 
 type PanelElements = ReturnType<typeof queryElements>;
+type CategoryLoadSnapshot = { loadedKeys: Set<string>; enabledTabCategories: Array<{ categoryKey: string; label: string; color: TabGroupColor }> };
 interface PanelCtx {
-  el: PanelElements; settingsCtrl: SettingsController; statusFooter: StatusFooterController;
-  latestData: PanelData | null; organizeSel: OrganizeSelection; isOrganizing: boolean;
-  organizeMenu: { applyLabel: (sel: OrganizeSelection) => void };
+  el: PanelElements; settingsCtrl: SettingsController; statusFooter: StatusFooterController; latestData: PanelData | null;
+  organizeSel: OrganizeSelection; isOrganizing: boolean; organizeMenu: { applyLabel: (sel: OrganizeSelection) => void };
   toastTimer: AutoDismissTimer; lastToastTrigger: HTMLElement | null; refreshTimer: number | null;
   refreshInFlight: boolean; refreshQueued: boolean; pendingRefresh: boolean; renderOptions: RenderTreeOptions;
-  bookmarksViewState: BookmarksViewState; viewRouter: ViewRouter;
-  searchCtrl: { open: () => void; close: (clear: boolean, restoreFocus: boolean) => void };
+  categorySnapshot: CategoryLoadSnapshot; dropShelf: UnloadedDropShelfController; movePopover: TabMovePopoverController;
+  bookmarksViewState: BookmarksViewState; viewRouter: ViewRouter; searchCtrl: { open: () => void; close: (clear: boolean, restoreFocus: boolean) => void };
   treeCb: TreeCallbacks; csCb: CrossSourceCallbacks; bmCb: BookmarksViewCallbacks;
   wave3: Wave3Callbacks; wave5: Wave5Controller; wave6: Wave6Controller; wave7: Wave7Controller;
 }
 
 function injectStaticIcons(el: PanelElements): void {
   const pairs: Array<[HTMLElement, SVGSVGElement]> = [
-    [el.btnBookmarksBack, createCircleBackArrowIcon()], [el.btnBookmarks, createBookmarkOutlineIcon()], [el.btnUndo, createUndoIcon()],
-    [el.btnOrganizeCaret, createCaretDownIcon()], [el.btnNewTab, createPlusIcon()], [el.btnSettings, createGearIcon()],
-    [el.btnSearchToggle, createSearchIcon()], [el.searchIcon, createSearchIcon()], [el.btnSearchClose, createCloseXIcon()],
-    [el.btnToastDismiss, createCloseXIcon()], [el.btnSettingsBack, createBackArrowIcon()],
+    [el.btnBookmarksBack, createCircleBackArrowIcon()], [el.btnBookmarks, createBookmarkOutlineIcon()], [el.btnUndo, createUndoIcon()], [el.btnOrganizeCaret, createCaretDownIcon()],
+    [el.btnNewTab, createPlusIcon()], [el.btnSettings, createGearIcon()], [el.btnSearchToggle, createSearchIcon()], [el.searchIcon, createSearchIcon()],
+    [el.btnSearchClose, createCloseXIcon()], [el.btnToastDismiss, createCloseXIcon()], [el.btnSettingsBack, createBackArrowIcon()],
   ];
   for (const [host, icon] of pairs) host.replaceChildren(icon);
 }
@@ -87,22 +82,16 @@ function hideToast(ctx: PanelCtx, restoreFocus: boolean): void {
 
 function showToast(ctx: PanelCtx, message: string, showUndoButton: boolean): void {
   ctx.toastTimer.clear();
-  if (!ctx.el.undoToast.contains(document.activeElement)) {
-    ctx.lastToastTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  }
+  if (!ctx.el.undoToast.contains(document.activeElement)) ctx.lastToastTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   ctx.el.undoToastText.textContent = message;
   if (!showUndoButton && document.activeElement === ctx.el.btnToastUndo) ctx.el.btnToastDismiss.focus();
-  ctx.el.btnToastUndo.hidden = !showUndoButton;
-  ctx.el.undoToast.hidden = false;
-  ctx.toastTimer.start();
+  ctx.el.btnToastUndo.hidden = !showUndoButton; ctx.el.undoToast.hidden = false; ctx.toastTimer.start();
   if (ctx.el.undoToast.matches(':hover') || ctx.el.undoToast.contains(document.activeElement)) ctx.toastTimer.pause();
 }
 
 const updateRollupOffset = (el: PanelElements): void => {
-  const rollupH = el.rollupBar.hidden ? 0 : Math.ceil(el.rollupBar.getBoundingClientRect().height);
-  const footerH = el.statusFooter.hidden ? 0 : Math.ceil(el.statusFooter.getBoundingClientRect().height);
-  const proposalH = el.proposalBar.hidden ? 0 : Math.ceil(el.proposalBar.getBoundingClientRect().height);
-  el.panelShell.style.setProperty('--rollup-offset', `${rollupH + footerH + proposalH}px`);
+  const h = (node: HTMLElement) => (node.hidden ? 0 : Math.ceil(node.getBoundingClientRect().height));
+  el.panelShell.style.setProperty('--rollup-offset', `${h(el.rollupBar) + h(el.statusFooter) + h(el.proposalBar) + h(el.unloadedDropShelf)}px`);
 };
 
 function applyScopeUi(ctx: PanelCtx): void {
@@ -111,20 +100,24 @@ function applyScopeUi(ctx: PanelCtx): void {
   if (ctx.isOrganizing) ctx.el.btnOrganizePrimary.textContent = 'Organizing...';
 }
 
+const isTreeRenderBlocked = (ctx: PanelCtx): boolean => Boolean(ctx.el.treeContainer.querySelector('.rename-input') || getActiveTreeDrag() !== null || ctx.movePopover.isOpen());
 function renderTreeAndRollup(ctx: PanelCtx, data: PanelData): void {
-  if (ctx.el.treeContainer.querySelector('.rename-input') || getActiveTreeDrag() !== null) { ctx.pendingRefresh = true; return; }
+  if (isTreeRenderBlocked(ctx)) { ctx.pendingRefresh = true; return; }
   ctx.pendingRefresh = false;
   ctx.renderOptions.pinnedDomains = data.pinnedDomains; ctx.renderOptions.mobileGroups = data.activeWindowMobileGroups;
+  ctx.renderOptions.onCategoryLoadSnapshot = (snap) => { ctx.categorySnapshot = snap; ctx.dropShelf.setCategories(snap.enabledTabCategories.filter((c) => !snap.loadedKeys.has(c.categoryKey))); };
   renderMainTree(ctx.el.treeContainer, ctx.el.emptyWindowState, data, ctx.renderOptions, ctx.treeCb, ctx.csCb);
+  if (ctx.movePopover.isOpen() && !ctx.el.treeContainer.querySelector('.tab-move-btn[aria-expanded="true"]')) ctx.movePopover.close(false);
   renderRollupBar(ctx.el.rollupBar, ctx.el.rollupCount, ctx.el.rollupContainer, data, ctx.renderOptions, ctx.csCb);
   updateRollupOffset(ctx.el);
 }
+const flushPending = (ctx: PanelCtx): void => { if (ctx.pendingRefresh && !isTreeRenderBlocked(ctx)) { ctx.pendingRefresh = false; if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData); } };
 
 function renderBookmarksPanel(ctx: PanelCtx, data: PanelData): void {
   renderBookmarksView(ctx.el.viewBookmarks, {
-    categories: data.taxonomy.categories, savedBundlesByCategory: data.savedBundlesByCategory,
-    closedWindows: data.closedWindows, bookmarkRoots: data.bookmarkRoots, domainRules: data.domainRules?.rules ?? [],
-    searchQuery: ctx.viewRouter.getMode() === 'bookmarks' ? ctx.viewRouter.getSearchQuery() : '', state: ctx.bookmarksViewState, callbacks: ctx.bmCb,
+    categories: data.taxonomy.categories, savedBundlesByCategory: data.savedBundlesByCategory, closedWindows: data.closedWindows,
+    bookmarkRoots: data.bookmarkRoots, domainRules: data.domainRules?.rules ?? [], state: ctx.bookmarksViewState, callbacks: ctx.bmCb,
+    searchQuery: ctx.viewRouter.getMode() === 'bookmarks' ? ctx.viewRouter.getSearchQuery() : '',
     proposal: ctx.wave5.getActiveProposal(), proposalRenderer: ctx.wave5.renderProposalInto, bookmarkFolderColors: data.bookmarkFolderColors,
   });
 }
@@ -183,9 +176,33 @@ const withWin = (ctx: PanelCtx, fn: (windowId: number) => Promise<unknown>, onIn
   void getWindowId(ctx).then((wid) => (wid < 0 ? (onInvalid?.(), undefined) : fn(wid))).catch(() => { onInvalid?.(); });
 };
 
-const winBg = <T = unknown>(
-  ctx: PanelCtx, build: (windowId: number) => BackgroundRequest, fmt: (data: T) => { message: string; undo?: boolean } | null = () => null, onOk?: () => void,
-): void => withWin(ctx, (wid) => runBgAction<T>(ctx, build(wid), fmt, onOk));
+const winBg = <T = unknown>(ctx: PanelCtx, build: (windowId: number) => BackgroundRequest, fmt: (data: T) => { message: string; undo?: boolean } | null = () => null, onOk?: () => void): void =>
+  withWin(ctx, (wid) => runBgAction<T>(ctx, build(wid), fmt, onOk));
+
+const getCategoryLabel = (ctx: PanelCtx, key: string): string =>
+  ctx.categorySnapshot.enabledTabCategories.find((c) => c.categoryKey === key)?.label
+  ?? ctx.latestData?.taxonomy.categories.find((c) => c.categoryKey === key)?.label ?? key;
+
+async function moveTabWithToast(ctx: PanelCtx, tabId: number, categoryKey: string | null, subgroupId: string | null, targetIndex?: number): Promise<boolean> {
+  const windowId = await getWindowId(ctx);
+  return windowId < 0 ? false : runBgAction(
+    ctx, { type: 'tmto:moveTab', windowId, tabId, categoryKey, subgroupId, ...(targetIndex !== undefined ? { targetIndex } : {}) },
+    () => ({ message: categoryKey ? `Moved to ${getCategoryLabel(ctx, categoryKey)}` : 'Moved to Ungrouped', undo: true }),
+  );
+}
+
+async function reorderSubgroupWithToast(ctx: PanelCtx, subgroupId: string, targetCategoryKey: string, targetIndex = 0): Promise<boolean> {
+  const windowId = await getWindowId(ctx);
+  return windowId < 0 ? false : runBgAction<{ moved?: boolean }>(
+    ctx, { type: 'tmto:reorderSubgroup', windowId, subgroupId, targetCategoryKey, targetIndex },
+    (d) => (d?.moved === false ? null : { message: `Moved group to ${getCategoryLabel(ctx, targetCategoryKey)}`, undo: true }),
+  );
+}
+
+async function pinTabToCategory(ctx: PanelCtx, tab: { url: string; title: string }, categoryKey: string): Promise<void> {
+  if (classifyChameleonHub(tab.url, ctx.latestData?.wave6?.customChameleonHubs)) { await ctx.wave6.onPinTabSmart(tab, categoryKey); return; }
+  await ctx.wave3.domainRules.onPinRule(tab.url, categoryKey);
+}
 
 async function handleUndo(ctx: PanelCtx, hideBefore = false): Promise<void> {
   if (hideBefore) hideToast(ctx, true);
@@ -195,18 +212,15 @@ async function handleUndo(ctx: PanelCtx, hideBefore = false): Promise<void> {
 function buildTreeCallbacks(ctx: PanelCtx, treeWave3: Wave3Callbacks['treeWave3']): TreeCallbacks {
   const closeGroup = (categoryKey: string, subgroupId: string | null, save: boolean) => winBg<CloseGroupResult>(
     ctx, (windowId) => ({ type: save ? 'tmto:saveAndCloseGroup' : 'tmto:closeGroup', windowId, categoryKey, subgroupId }),
-    (d) => (d.closedCount === 0 && d.skippedProtected > 0 ? { message: `Kept ${d.skippedProtected} protected tab(s) open`, undo: false }
-      : d.undoLabel ? { message: d.undoLabel, undo: d.closedCount > 0 } : null),
+    (d) => (d.closedCount === 0 && d.skippedProtected > 0 ? { message: `Kept ${d.skippedProtected} protected tab(s) open`, undo: false } : d.undoLabel ? { message: d.undoLabel, undo: d.closedCount > 0 } : null),
   );
   return {
     ...treeWave3,
     onTogglePinDomain: (url, categoryKey, currentlyPinnedToCat) => {
-      if (!currentlyPinnedToCat && classifyChameleonHub(url, ctx.latestData?.wave6?.customChameleonHubs)) {
-        const title = ctx.latestData?.currentTabs.find((t) => t.url === url)?.title ?? '';
-        void ctx.wave6.onPinTabSmart({ url, title }, categoryKey);
-        return;
-      }
-      treeWave3.onTogglePinDomain(url, categoryKey, currentlyPinnedToCat);
+      if (currentlyPinnedToCat) { treeWave3.onTogglePinDomain(url, categoryKey, true); return; }
+      const title = ctx.latestData?.currentTabs.find((t) => t.url === url)?.title ?? '';
+      if (classifyChameleonHub(url, ctx.latestData?.wave6?.customChameleonHubs)) { void ctx.wave6.onPinTabSmart({ url, title }, categoryKey); return; }
+      treeWave3.onTogglePinDomain(url, categoryKey, false);
     },
     onFocusTab: (tabId, windowId) => {
       void chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
@@ -218,8 +232,7 @@ function buildTreeCallbacks(ctx: PanelCtx, treeWave3: Wave3Callbacks['treeWave3'
     onToggleCategory: (categoryKey) => withWin(ctx, (wid) => toggleCategoryCollapsed(wid, categoryKey).then(() => refresh(ctx)).catch(() => undefined)),
     onToggleSubgroup: (subgroupId) => withWin(ctx, (wid) => toggleSubgroupCollapsed(wid, subgroupId).then(() => refresh(ctx)).catch(() => undefined)),
     onSplitCategory: (categoryKey) => withWin(ctx, async (windowId) => {
-      ctx.renderOptions.busyCategoryKey = categoryKey;
-      if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
+      ctx.renderOptions.busyCategoryKey = categoryKey; if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
       try {
         await runBgAction<SplitCategoryResult>(ctx, { type: 'tmto:splitCategory', windowId, categoryKey },
           (d) => (d.subgroupsCreated > 0 ? { message: `Split into ${plural(d.subgroupsCreated, 'subgroup')}`, undo: true } : { message: d.fallbackReason ?? 'No distinct subgroups found' }));
@@ -229,15 +242,15 @@ function buildTreeCallbacks(ctx: PanelCtx, treeWave3: Wave3Callbacks['treeWave3'
     onSaveCloseSubgroup: (k, s) => closeGroup(k, s, true), onCloseSubgroup: (k, s) => closeGroup(k, s, false),
     onDissolveSubgroup: (subgroupId) => winBg<{ parentLabel: string }>(ctx, (windowId) => ({ type: 'tmto:dissolveSubgroup', windowId, subgroupId }), (d) => ({ message: `Dissolved into ${d.parentLabel}`, undo: true })),
     onRenameSubgroup: (subgroupId, title) => winBg(ctx, (windowId) => ({ type: 'tmto:renameSubgroup', windowId, subgroupId, title })),
-    onMoveTab: (tabId, categoryKey, subgroupId, targetIndex) => winBg(ctx, (windowId) => ({ type: 'tmto:moveTab', windowId, tabId, categoryKey, subgroupId, ...(targetIndex !== undefined ? { targetIndex } : {}) })),
+    onMoveTab: (tabId, categoryKey, subgroupId, targetIndex) => { void moveTabWithToast(ctx, tabId, categoryKey, subgroupId, targetIndex); },
     onReorderCategories: (orderedCategoryKeys) => winBg(ctx, (windowId) => ({ type: 'tmto:reorderCategories', windowId, orderedCategoryKeys })),
-    onReorderSubgroup: (subgroupId, targetCategoryKey, targetIndex) => winBg(ctx, (windowId) => ({ type: 'tmto:reorderSubgroup', windowId, subgroupId, targetCategoryKey, targetIndex })),
+    onReorderSubgroup: (subgroupId, targetCategoryKey, targetIndex) => { void reorderSubgroupWithToast(ctx, subgroupId, targetCategoryKey, targetIndex); },
   };
 }
 
-function clearSelectionPrefix(ctx: PanelCtx, prefix: string): void {
+const clearSelectionPrefix = (ctx: PanelCtx, prefix: string): void => {
   for (const key of Array.from(ctx.renderOptions.selectedCheckboxes.keys())) if (key.startsWith(prefix)) ctx.renderOptions.selectedCheckboxes.delete(key);
-}
+};
 
 function buildCrossSourceCallbacks(ctx: PanelCtx, crossSourceFocus: Wave3Callbacks['crossSourceFocus']): CrossSourceCallbacks {
   return {
@@ -257,12 +270,11 @@ function buildCrossSourceCallbacks(ctx: PanelCtx, crossSourceFocus: Wave3Callbac
   };
 }
 
-function handleExternalDrop(ctx: PanelCtx, link: ParsedExternalLink, target: ExternalDropTarget): void {
-  winBg<ExternalLinkDropResult>(ctx, (windowId) => ({
-    type: 'tmto:openExternalLink', url: link.url, windowId, ...(link.title ? { title: link.title } : {}),
-    ...(target.categoryKey !== undefined ? { categoryKey: target.categoryKey } : {}), ...(target.subgroupId !== undefined ? { subgroupId: target.subgroupId } : {}),
-  }), (d) => (d.tabId > 0 ? { message: 'Opened link', undo: true } : null));
-}
+const handleExternalDrop = (ctx: PanelCtx, link: ParsedExternalLink, target: ExternalDropTarget): void => winBg<ExternalLinkDropResult>(
+  ctx, (windowId) => ({ type: 'tmto:openExternalLink', url: link.url, windowId, ...(link.title ? { title: link.title } : {}),
+    ...(target.categoryKey !== undefined ? { categoryKey: target.categoryKey } : {}), ...(target.subgroupId !== undefined ? { subgroupId: target.subgroupId } : {}) }),
+  (d) => (d.tabId > 0 ? { message: 'Opened link', undo: true } : null),
+);
 
 const fmtOpened = (d: OpenBookmarksResult, verb: string) =>
   d.openedTabIds?.length ? { message: d.message ?? `${verb} ${plural(d.openedTabIds.length, 'tab')}`, undo: true } : null;
@@ -275,10 +287,7 @@ function buildBookmarksCallbacks(ctx: PanelCtx): BookmarksViewCallbacks {
     onOpenBundleAndClear: (folderId, categoryKey) => openBm((windowId) => ({ type: 'tmto:restoreAndClearBundle', folderId, windowId, categoryKey }), 'Restored'),
     onOpenBundleItem: (_f, bookmarkId, categoryKey) => openBm((windowId) => ({ type: 'tmto:openSingleBookmark', bookmarkId, windowId, categoryKey, subgroupTitle: null }), 'Opened'),
     onOpenSingleBookmark: (bookmarkId) => openBm((windowId) => ({ type: 'tmto:openSingleBookmark', bookmarkId, windowId }), 'Opened'),
-    onOpenFolderAsSubgroup: (folderId, targetCategoryKey) => openBm(
-      (windowId) => ({ type: 'tmto:openBookmarkFolderAsSubgroup', folderId, windowId, ...(targetCategoryKey !== undefined ? { targetCategoryKey } : {}) }),
-      'Opened', () => { closeBookmarkPicker(ctx.bookmarksViewState); },
-    ),
+    onOpenFolderAsSubgroup: (folderId, targetCategoryKey) => openBm((windowId) => ({ type: 'tmto:openBookmarkFolderAsSubgroup', folderId, windowId, ...(targetCategoryKey !== undefined ? { targetCategoryKey } : {}) }), 'Opened', () => { closeBookmarkPicker(ctx.bookmarksViewState); }),
     onOpenFolderAutoSort: (folderId) => withWin(ctx, async (windowId) => {
       ctx.statusFooter.update({ running: true, kind: 'bookmark_autosort', startedAt: new Date().toISOString(), phase: 'local_rules', startedAtMs: Date.now() });
       updateRollupOffset(ctx.el);
@@ -288,8 +297,7 @@ function buildBookmarksCallbacks(ctx: PanelCtx): BookmarksViewCallbacks {
     onReopenClosedWindow: (snapshotId) => ctx.wave3.closedWindows.onReopenWindow(snapshotId),
     onOpenClosedWindowTab: (snapshotId, url, categoryKey) => {
       const idx = ctx.latestData?.closedWindows.find((s) => s.snapshotId === snapshotId)?.tabs.findIndex((t) => t.reopenUrl === url && t.categoryKey === categoryKey) ?? -1;
-      if (idx >= 0) ctx.wave3.closedWindows.onOpenClosedTab(snapshotId, idx);
-      else handleExternalDrop(ctx, { url }, { categoryKey });
+      if (idx >= 0) ctx.wave3.closedWindows.onOpenClosedTab(snapshotId, idx); else handleExternalDrop(ctx, { url }, { categoryKey });
     },
     onDismissClosedWindow: (snapshotId) => ctx.wave3.closedWindows.onDismissWindow(snapshotId),
     onToggleViewMode: (m) => ctx.wave5.onToggleViewMode(m),
@@ -302,10 +310,8 @@ function runOrganize(ctx: PanelCtx, sel: OrganizeSelection): void {
   ctx.isOrganizing = true; applyScopeUi(ctx);
   withWin(ctx, async (activeWindowId) => {
     try {
-      await runBgAction<OrganizeRunResult>(ctx, {
-        type: 'tmto:organize', scopeMode: sel.scope === 'all' ? 'clean_all_windows' : 'clean_window',
-        freedomMode: ctx.latestData?.preferences.freedomMode ?? 'balanced', activeWindowId, withIntents: sel.withIntents,
-      }, (d) => ({ message: d.emptyReason ?? d.fallbackReason ?? `Organized ${plural(d.groupedCount, 'tab')}`, undo: d.groupedCount > 0 }));
+      await runBgAction<OrganizeRunResult>(ctx, { type: 'tmto:organize', scopeMode: sel.scope === 'all' ? 'clean_all_windows' : 'clean_window', freedomMode: ctx.latestData?.preferences.freedomMode ?? 'balanced', activeWindowId, withIntents: sel.withIntents },
+        (d) => ({ message: d.emptyReason ?? d.fallbackReason ?? `Organized ${plural(d.groupedCount, 'tab')}`, undo: d.groupedCount > 0 }));
     } finally { ctx.isOrganizing = false; applyScopeUi(ctx); }
   }, () => { ctx.isOrganizing = false; applyScopeUi(ctx); });
 }
@@ -329,8 +335,7 @@ export function bindExpandingSearch(ctx: ExpandingSearchHost): { open: () => voi
   const close = (clear: boolean, restoreFocus: boolean): void => {
     cancelBlur();
     if (clear) { el.searchInput.value = ''; ctx.renderOptions.searchQuery = ''; ctx.onSearchChange(); }
-    el.searchOverlay.hidden = true;
-    el.btnSearchToggle.setAttribute('aria-expanded', 'false');
+    el.searchOverlay.hidden = true; el.btnSearchToggle.setAttribute('aria-expanded', 'false');
     if (restoreFocus) el.btnSearchToggle.focus();
   };
   el.btnSearchToggle.addEventListener('click', open);
@@ -351,16 +356,13 @@ export function bindExpandingSearch(ctx: ExpandingSearchHost): { open: () => voi
   });
   el.btnSearchClose.addEventListener('mousedown', (ev) => { ev.preventDefault(); cancelBlur(); });
   el.btnSearchClose.addEventListener('click', () => close(true, true));
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && el.viewSettings.hidden) { e.preventDefault(); open(); }
-  });
+  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && el.viewSettings.hidden) { e.preventDefault(); open(); } });
   return { open, close };
 }
 
 const renderActiveView = (ctx: PanelCtx, mode = ctx.viewRouter.getMode()): void => {
   if (!ctx.latestData) return;
-  if (mode === 'bookmarks') renderBookmarksPanel(ctx, ctx.latestData);
-  else if (mode === 'tabs') renderTreeAndRollup(ctx, ctx.latestData);
+  if (mode === 'bookmarks') renderBookmarksPanel(ctx, ctx.latestData); else if (mode === 'tabs') renderTreeAndRollup(ctx, ctx.latestData);
 };
 
 const syncTopShadow = (ctx: PanelCtx, mode = ctx.viewRouter.getMode()): void => {
@@ -369,27 +371,22 @@ const syncTopShadow = (ctx: PanelCtx, mode = ctx.viewRouter.getMode()): void => 
 
 function bindControlsAndShortcuts(ctx: PanelCtx): void {
   const { el } = ctx;
+  const handleEscape = (ev: KeyboardEvent): boolean => {
+    if (ctx.movePopover.isOpen()) { ev.preventDefault(); ctx.movePopover.close(true); return true; }
+    return ctx.viewRouter.handleEscape(ev);
+  };
   el.btnUndo.addEventListener('click', () => { void handleUndo(ctx); });
   el.btnNewTab.addEventListener('click', () => winBg(ctx, (windowId) => ({ type: 'tmto:openLooseTab', windowId })));
   el.btnBookmarks.addEventListener('click', () => ctx.viewRouter.toggleBookmarks());
   el.btnBookmarksBack.addEventListener('click', () => { ctx.viewRouter.returnToTabs(); el.btnBookmarks.focus(); });
   el.btnSettings.addEventListener('click', () => (ctx.viewRouter.getMode() === 'settings' ? ctx.viewRouter.closeSettings() : ctx.viewRouter.openSettings()));
   el.btnSettingsBack.addEventListener('click', () => { ctx.viewRouter.closeSettings(); (ctx.viewRouter.getMode() === 'bookmarks' ? el.btnBookmarks : el.btnSettings).focus(); });
-  el.btnUngroupNative.addEventListener('click', () => winBg<{ ungroupedCount: number }>(
-    ctx, (windowId) => ({ type: 'tmto:ungroupNativeStrip', windowId }), (d) => ({ message: `Ungrouped ${plural(d.ungroupedCount, 'tab')}` }),
-  ));
-  ctx.searchCtrl = bindExpandingSearch({
-    el, renderOptions: ctx.renderOptions, onEscape: (ev) => ctx.viewRouter.handleEscape(ev),
-    onSearchChange: () => { ctx.viewRouter.setSearchQuery(el.searchInput.value); renderActiveView(ctx); },
-  });
+  el.btnUngroupNative.addEventListener('click', () => winBg<{ ungroupedCount: number }>(ctx, (windowId) => ({ type: 'tmto:ungroupNativeStrip', windowId }), (d) => ({ message: `Ungrouped ${plural(d.ungroupedCount, 'tab')}` })));
+  ctx.searchCtrl = bindExpandingSearch({ el, renderOptions: ctx.renderOptions, onEscape: handleEscape, onSearchChange: () => { ctx.viewRouter.setSearchQuery(el.searchInput.value); renderActiveView(ctx); } });
   for (const v of [el.viewTree, el.viewBookmarks]) v.addEventListener('scroll', () => syncTopShadow(ctx), { passive: true });
-  const flushPending = () => {
-    if (!ctx.pendingRefresh || el.treeContainer.querySelector('.rename-input') || getActiveTreeDrag() !== null) return;
-    ctx.pendingRefresh = false;
-    if (ctx.latestData) renderTreeAndRollup(ctx, ctx.latestData);
-  };
-  el.treeContainer.addEventListener('focusout', () => { if (ctx.pendingRefresh) queueMicrotask(flushPending); });
-  setTreeDragEndCallback(flushPending);
+  el.treeContainer.addEventListener('focusout', () => { if (ctx.pendingRefresh) queueMicrotask(() => flushPending(ctx)); });
+  setTreeDragStartCallback((drag) => { ctx.movePopover.close(false); ctx.dropShelf.showForDrag(drag.kind); updateRollupOffset(el); });
+  setTreeDragEndCallback(() => { ctx.dropShelf.hide(); updateRollupOffset(el); flushPending(ctx); });
   const onDrop = (link: ParsedExternalLink, target: ExternalDropTarget) => handleExternalDrop(ctx, link, target);
   ctx.renderOptions.onExternalDrop = onDrop;
   for (const zone of [el.viewTree, el.viewBookmarks]) bindExternalLinkDropZone(zone, {}, onDrop);
@@ -397,14 +394,11 @@ function bindControlsAndShortcuts(ctx: PanelCtx): void {
   el.btnToastDismiss.addEventListener('click', () => hideToast(ctx, true));
   for (const ev of ['mouseenter', 'focusin'] as const) el.undoToast.addEventListener(ev, () => ctx.toastTimer.pause());
   el.undoToast.addEventListener('mouseleave', () => { if (!el.undoToast.contains(document.activeElement)) ctx.toastTimer.resume(); });
-  el.undoToast.addEventListener('focusout', (ev) => {
-    if (!(ev.relatedTarget instanceof Node && el.undoToast.contains(ev.relatedTarget)) && !el.undoToast.matches(':hover')) ctx.toastTimer.resume();
-  });
+  el.undoToast.addEventListener('focusout', (ev) => { if (!(ev.relatedTarget instanceof Node && el.undoToast.contains(ev.relatedTarget)) && !el.undoToast.matches(':hover')) ctx.toastTimer.resume(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { ctx.viewRouter.handleEscape(e); return; }
+    if (e.key === 'Escape') { if (!e.defaultPrevented) handleEscape(e); return; }
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
-    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
-    e.preventDefault(); void handleUndo(ctx);
+    if (!isEditableTarget(e.target) && !isEditableTarget(document.activeElement)) { e.preventDefault(); void handleUndo(ctx); }
   });
 }
 
@@ -420,8 +414,7 @@ function registerLiveListeners(ctx: PanelCtx): void {
     if (area === 'session' && changes[STORAGE_KEYS.session.activeRun]) {
       void getActiveRun().then((run) => { ctx.statusFooter.update(run); updateRollupOffset(ctx.el); }).catch(() => undefined);
     }
-    const onlyRunTick = area === 'session' && Object.keys(changes).length === 1
-      && Boolean((changes[STORAGE_KEYS.session.activeRun]?.newValue as { running?: boolean } | undefined)?.running);
+    const onlyRunTick = area === 'session' && Object.keys(changes).length === 1 && Boolean((changes[STORAGE_KEYS.session.activeRun]?.newValue as { running?: boolean } | undefined)?.running);
     if (!onlyRunTick) scheduleRefresh(ctx);
   });
 }
@@ -429,31 +422,46 @@ function registerLiveListeners(ctx: PanelCtx): void {
 async function init(): Promise<void> {
   const el = queryElements(); injectStaticIcons(el);
   const statusFooter = createStatusFooterController({ root: el.statusFooter, dot: el.statusFooterDot, label: el.statusFooterLabel, timer: el.statusFooterTimer });
-  window.addEventListener('beforeunload', () => { statusFooter.dispose(); ctx.wave5.dispose(); });
+  window.addEventListener('beforeunload', () => { statusFooter.dispose(); ctx.wave5.dispose(); ctx.dropShelf.dispose(); ctx.movePopover.dispose(); });
   const ctx: PanelCtx = {
-    el, settingsCtrl: createSettingsController(), statusFooter, latestData: null,
-    organizeSel: { scope: 'window', withIntents: false }, isOrganizing: false, organizeMenu: { applyLabel: () => undefined },
-    toastTimer: createAutoDismissTimer(() => hideToast(ctx, false), TOAST_DISMISS_MS), lastToastTrigger: null, refreshTimer: null,
-    refreshInFlight: false, refreshQueued: false, pendingRefresh: false,
+    el, settingsCtrl: createSettingsController(), statusFooter, latestData: null, organizeSel: { scope: 'window', withIntents: false },
+    isOrganizing: false, organizeMenu: { applyLabel: () => undefined }, toastTimer: createAutoDismissTimer(() => hideToast(ctx, false), TOAST_DISMISS_MS),
+    lastToastTrigger: null, refreshTimer: null, refreshInFlight: false, refreshQueued: false, pendingRefresh: false,
     renderOptions: { searchQuery: '', expandedCrossSource: new Set(), selectedCheckboxes: new Map(), busyCategoryKey: null },
+    categorySnapshot: { loadedKeys: new Set(), enabledTabCategories: [] }, dropShelf: {} as UnloadedDropShelfController, movePopover: {} as TabMovePopoverController,
     bookmarksViewState: createBookmarksViewState(), viewRouter: {} as ViewRouter, searchCtrl: { open: () => undefined, close: () => undefined },
     treeCb: {} as TreeCallbacks, csCb: {} as CrossSourceCallbacks, bmCb: {} as BookmarksViewCallbacks,
     wave3: {} as Wave3Callbacks, wave5: {} as Wave5Controller, wave6: {} as Wave6Controller, wave7: {} as Wave7Controller,
   };
+  ctx.dropShelf = createUnloadedDropShelfController(el.unloadedDropShelf, {
+    onDropTab: (tabId, key) => { void moveTabWithToast(ctx, tabId, key, null); },
+    onDropSubgroup: (subgroupId, key) => { void reorderSubgroupWithToast(ctx, subgroupId, key); },
+  }, () => { const d = getActiveTreeDrag(); return !d ? null : d.kind === 'tab' ? { kind: d.kind, tabId: d.tabId } : d.kind === 'subgroup' ? { kind: d.kind, subgroupId: d.subgroupId } : { kind: d.kind }; });
+  ctx.movePopover = createTabMovePopoverController({
+    onMove: async (tabId, categoryKey, alsoPin, tab) => { if (await moveTabWithToast(ctx, tabId, categoryKey, null) && alsoPin) await pinTabToCategory(ctx, tab, categoryKey); },
+    onClose: () => flushPending(ctx),
+  });
+  ctx.renderOptions.onOpenMoveMenu = (anchorEl, tab, currentCategoryKey) => {
+    const { loadedKeys, enabledTabCategories } = ctx.categorySnapshot;
+    ctx.movePopover.open({
+      anchorEl, tab: { id: tab.tabId, url: tab.url, title: tab.title }, currentCategoryKey,
+      categories: enabledTabCategories.map((c) => ({ ...c, isLoaded: loadedKeys.has(c.categoryKey) })),
+      canPin: !tab.protected && normalizeRuleDomain(tab.url) !== null,
+    });
+  };
   ctx.viewRouter = createViewRouter({
     shell: el.panelShell, btnBookmarks: el.btnBookmarks, btnBookmarksBack: el.btnBookmarksBack, btnSettings: el.btnSettings,
-    viewTree: el.viewTree, viewBookmarks: el.viewBookmarks, viewSettings: el.viewSettings,
-    searchOverlay: el.searchOverlay, searchInput: el.searchInput, btnSearchToggle: el.btnSearchToggle, bookmarksOrgSlot: el.bookmarksOrgSlot,
+    viewTree: el.viewTree, viewBookmarks: el.viewBookmarks, viewSettings: el.viewSettings, searchOverlay: el.searchOverlay,
+    searchInput: el.searchInput, btnSearchToggle: el.btnSearchToggle, bookmarksOrgSlot: el.bookmarksOrgSlot,
   }, {
     onViewChange: (mode, q) => {
       el.btnSettings.setAttribute('aria-pressed', String(mode === 'settings'));
       if (mode !== 'settings') ctx.settingsCtrl.hideApiKey?.();
-      ctx.renderOptions.searchQuery = q;
-      if (mode === 'settings') el.btnSettingsBack.focus();
+      if (mode !== 'tabs') { ctx.movePopover.close(false); cancelActiveTreeDrag(); }
+      ctx.renderOptions.searchQuery = q; if (mode === 'settings') el.btnSettingsBack.focus();
       ctx.wave5.syncVisibility(mode); ctx.wave6.renderBanner(ctx.latestData); renderActiveView(ctx, mode); syncTopShadow(ctx, mode);
     },
-    onCloseSearch: () => ctx.searchCtrl.close(true, false),
-    hasOpenReorgSheet: () => ctx.wave5.isSheetOrTweakOpen(), closeReorgSheet: () => ctx.wave5.handleEscape(),
+    onCloseSearch: () => ctx.searchCtrl.close(true, false), hasOpenReorgSheet: () => ctx.wave5.isSheetOrTweakOpen(), closeReorgSheet: () => ctx.wave5.handleEscape(),
     hasOpenGraduationBanner: () => ctx.wave6.isBannerOpen(), closeGraduationBanner: () => { void ctx.wave6.dismissBanner(); },
     hasOpenBookmarkPicker: () => hasOpenBookmarkPicker(ctx.bookmarksViewState), closeBookmarkPicker: () => { if (closeBookmarkPicker(ctx.bookmarksViewState) && ctx.latestData) renderBookmarksPanel(ctx, ctx.latestData); },
     hasOpenOrganizeMenu: () => Boolean(el.organizeMenu.matches?.(':popover-open')), closeOrganizeMenu: () => { try { el.organizeMenu.hidePopover?.(); } catch { /* popover unsupported */ } },
@@ -468,12 +476,8 @@ async function init(): Promise<void> {
   });
   ctx.wave5.injectIcons();
   ctx.wave6 = createWave6Controller({ bannerEl: el.graduationBanner, getActiveView: () => ctx.viewRouter.getMode(), getLatestData: () => ctx.latestData, runAction: sendBg, onRefresh: () => refresh(ctx), onToast: (msg) => showToast(ctx, msg, false) });
-  ctx.wave7 = createWave7Controller(
-    { splitBannerEl: el.splitBannerEl, hierarchySlotEl: el.hierarchySlotEl },
-    { onChanged: async () => { await refresh(ctx); ctx.wave5.refreshHierarchyDefaults(); }, showStatus: (msg) => showToast(ctx, msg, false) },
-  );
-  ctx.treeCb = buildTreeCallbacks(ctx, ctx.wave3.treeWave3); ctx.csCb = buildCrossSourceCallbacks(ctx, ctx.wave3.crossSourceFocus);
-  ctx.bmCb = buildBookmarksCallbacks(ctx);
+  ctx.wave7 = createWave7Controller({ splitBannerEl: el.splitBannerEl, hierarchySlotEl: el.hierarchySlotEl }, { onChanged: async () => { await refresh(ctx); ctx.wave5.refreshHierarchyDefaults(); }, showStatus: (msg) => showToast(ctx, msg, false) });
+  ctx.treeCb = buildTreeCallbacks(ctx, ctx.wave3.treeWave3); ctx.csCb = buildCrossSourceCallbacks(ctx, ctx.wave3.crossSourceFocus); ctx.bmCb = buildBookmarksCallbacks(ctx);
   ctx.settingsCtrl.bind({
     onReload: () => refresh(ctx), onStatus: (msg) => showToast(ctx, msg, false),
     onSyncNow: async () => { await runBgAction(ctx, { type: 'tmto:syncNow' }, () => ({ message: 'Sync complete.' })); },
@@ -485,9 +489,8 @@ async function init(): Promise<void> {
     onSelect: (sel) => { ctx.organizeSel = sel; void savePreferences({ scopeMode: sel.scope === 'all' ? 'clean_all_windows' : 'clean_window', organizeScopeAll: sel.scope === 'all', organizeWithIntents: sel.withIntents }).catch(() => undefined); },
     onRun: (sel) => runOrganize(ctx, sel) });
   bindControlsAndShortcuts(ctx); registerLiveListeners(ctx);
-  if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(() => updateRollupOffset(el)); ro.observe(el.rollupBar); ro.observe(el.statusFooter); ro.observe(el.proposalBar); }
-  updateRollupOffset(el);
-  await refresh(ctx);
+  if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(() => updateRollupOffset(el)); for (const node of [el.rollupBar, el.statusFooter, el.proposalBar, el.unloadedDropShelf]) ro.observe(node); }
+  updateRollupOffset(el); await refresh(ctx);
 }
 
 if (typeof document !== 'undefined') {

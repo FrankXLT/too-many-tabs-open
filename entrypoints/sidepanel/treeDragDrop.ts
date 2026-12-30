@@ -11,6 +11,7 @@ const DRAG_CLASSES = ['dragging', 'drag-over', 'drop-before', 'drop-after', 'is-
 const DRAG_SELECTOR = '.dragging, .drag-over, .drop-before, .drop-after, .is-dragging';
 let activeTreeDrag: ActiveTreeDrag | null = null;
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
+let onTreeDragStartCb: ((drag: ActiveTreeDrag) => void) | null = null;
 let onTreeDragEndCb: (() => void) | null = null;
 let docDragEndRegistered = false;
 
@@ -22,6 +23,9 @@ export function setActiveTreeDrag(drag: ActiveTreeDrag | null): void { activeTre
 
 /** Clears the active tree drag payload. */
 export function clearActiveTreeDrag(): void { activeTreeDrag = null; }
+
+/** Registers an optional callback invoked whenever a tree drag starts. */
+export function setTreeDragStartCallback(cb: ((drag: ActiveTreeDrag) => void) | null): void { onTreeDragStartCb = cb; }
 
 /** Registers an optional callback invoked whenever tree drag state is cleared. */
 export function setTreeDragEndCallback(cb: (() => void) | null): void { onTreeDragEndCb = cb; }
@@ -82,12 +86,27 @@ function clearTreeDragState(fromEl: Element | null): void {
   onTreeDragEndCb?.();
 }
 
+/** Cancels any active tree drag, clearing drag classes and invoking the drag-end callback. */
+export function cancelActiveTreeDrag(): boolean {
+  if (!activeTreeDrag) return false;
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    for (const el of document.querySelectorAll('.dragging')) el.classList.remove('dragging');
+  }
+  clearTreeDragState(null);
+  return true;
+}
+
 function ensureDocumentDragEndListener(): void {
   if (docDragEndRegistered || typeof document === 'undefined') return;
   docDragEndRegistered = true;
   document.addEventListener('dragend', () => {
     if (!activeTreeDrag && !document.querySelector('.tree-container.is-dragging')) return;
     clearTreeDragState(null);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !activeTreeDrag) return;
+    if (document.querySelector?.('#tab-move-popover:not([hidden]), #organize-menu:popover-open')) return;
+    if (cancelActiveTreeDrag()) { e.preventDefault?.(); e.stopPropagation?.(); }
   });
 }
 
@@ -104,6 +123,7 @@ function beginTreeDrag(e: DragEvent, draggingEl: Element, payload: string, drag:
   activeTreeDrag = drag;
   draggingEl.classList.add('dragging');
   draggingEl.closest('.tree-container')?.classList.add('is-dragging');
+  onTreeDragStartCb?.(drag);
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', payload);

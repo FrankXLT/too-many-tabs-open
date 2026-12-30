@@ -393,3 +393,18 @@ export function createToolbarWindowIcon(state: 'full' | 'partial' | 'none', clas
   svg.setAttribute('stroke-width', '1.4');
   return svg;
 }
+
+/** Compact folder outline with a right-pointing arrow entering, representing Move to category. */
+export function createMoveToCategoryIcon(className?: string): SVGSVGElement {
+  return createIconSvg(
+    [
+      {
+        tag: 'path',
+        d: 'M4.5 6V4a1.25 1.25 0 0 1 1.25-1.25h2.5L9.5 4.5h3.75A1.25 1.25 0 0 1 14.5 5.75V12a1.25 1.25 0 0 1-1.25 1.25h-7.5A1.25 1.25 0 0 1 4.5 12',
+      },
+      { tag: 'path', d: 'M1.5 9h7.75' },
+      { tag: 'path', d: 'M7 6.75L9.25 9 7 11.25' },
+    ],
+    className,
+  );
+}

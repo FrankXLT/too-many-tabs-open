@@ -4,6 +4,7 @@
  */
 import { WAVE7_HIERARCHY } from '../../src/config/constants';
 import { clampMaxDepth, clampSoftMaxSubgroupItems, normalizeSubgroupBounds } from '../../src/grouping/hierarchyPolicy';
+import { flipToolbarRootRetention } from '../../src/grouping/toolbarRootRetention';
 import {
   DEFAULT_REORG_SCOPE, type ActiveRunState, type BackgroundRequest, type BackgroundResponse,
   type BookmarkReorgMode, type BookmarkReorgScopeOptions, type BookmarksViewMode, type CategoryEntry,
@@ -280,6 +281,7 @@ function buildSheetCallbacks(ctx: Wave5Ctx, splitCb: SplitSheetCallbacks): Reorg
       const scope: BookmarkReorgScopeOptions = {
         ...ctx.sheet.scope,
         purposeSubfolders: ctx.sheet.mode === 'category_purpose' && ctx.sheet.scope.purposeSubfolders,
+        retainToolbarQuickLaunch: ctx.sheet.scope.retainToolbarQuickLaunch !== false,
         maxDepth: clampMaxDepth(ctx.sheet.scope.maxDepth, 'bookmarks'),
         minSubgroupItems: bounds.minSubgroupItems,
         softMaxSubgroupItems: bounds.softMaxSubgroupItems,
@@ -410,7 +412,15 @@ export function createWave5Controller(host: Wave5Host, options?: Wave5WiringCall
     closeSheet: () => { if (!ctx.sheet.open) return false; ctx.sheet.open = false; ctx.renderChrome(); return true; },
     handleEscape: () => handleControllerEscape(ctx),
     syncVisibility,
-    renderProposalInto: (container, proposal, categories) => renderProposalPreviewTree(container, proposal, categories, splitCb),
+    renderProposalInto: (container, proposal, categories) => renderProposalPreviewTree(container, proposal, categories, {
+      ...splitCb,
+      onToggleRetainItem: (bookmarkId, retain) => {
+        if (!ctx.proposal) return;
+        ctx.proposal = flipToolbarRootRetention(ctx.proposal, bookmarkId, retain);
+        ctx.renderChrome();
+        ctx.host.onRerenderBookmarks();
+      },
+    }),
     onToggleViewMode: (mode) => { host.bookmarksViewState.viewMode = mode; writeViewMode(mode); host.onRerenderBookmarks(); },
     onToggleToolbar: (req) => {
       void sendBg<ToolbarSliceResult>({ type: 'tmto:setBookmarkToolbarState', ...req }).then(async (res) => {

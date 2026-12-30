@@ -214,12 +214,13 @@ const DEFAULT_CATEGORY_SPECS: ReadonlyArray<
   ['social', 'Social', 'pink', true, 'Social media feeds, posts, comments, community forums, Reddit, and discussion threads.', ['email inboxes', 'direct-message portals']],
   ['shopping', 'Shopping', 'orange', true, 'Store listings, marketplaces, price checks, carts, buyer reviews, and order or package tracking.', []],
   ['finance', 'Finance', 'green', true, 'Banking, budgets, bills, taxes, insurance, employee benefits, healthcare or pharmacy portals, and government or licensing portals.', []],
-  ['research', 'Research', 'purple', true, 'News, long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups.', []],
+  ['research', 'Research', 'purple', true, 'Long-form articles, wikis, tutorials, reference guides, recipes, and how-to lookups.', ['breaking news', 'daily news headlines', 'weather forecasts', 'live traffic alerts']],
+  ['news', 'News', 'grey', true, 'Breaking, national, local, and world news, tech and industry news digests, weather forecasts and radar, live traffic or transit alerts, and daily sports scores.', ['deep technical documentation', 'how-to tutorials', 'reference manuals', 'two-way discussion forums']],
   ['entertainment', 'Entertainment', 'red', true, 'Streaming video, music, podcasts, gaming, live sports, and entertainment.', []],
   ['travel', 'Travel', 'yellow', true, 'Maps, flights, hotels, transit, restaurants, event tickets, and local outings.', []],
 ];
 
-/** Eight universal starter categories from SPECIFICATIONS.md §3.1. */
+/** Nine universal starter categories from SPECIFICATIONS.md §3.1. */
 export const DEFAULT_CATEGORIES: readonly CategoryEntry[] = DEFAULT_CATEGORY_SPECS.map(
   ([categoryKey, label, color, enabled, description, excludeHints]) => ({
     categoryKey,
@@ -265,6 +266,7 @@ export function createDefaultTaxonomy(deviceId: string): TaxonomyEnvelope {
       matchDomains: [...category.matchDomains],
       keywords: [...category.keywords],
     })),
+    wave7eNewsSeeded: true,
   };
 }
 
