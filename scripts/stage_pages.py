@@ -231,7 +231,7 @@ def _check_search_index(out_dir: Path, html_files: dict[Path, _HtmlCollector]) -
         "version": "1",
         "project": "too-many-tabs-open",
         "projectTitle": "Too Many Tabs Open",
-        "release": "0.7.0",
+        "release": "0.8.0",
     }
     if not isinstance(data, dict):
         return ["search-index.json: root must be a JSON object"]

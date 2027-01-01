@@ -55,7 +55,7 @@ button:focus-visible, summary:focus-visible, select:focus-visible, input:focus-v
 .panel-shell { display: flex; flex-direction: column; width: 100%; max-width: 100%; height: 100dvh; min-width: 0; overflow: hidden; overflow-x: hidden; background: var(--bg); }
 .panel-shell:has(#view-settings:not([hidden])) .top-bar,
 .panel-shell:has(#view-settings:not([hidden])) .info-banner,
-.panel-shell:has(#view-settings:not([hidden])) .status-footer,
+.panel-shell:has(#view-settings:not([hidden])) .status-footer:not([data-phase='downloading']):not([data-download-hold='true']),
 .panel-shell:has(#view-settings:not([hidden])) .rollup-bar,
 .panel-shell:has(#view-settings:not([hidden])) #view-bookmarks { display: none; }
 

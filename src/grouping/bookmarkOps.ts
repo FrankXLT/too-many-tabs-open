@@ -3,6 +3,7 @@ import type {
   CategoryEntry, DomainRule, ExternalLinkDropResult, OpenBookmarksResult, ProtectedConfig,
   SavedBundleUndoBackup, TaxonomyEnvelope, UndoTabRecord, VirtualSubgroup, VirtualTabAssignment, VirtualTreeWindowState,
 } from '../models/types';
+import type { AiEngineSource } from '../models/wave8Types';
 import { consumeBookmarkItems, getBundleByFolderId, parseSavedBundleMeta } from '../bookmarks/bookmarkStore';
 import { getBookmarkFolderItems, getSingleBookmarkItem } from '../bookmarks/bookmarkTree';
 import { listDomainRules, matchDomainRuleSync } from '../storage/domainRuleStore';
@@ -376,12 +377,14 @@ export async function openBookmarkFolderAsSubgroup(params: {
 /** Opens a native Chrome bookmark folder and auto-sorts only the newly opened tabs via `organizeWithPipeline`. */
 export async function openBookmarkFolderAutoSort(params: {
   folderId: string; windowId: number; withIntents?: boolean;
+  skipCloud?: boolean; engineSource?: AiEngineSource; notice?: string;
 }): Promise<OpenBookmarksResult> {
   const folder = await getBookmarkFolderItems(params.folderId);
   const { itemsToOpen, capped, skippedCount } = prepareBookmarkBatch(folder.items, folder.skippedCount);
   if (itemsToOpen.length === 0) throw new Error('Bookmark folder has no valid http(s) bookmarks.');
 
   const prefs = await getPreferences();
+  const blockCloud = Boolean(params.skipCloud) || (params.engineSource !== undefined && params.engineSource !== 'cloud') || prefs.aiEngineMode === 'builtin' || prefs.aiEngineMode === 'off';
   const opened = await withLockOrThrow(() => createBookmarkTabs(itemsToOpen, params.windowId, false));
   if (opened.length === 0) throw new Error('Could not open any tabs from bookmark folder.');
   const openedTabIds = opened.map((o) => o.tabId);
@@ -404,6 +407,9 @@ export async function openBookmarkFolderAutoSort(params: {
       tabIds: openedTabIds, withIntents: Boolean(params.withIntents), skipUndoPush: true,
       undoOverride: { kind: 'wave4-open-bookmarks', label: undoLabel, openedTabIds },
       activeRunKind: 'bookmark_autosort',
+      skipCloud: blockCloud,
+      ...(params.engineSource !== undefined ? { engineSource: params.engineSource } : {}),
+      ...(params.notice !== undefined ? { notice: params.notice } : {}),
     });
   } catch (error) {
     await pushFallbackUndo();

@@ -1,5 +1,5 @@
 import {
-  DEFAULT_GEMINI_MODEL, DEFAULT_PREFERENCES, MUTATION_LOCK_TTL_MS, STORAGE_KEYS, TAB_GROUP_COLORS, UNDO_STACK_MAX,
+  DEFAULT_AI_ENGINE_MODE, DEFAULT_GEMINI_MODEL, DEFAULT_PREFERENCES, MUTATION_LOCK_TTL_MS, STORAGE_KEYS, TAB_GROUP_COLORS, UNDO_STACK_MAX,
   createDefaultCorrectionLedger, createDefaultTaxonomy,
 } from '../config/constants';
 import type {
@@ -259,7 +259,8 @@ export async function clearModelCache(): Promise<void> {
   await chrome.storage.local.remove(STORAGE_KEYS.local.modelCache);
 }
 
-const KNOWN_PREF_KEYS = new Set<string>(['freedomMode', 'scopeMode', 'learnFromDrags', 'organizeScopeAll', 'organizeWithIntents', 'liveTabsMaxDepth', 'bookmarksMaxDepth', 'minSubgroupItems', 'softMaxSubgroupItems']);
+const KNOWN_PREF_KEYS = new Set<string>(['freedomMode', 'scopeMode', 'learnFromDrags', 'organizeScopeAll', 'organizeWithIntents', 'liveTabsMaxDepth', 'bookmarksMaxDepth', 'minSubgroupItems', 'softMaxSubgroupItems', 'aiEngineMode']);
+const normAiEngine = (v: unknown): 'auto' | 'builtin' | 'cloud' | 'off' => (v === 'auto' || v === 'builtin' || v === 'cloud' || v === 'off' ? v : DEFAULT_AI_ENGINE_MODE);
 
 function copySafeFields(raw: unknown, excludeKeys?: Set<string>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -273,7 +274,7 @@ function normalizePreferences(raw: unknown): Preferences {
   const scopeMode: ScopeMode = raw.scopeMode === 'organize_ungrouped' || raw.scopeMode === 'clean_window' || raw.scopeMode === 'clean_all_windows' ? raw.scopeMode : DEFAULT_PREFERENCES.scopeMode;
   const bounds = normalizeSubgroupBounds(raw.minSubgroupItems, raw.softMaxSubgroupItems);
   return normalizeWave7Prefs({
-    freedomMode, scopeMode,
+    freedomMode, scopeMode, aiEngineMode: normAiEngine(raw.aiEngineMode),
     learnFromDrags: typeof raw.learnFromDrags === 'boolean' ? raw.learnFromDrags : true,
     ...(typeof raw.organizeScopeAll === 'boolean' ? { organizeScopeAll: raw.organizeScopeAll } : {}),
     ...(typeof raw.organizeWithIntents === 'boolean' ? { organizeWithIntents: raw.organizeWithIntents } : {}),
@@ -311,14 +312,8 @@ export function savePreferences(patch: Partial<Preferences>): Promise<Preference
 export async function getCorrectionLedger(): Promise<CorrectionLedgerEnvelope> {
   const device = await ensureDeviceInfo();
   const stored = await chrome.storage.local.get(STORAGE_KEYS.local.correctionLedger);
-  const raw = stored[STORAGE_KEYS.local.correctionLedger];
-  const parsed = parseEnvelope<CorrectionLedgerEnvelope>(
-    raw,
-    createDefaultCorrectionLedger(device.deviceId),
-  );
-  if (!Array.isArray(parsed.correctionLedger)) {
-    parsed.correctionLedger = [];
-  }
+  const parsed = parseEnvelope<CorrectionLedgerEnvelope>(stored[STORAGE_KEYS.local.correctionLedger], createDefaultCorrectionLedger(device.deviceId));
+  if (!Array.isArray(parsed.correctionLedger)) parsed.correctionLedger = [];
   return parsed;
 }
 

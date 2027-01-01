@@ -192,11 +192,24 @@ export const DEFAULT_PROTECTED_TABS: ProtectedConfig = {
   protectedDomains: ['router.lan', 'ha-dev.lan', '*.internal'],
 };
 
-/** Default freedom, scope, and Wave 6 (v0.6.0) drag-learning preferences. */
+/** Default Wave 8 AI engine mode (`'auto' | 'builtin' | 'cloud' | 'off'`). */
+export const DEFAULT_AI_ENGINE_MODE = 'auto' as const;
+
+/** Maximum tab/bookmark items eligible for automatic Chrome built-in AI routing. */
+export const BUILT_IN_AI_AUTO_MAX_ITEMS = 40;
+
+/** Maximum items sent per Chrome built-in AI prompt batch. */
+export const BUILT_IN_AI_BATCH_CAP = 25;
+
+/** Activity log label recorded when tabs/bookmarks are grouped via Chrome local AI. */
+export const BUILT_IN_AI_ACTIVITY_LABEL = 'Grouped with Chrome local AI';
+
+/** Default freedom, scope, Wave 6 (v0.6.0) drag-learning, and Wave 8 AI engine preferences. */
 export const DEFAULT_PREFERENCES: Preferences = {
   freedomMode: 'balanced',
   scopeMode: 'organize_ungrouped',
   learnFromDrags: true,
+  aiEngineMode: DEFAULT_AI_ENGINE_MODE,
 };
 
 const DEFAULT_CATEGORY_SPECS: ReadonlyArray<

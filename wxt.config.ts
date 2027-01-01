@@ -1,20 +1,19 @@
 import { defineConfig } from 'wxt';
 
 /**
- * Wave 7 (v0.7.0) Manifest V3 configuration — Left Side Panel Tab & Intent Manager.
- * Builds on learned/pinned domain rules, combined one-pass intent grouping,
- * window fingerprint rehydration, and Multi-Topic Site scoped rules with
- * personalized taxonomy, Multi-Topic Sites, category scopes, adaptive min-3
- * hierarchy, and category split guardrail (Wave 8 reserved for Chrome Built-in AI),
- * while keeping zero `<all_urls>` host warnings and zero Google Cloud OAuth.
+ * v0.8.0 Manifest V3 configuration — Left Side Panel Tab & Intent Manager.
+ * Combines learned/pinned domain rules, one-pass intent grouping, window
+ * fingerprint rehydration, Multi-Topic Site scoped rules, and active offline
+ * Chrome Built-in AI (LanguageModel) in Side Panel alongside optional Gemini 4
+ * cloud grouping, while keeping zero `<all_urls>` host warnings and zero OAuth.
  */
 export default defineConfig({
   manifest: {
     name: 'TMTO - Tab Manager',
     short_name: 'TMTO',
     description:
-      'Calm Left Side Panel tab & intent manager with a virtual two-level tree, learned domain rules, window rehydration, and optional Gemini 4 grouping.',
-    version: '0.7.0',
+      'Calm Left Side Panel tab & intent manager with virtual two-level tree, learned rules, offline Chrome Built-in AI, and optional Gemini 4 grouping.',
+    version: '0.8.0',
     permissions: ['tabs', 'tabGroups', 'storage', 'sidePanel', 'bookmarks', 'alarms', 'favicon'],
     host_permissions: ['https://generativelanguage.googleapis.com/*'],
     icons: {

@@ -2,7 +2,7 @@
   "version": "1",
   "project": "too-many-tabs-open",
   "projectTitle": "Too Many Tabs Open",
-  "release": "0.7.0",
+  "release": "0.8.0",
   "items": [
     {
       "id": "tmto-overview",
@@ -14,7 +14,7 @@
       "project": "Too Many Tabs Open",
       "path": "./",
       "url": "https://projects.oaworkbench.org/too-many-tabs-open/",
-      "keywords": ["tmto", "tmto - tab manager", "side panel", "chrome mv3", "overview", "0.7.0", "mit"]
+      "keywords": ["tmto", "tmto - tab manager", "side panel", "chrome mv3", "overview", "0.8.0", "mit"]
     },
     {
       "id": "tmto-hero-showcase",
@@ -31,7 +31,7 @@
     {
       "id": "tmto-install-60s",
       "title": "60-Second Install",
-      "summary": "Download too-many-tabs-open-0.7.0-chrome.zip or build with npm install && npx wxt build, load unpacked in chrome://extensions, dock the Side Panel, and toggle with Alt+Shift+G.",
+      "summary": "Download too-many-tabs-open-0.8.0-chrome.zip or build with npm install && npx wxt build, load unpacked in chrome://extensions, dock the Side Panel, and toggle with Alt+Shift+G.",
       "section": "Setup",
       "scope": "projects",
       "pillar": "Projects",
@@ -74,7 +74,7 @@
       "project": "Too Many Tabs Open",
       "path": "./docs/",
       "url": "https://projects.oaworkbench.org/too-many-tabs-open/docs/",
-      "keywords": ["read the docs", "documentation", "guide", "chapters", "v0.7.0"]
+      "keywords": ["read the docs", "documentation", "guide", "chapters", "v0.8.0"]
     },
     {
       "id": "tmto-docs-install-setup",
@@ -115,14 +115,26 @@
     {
       "id": "tmto-gemini-settings",
       "title": "Optional Gemini 4 Key & Settings Screenshots",
-      "summary": "Configure a local Google AI Studio key for single-call gemini-4-helium clustering; Chrome built-in LanguageModel is planned only and inactive in 0.7.0. Includes Dark & Light Settings screenshots.",
+      "summary": "Choose AI Engine in Settings: Auto, Built-in Chrome AI (Offline) using active Side Panel LanguageModel with Download Local AI and a 0–100% progress footer with Cancel, Gemini API Key (Cloud) for single-call gemini-4-helium clustering, or Off (Local Rules Only). Includes Dark & Light Settings screenshots.",
       "section": "Settings",
       "scope": "projects",
       "pillar": "Projects",
       "project": "Too Many Tabs Open",
       "path": "./docs/#settings-gallery",
       "url": "https://projects.oaworkbench.org/too-many-tabs-open/docs/#settings-gallery",
-      "keywords": ["gemini-4-helium", "api key", "verify", "languagemodel", "settings", "screenshots"]
+      "keywords": ["gemini-4-helium", "api key", "verify", "languagemodel", "built-in chrome ai", "ai engine", "settings", "screenshots"]
+    },
+    {
+      "id": "tmto-builtin-chrome-ai",
+      "title": "Built-in Chrome AI & AI Engine",
+      "summary": "Switch AI Engine between Auto, Built-in Chrome AI (Offline) via Chrome LanguageModel, Gemini API Key (Cloud), and Off (Local Rules Only); click Download Local AI in the Side Panel with a 0–100% progress footer and Cancel control.",
+      "section": "Settings",
+      "scope": "projects",
+      "pillar": "Projects",
+      "project": "Too Many Tabs Open",
+      "path": "./docs/#install-setup",
+      "url": "https://projects.oaworkbench.org/too-many-tabs-open/docs/#install-setup",
+      "keywords": ["built-in chrome ai", "ai engine", "auto", "offline", "languagemodel", "download local ai", "cancel", "local rules only"]
     },
     {
       "id": "tmto-organize-intents",

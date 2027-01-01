@@ -97,7 +97,7 @@ describe('docs, OAW site, staging script, and Pages workflow', () => {
     expect(manifest.version).toBe('1');
     expect(manifest.project).toBe('too-many-tabs-open');
     expect(manifest.projectTitle).toBe('Too Many Tabs Open');
-    expect(manifest.release).toBe('0.7.0');
+    expect(manifest.release).toBe('0.8.0');
     expect(Array.isArray(manifest.items)).toBe(true);
     expect(manifest.items.length).toBeGreaterThanOrEqual(20);
     expect(manifest.items.length).toBeLessThanOrEqual(30);
@@ -141,6 +141,7 @@ describe('docs, OAW site, staging script, and Pages workflow', () => {
       'alarms',
       'favicon',
     ]);
+    expect(permissions).not.toContain('aiLanguageModelOriginTrial');
     expect(hostPermissions).toEqual(['https://generativelanguage.googleapis.com/*']);
 
     const tmpOut = mkdtempSync(join(tmpdir(), 'tmto-stage-'));

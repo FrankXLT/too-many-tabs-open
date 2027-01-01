@@ -1,6 +1,7 @@
 import { BOOKMARK_SAVED_ROOT_NAME, WAVE7_HIERARCHY, createDefaultTaxonomy } from '../../src/config/constants';
 import { filterCachedModels } from '../../src/ai/geminiAdapter';
 import type { CategoryEntry, TaxonomyEnvelope } from '../../src/models/types';
+import { normalizeAiEngineMode, type AiEngineMode, type BuiltInAiStatusSnapshot } from '../../src/models/wave8Types';
 import { clearActivityLog } from '../../src/storage/activityLog';
 import { normalizeRuleDomain } from '../../src/storage/domainRuleStore';
 import { clearGeminiApiKey, clearModelCache, mutateTaxonomy as storeMutateTaxonomy, saveSecrets } from '../../src/storage/localStore';
@@ -12,6 +13,7 @@ import { buildCategoryAccordionCard, type CategoryCardFormValues, type CategoryC
 import { renderDomainRulesSection } from './domainRulesView';
 import { createEl, formatActivityTime, formatRelativeTime, splitActivityMessage, type PanelData } from './panelState';
 import type { ScopedRulesUiCallbacks } from './scopedRulesUi';
+import { createSettingsAiEngineController, type SettingsAiEngineController } from './settingsAiEngine';
 import { wireSettingsCategoryListDrag } from './treeDragDrop';
 
 /** Callbacks invoked by the Settings & Activity view to notify the Side Panel shell. */
@@ -25,6 +27,9 @@ export interface SettingsCallbacks {
   onRemoveRule: (domain: string) => void | Promise<boolean | void>;
   onClearLearned: () => void;
   onStatus: (msg: string, tone?: 'neutral' | 'success' | 'error') => void;
+  onAiEngineModeChange?: (mode: AiEngineMode) => void | Promise<void>;
+  onDownloadBuiltInAi?: () => void;
+  onCancelBuiltInAiDownload?: () => void;
   wave6?: ScopedRulesUiCallbacks;
 }
 
@@ -34,6 +39,8 @@ export interface SettingsController {
   bind(callbacks: SettingsCallbacks): void;
   hideApiKey(): void;
   openCategoryEditor(categoryKey: string): void;
+  setBuiltInAiStatus?(snapshot: BuiltInAiStatusSnapshot): void;
+  dispose?(): void;
 }
 
 function reqEl<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -48,6 +55,7 @@ function querySettingsElements() {
     tabBtnSettings: b<HTMLButtonElement>('tab-btn-settings'), tabBtnActivity: b<HTMLButtonElement>('tab-btn-activity'),
     tabPanelSettings: b('tab-panel-settings'), tabPanelActivity: b('tab-panel-activity'), inputDeviceLabel: b<HTMLInputElement>('input-device-label'),
     deviceSavedBadge: b('device-saved-badge'), syncStatusLine: b('sync-status-line'), btnSyncNow: b<HTMLButtonElement>('btn-sync-now'),
+    sectionAiEngine: document.getElementById('section-ai-engine'), sectionGeminiApi: document.getElementById('section-gemini-api'), geminiHelperCopy: document.getElementById('gemini-helper-copy'),
     inputApiKey: b<HTMLInputElement>('input-api-key'), btnToggleKey: b<HTMLButtonElement>('btn-toggle-key'), btnVerifyModels: b<HTMLButtonElement>('btn-verify-models'),
     btnClearKey: b<HTMLButtonElement>('btn-clear-key'), selectModel: b<HTMLSelectElement>('select-model'), modelStatusLine: b('model-status-line'),
     categoriesCountBadge: b('categories-count-badge'), categoriesList: b('categories-list'), btnAddCategory: b<HTMLButtonElement>('btn-add-category'),
@@ -66,6 +74,7 @@ interface SettingsCtx {
   newCardHandle: CategoryCardHandle | null; cardHandles: Map<string, CategoryCardHandle>;
   scopeToggleSeq: Map<string, number>;
   savedBadgeTimer: ReturnType<typeof setTimeout> | null; deviceLabelSeq: number; deviceLabelQueue: Promise<unknown>;
+  aiEngineCtrl: SettingsAiEngineController | null; builtInSnapshot: BuiltInAiStatusSnapshot;
 }
 
 const splitCsv = (raw: string): string[] => raw.split(',').map((s) => s.trim()).filter((s, i, a) => s.length > 0 && a.indexOf(s) === i);
@@ -442,13 +451,29 @@ function openCategoryEditor(ctx: SettingsCtx, categoryKey: string): void {
   else cardEl?.querySelector<HTMLInputElement>('input')?.focus();
 }
 
+function mountAiEngineCtrl(ctx: SettingsCtx): SettingsAiEngineController | null {
+  const { sectionAiEngine, sectionGeminiApi, geminiHelperCopy } = ctx.el;
+  if (!sectionAiEngine || !sectionGeminiApi || !geminiHelperCopy) return null;
+  return createSettingsAiEngineController(
+    { container: sectionAiEngine, geminiSection: sectionGeminiApi, geminiHelperCopy },
+    {
+      onModeChange: (mode) => ctx.callbacks?.onAiEngineModeChange?.(mode),
+      onDownload: () => ctx.callbacks?.onDownloadBuiltInAi?.(),
+      onCancelDownload: () => ctx.callbacks?.onCancelBuiltInAiDownload?.(),
+      onHideApiKey: () => setApiKeyVisible(ctx.el, false),
+    },
+  );
+}
+
 /** Creates the Settings & Activity controller bound to the Side Panel DOM. */
 export function createSettingsController(): SettingsController {
-  const ctx: SettingsCtx = { el: querySettingsElements(), latestData: null, callbacks: null, editingCategoryKey: null, openCardHandle: null, newCardHandle: null, cardHandles: new Map(), scopeToggleSeq: new Map(), savedBadgeTimer: null, deviceLabelSeq: 0, deviceLabelQueue: Promise.resolve() };
+  const ctx: SettingsCtx = { el: querySettingsElements(), latestData: null, callbacks: null, editingCategoryKey: null, openCardHandle: null, newCardHandle: null, cardHandles: new Map(), scopeToggleSeq: new Map(), savedBadgeTimer: null, deviceLabelSeq: 0, deviceLabelQueue: Promise.resolve(), aiEngineCtrl: null, builtInSnapshot: { availability: 'unavailable', progressPct: null, downloading: false } };
+  ctx.aiEngineCtrl = mountAiEngineCtrl(ctx);
   let bound = false;
   return {
     syncFromData(data: PanelData): void {
       ctx.latestData = data;
+      ctx.aiEngineCtrl?.render(normalizeAiEngineMode(data.preferences?.aiEngineMode), ctx.builtInSnapshot);
       if (document.activeElement !== ctx.el.inputDeviceLabel) ctx.el.inputDeviceLabel.value = data.device.deviceLabel;
       ctx.el.syncStatusLine.textContent = data.remoteDeviceCount > 0 ? `${data.remoteDeviceCount} synced` : '0 other devices';
       if (document.activeElement !== ctx.el.inputApiKey) { ctx.el.inputApiKey.value = data.secrets.geminiApiKey ?? ''; if (!ctx.el.inputApiKey.value) setApiKeyVisible(ctx.el, false); }
@@ -461,5 +486,14 @@ export function createSettingsController(): SettingsController {
     bind(callbacks: SettingsCallbacks): void { ctx.callbacks = callbacks; if (bound) return; bound = true; bindTabSwitcher(ctx.el); bindDeviceAndGemini(ctx); bindCategoriesAndProtection(ctx); },
     hideApiKey(): void { setApiKeyVisible(ctx.el, false); },
     openCategoryEditor(categoryKey: string): void { openCategoryEditor(ctx, categoryKey); },
+    setBuiltInAiStatus(snapshot: BuiltInAiStatusSnapshot): void {
+      ctx.builtInSnapshot = snapshot;
+      ctx.aiEngineCtrl?.render(normalizeAiEngineMode(ctx.latestData?.preferences?.aiEngineMode), ctx.builtInSnapshot);
+    },
+    dispose(): void {
+      if (ctx.savedBadgeTimer !== null) { clearTimeout(ctx.savedBadgeTimer); ctx.savedBadgeTimer = null; }
+      ctx.aiEngineCtrl?.dispose();
+      ctx.aiEngineCtrl = null;
+    },
   };
 }

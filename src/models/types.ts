@@ -13,6 +13,7 @@ import type {
 import type { GraduationAction, ScopedRuleKind } from './wave6Types';
 import type { Wave7MessageRequest } from './wave7Types';
 import type { Wave7fMessageRequest } from './wave7fTypes';
+import type { AiEngineMode, Wave8MessageRequest } from './wave8Types';
 export type { BookmarkMoveUndoMeta, Wave7fActionResult, Wave7fMessageRequest } from './wave7fTypes';
 
 /** Chrome native tab group colors (`chrome.tabGroups.ColorEnum`). */
@@ -184,6 +185,7 @@ export interface Preferences {
   minSubgroupItems?: number;
   softMaxSubgroupItems?: number;
   bookmarksMaxDepth?: 1 | 2 | 3;
+  aiEngineMode?: AiEngineMode;
 }
 
 /** Per-tab assignment provenance tracked in `chrome.storage.session` (`tmto:provenance`). */
@@ -234,6 +236,7 @@ export * from './wave3Types';
 export * from './wave5Types';
 export * from './wave6Types';
 export * from './wave7Types';
+export * from './wave8Types';
 
 /** Short-lived session lock guarding listeners during batch tab mutations (`tmto:mutationLock`). */
 export interface MutationLock {
@@ -467,7 +470,8 @@ export type BackgroundRequest =
   | { type: 'tmto:removeCustomChameleonHub'; hubHost: string }
   | { type: 'tmto:setBookmarkFolderColor'; pathKey: string; color: TabGroupColor | null }
   | Wave7MessageRequest
-  | Wave7fMessageRequest;
+  | Wave7fMessageRequest
+  | Wave8MessageRequest;
 
 /** Standard response envelope returned by the background service worker. */
 export type BackgroundResponse<T = unknown> =

@@ -21,6 +21,15 @@ export interface StatusFooterElements {
   dot: HTMLElement;
   label: HTMLElement;
   timer: HTMLElement;
+  progress?: HTMLProgressElement | null;
+  cancelBtn?: HTMLButtonElement | null;
+}
+
+/** Progress payload accepted by `StatusFooterController.setDownloadProgress`. */
+export interface StatusFooterDownloadState {
+  pct: number | null;
+  label?: string;
+  onCancel?: () => void;
 }
 
 /** Optional timing hooks for deterministic testing. */
@@ -35,6 +44,9 @@ export interface StatusFooterOptions {
 /** Controller interface driving the live sidepanel status footer. */
 export interface StatusFooterController {
   update(state: ActiveRunState): void;
+  setDownloadProgress(state: StatusFooterDownloadState): void;
+  setDownloadComplete(message?: string): void;
+  clearDownload(): void;
   dispose(): void;
 }
 
@@ -94,18 +106,36 @@ function writeTextIfChanged(el: HTMLElement, text: string): void {
   }
 }
 
+function clampPct(pct: number): number {
+  const finite = Number.isFinite(pct) ? Math.round(pct) : 0;
+  return Math.max(0, Math.min(100, finite));
+}
+
+function hideDownloadControls(elements: StatusFooterElements): void {
+  if (elements.progress) elements.progress.hidden = true;
+  if (elements.cancelBtn) elements.cancelBtn.hidden = true;
+}
+
+function updateProgressElement(progress: HTMLProgressElement | null | undefined, clamped: number | null): void {
+  if (!progress) return;
+  progress.hidden = false;
+  progress.max = 100;
+  if (clamped === null) progress.removeAttribute?.('value');
+  else progress.value = clamped;
+}
+
 function setPhaseVisuals(
   elements: StatusFooterElements,
-  phase: ActiveRunPhase,
+  phase: ActiveRunPhase | 'downloading',
   visible: boolean,
   labelText: string,
   timerText: string,
+  hideTimer = false,
 ): void {
   elements.root.hidden = !visible;
   elements.root.dataset.phase = phase;
-  if (elements.dot.dataset) {
-    elements.dot.dataset.phase = phase;
-  }
+  if (elements.dot.dataset) elements.dot.dataset.phase = phase;
+  elements.timer.hidden = hideTimer;
   writeTextIfChanged(elements.label, labelText);
   writeTextIfChanged(elements.timer, timerText);
 }
@@ -128,64 +158,116 @@ export function createStatusFooterController(
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
   let activeStartedAtMs: number | null = null;
   let lastTerminalKey: string | null = null;
+  let isDownloading = false;
+  let pendingRunState: ActiveRunState | null = null;
+  let activeCancel: (() => void) | null = null;
+  let cancelListenerBound = false;
   let disposed = false;
 
+  const handleCancelClick = (): void => { activeCancel?.(); };
   const clearTick = (): void => {
-    if (tickInterval !== null) {
-      clearIntervalFn(tickInterval);
-      tickInterval = null;
-    }
+    if (tickInterval !== null) { clearIntervalFn(tickInterval); tickInterval = null; }
   };
-
   const clearHold = (): void => {
-    if (holdTimer !== null) {
-      clearTimeoutFn(holdTimer);
-      holdTimer = null;
-    }
+    if (holdTimer !== null) { clearTimeoutFn(holdTimer); holdTimer = null; }
   };
 
   const transitionToIdle = (): void => {
     clearTick();
     clearHold();
     activeStartedAtMs = null;
-    setPhaseVisuals(elements, 'idle', false, '', '');
+    hideDownloadControls(elements);
+    delete elements.root.dataset.downloadHold;
+    setPhaseVisuals(elements, 'idle', false, '', '', false);
+  };
+
+  const resumePendingOrIdle = (): void => {
+    const queued = pendingRunState;
+    pendingRunState = null;
+    if (queued && isActivePhase(resolvePhase(queued))) {
+      update(queued);
+      return;
+    }
+    transitionToIdle();
   };
 
   const scheduleHoldToIdle = (durationMs: number): void => {
     clearHold();
     holdTimer = setTimeoutFn(() => {
       holdTimer = null;
-      if (!disposed) {
-        transitionToIdle();
-      }
+      if (!disposed) resumePendingOrIdle();
     }, durationMs);
   };
 
+  const setDownloadProgress = (state: StatusFooterDownloadState): void => {
+    if (disposed) return;
+    clearTick();
+    clearHold();
+    activeStartedAtMs = null;
+    lastTerminalKey = null;
+    isDownloading = true;
+    activeCancel = state.onCancel ?? null;
+
+    const clamped = state.pct === null ? null : clampPct(state.pct);
+    const defaultLabel = clamped === null
+      ? 'Downloading Chrome local AI…'
+      : `Downloading Chrome local AI · ${clamped}%`;
+
+    delete elements.root.dataset.downloadHold;
+    setPhaseVisuals(elements, 'downloading', true, state.label ?? defaultLabel, '', true);
+    updateProgressElement(elements.progress, clamped);
+
+    if (elements.cancelBtn) {
+      elements.cancelBtn.hidden = false;
+      if (!cancelListenerBound) {
+        elements.cancelBtn.addEventListener?.('click', handleCancelClick);
+        cancelListenerBound = true;
+      }
+    }
+  };
+
+  const setDownloadComplete = (message?: string): void => {
+    if (disposed) return;
+    isDownloading = false;
+    activeCancel = null;
+    clearTick();
+    clearHold();
+    activeStartedAtMs = null;
+    lastTerminalKey = null;
+    hideDownloadControls(elements);
+    elements.root.dataset.downloadHold = 'true';
+    setPhaseVisuals(elements, 'complete', true, message ?? 'Chrome local AI ready offline', '', true);
+    scheduleHoldToIdle(STATUS_COMPLETE_HOLD_MS);
+  };
+
+  const clearDownload = (): void => {
+    if (disposed) return;
+    isDownloading = false;
+    activeCancel = null;
+    lastTerminalKey = null;
+    resumePendingOrIdle();
+  };
+
   const update = (state: ActiveRunState): void => {
-    if (disposed) {
+    if (disposed) return;
+    if (isDownloading) {
+      pendingRunState = state;
       return;
     }
+    pendingRunState = null;
     const phase = resolvePhase(state);
-
     if (phase === 'idle') {
-      if (holdTimer !== null) {
-        return;
-      }
-      transitionToIdle();
+      if (holdTimer === null) transitionToIdle();
       return;
     }
 
     if (isActivePhase(phase)) {
       clearHold();
+      hideDownloadControls(elements);
+      delete elements.root.dataset.downloadHold;
       lastTerminalKey = null;
       activeStartedAtMs = resolveStartedAtMs(state, activeStartedAtMs, now);
-      setPhaseVisuals(
-        elements,
-        phase,
-        true,
-        PHASE_LABELS[phase],
-        formatElapsedTenths(now() - activeStartedAtMs),
-      );
+      setPhaseVisuals(elements, phase, true, PHASE_LABELS[phase], formatElapsedTenths(now() - activeStartedAtMs));
       if (tickInterval === null) {
         tickInterval = setIntervalFn(() => {
           if (!disposed && activeStartedAtMs !== null) {
@@ -197,9 +279,7 @@ export function createStatusFooterController(
     }
 
     const terminalKey = computeTerminalKey(phase, state);
-    if (terminalKey === lastTerminalKey) {
-      return;
-    }
+    if (terminalKey === lastTerminalKey) return;
     const holdMs = phase === 'complete' ? STATUS_COMPLETE_HOLD_MS : STATUS_ERROR_HOLD_MS;
     const endMs = computeTerminalEndMs(state);
     lastTerminalKey = terminalKey;
@@ -209,6 +289,8 @@ export function createStatusFooterController(
     }
 
     clearTick();
+    hideDownloadControls(elements);
+    delete elements.root.dataset.downloadHold;
     const fallbackStart = resolveStartedAtMs(state, activeStartedAtMs, now);
     const hasExplicitElapsed =
       typeof state.completedElapsedMs === 'number' && Number.isFinite(state.completedElapsedMs);
@@ -231,11 +313,18 @@ export function createStatusFooterController(
 
   const dispose = (): void => {
     disposed = true;
+    isDownloading = false;
+    pendingRunState = null;
+    activeCancel = null;
     clearTick();
     clearHold();
     activeStartedAtMs = null;
     lastTerminalKey = null;
+    if (cancelListenerBound && elements.cancelBtn) {
+      elements.cancelBtn.removeEventListener?.('click', handleCancelClick);
+      cancelListenerBound = false;
+    }
   };
 
-  return { update, dispose };
+  return { update, setDownloadProgress, setDownloadComplete, clearDownload, dispose };
 }

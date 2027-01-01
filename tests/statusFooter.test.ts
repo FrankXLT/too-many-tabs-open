@@ -7,9 +7,36 @@ import {
   type StatusFooterElements,
 } from '../src/ui/statusFooter';
 
+interface FakeProgressElement {
+  hidden: boolean;
+  max: number;
+  value: number;
+  hasAttribute: (name: string) => boolean;
+  getAttribute: (name: string) => string | null;
+  setAttribute: (name: string, val: string) => void;
+  removeAttribute: (name: string) => void;
+}
+
+interface FakeCancelButton {
+  hidden: boolean;
+  disabled: boolean;
+  onclick: (() => void) | null;
+  addEventListener: (type: string, listener: (() => void) | { handleEvent: (ev: Event) => void }) => void;
+  removeEventListener: (type: string, listener: (() => void) | { handleEvent: (ev: Event) => void }) => void;
+  click: () => void;
+}
+
+function toDatasetKey(attrName: string): string {
+  return attrName
+    .slice(5)
+    .replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+}
+
 function createFakeElements(): {
   elements: StatusFooterElements;
   labelWrites: string[];
+  progress: FakeProgressElement;
+  cancelBtn: FakeCancelButton;
 } {
   const labelWrites: string[] = [];
   let labelText = '';
@@ -25,11 +52,75 @@ function createFakeElements(): {
     enumerable: true,
   });
 
-  const makeBox = (hidden = false) => ({
-    hidden,
-    dataset: {} as Record<string, string>,
-    textContent: '',
-  });
+  const makeBox = (hidden = false) => {
+    const dataset: Record<string, string> = {};
+    return {
+      hidden,
+      dataset,
+      textContent: '',
+      setAttribute: (name: string, val: string) => {
+        if (name.startsWith('data-')) {
+          dataset[toDatasetKey(name)] = String(val);
+        }
+      },
+      removeAttribute: (name: string) => {
+        if (name.startsWith('data-')) {
+          delete dataset[toDatasetKey(name)];
+        }
+      },
+    };
+  };
+
+  const progressAttrs = new Map<string, string>([['max', '100']]);
+  let progressMax = 100;
+  const progress: FakeProgressElement = {
+    hidden: true,
+    get max() {
+      return progressMax;
+    },
+    set max(v: number) {
+      progressMax = v;
+      progressAttrs.set('max', String(v));
+    },
+    get value() {
+      return progressAttrs.has('value') ? Number(progressAttrs.get('value')) : 0;
+    },
+    set value(v: number) {
+      progressAttrs.set('value', String(v));
+    },
+    hasAttribute: (name: string) => progressAttrs.has(name),
+    getAttribute: (name: string) => progressAttrs.get(name) ?? null,
+    setAttribute: (name: string, val: string) => {
+      progressAttrs.set(name, String(val));
+      if (name === 'max') progressMax = Number(val);
+    },
+    removeAttribute: (name: string) => {
+      progressAttrs.delete(name);
+    },
+  };
+
+  const clickListeners = new Set<(() => void) | { handleEvent: (ev: Event) => void }>();
+  const cancelBtn: FakeCancelButton = {
+    hidden: true,
+    disabled: false,
+    onclick: null,
+    addEventListener: (type, listener) => {
+      if (type === 'click') clickListeners.add(listener);
+    },
+    removeEventListener: (type, listener) => {
+      if (type === 'click') clickListeners.delete(listener);
+    },
+    click: () => {
+      if (cancelBtn.onclick) cancelBtn.onclick();
+      for (const listener of clickListeners) {
+        if (typeof listener === 'function') {
+          listener();
+        } else {
+          listener.handleEvent({} as Event);
+        }
+      }
+    },
+  };
 
   return {
     elements: {
@@ -37,8 +128,12 @@ function createFakeElements(): {
       dot: makeBox(false) as unknown as HTMLElement,
       label: labelObj as unknown as HTMLElement,
       timer: makeBox(false) as unknown as HTMLElement,
-    },
+      progress: progress as unknown as HTMLProgressElement,
+      cancelBtn: cancelBtn as unknown as HTMLButtonElement,
+    } as unknown as StatusFooterElements,
     labelWrites,
+    progress,
+    cancelBtn,
   };
 }
 
@@ -308,6 +403,107 @@ describe('createStatusFooterController', () => {
     expect(elements.label.textContent).toBe('Gemini request timed out.');
     vi.advanceTimersByTime(7_000);
     expect(elements.root.hidden).toBe(true);
+    controller.dispose();
+  });
+
+  it('shows download progress, hides timer, reveals cancelBtn, and invokes onCancel once across ticks', () => {
+    const { elements, progress, cancelBtn } = createFakeElements();
+    const controller = createStatusFooterController(elements);
+    const onCancel = vi.fn();
+
+    controller.setDownloadProgress({ pct: 0, onCancel });
+    controller.setDownloadProgress({ pct: 42, onCancel });
+
+    expect(elements.root.hidden).toBe(false);
+    expect(elements.root.dataset.phase).toBe('downloading');
+    expect(elements.label.textContent).toBe('Downloading Chrome local AI · 42%');
+    expect(progress.hidden).toBe(false);
+    expect(progress.max).toBe(100);
+    expect(progress.value).toBe(42);
+    expect(elements.timer.hidden).toBe(true);
+    expect(cancelBtn.hidden).toBe(false);
+
+    controller.setDownloadProgress({ pct: 75, onCancel });
+    expect(elements.label.textContent).toBe('Downloading Chrome local AI · 75%');
+    expect(progress.value).toBe(75);
+
+    cancelBtn.click();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it('removes value attribute on <progress> for indeterminate progress (pct: null)', () => {
+    const { elements, progress } = createFakeElements();
+    const controller = createStatusFooterController(elements);
+
+    controller.setDownloadProgress({ pct: 42 });
+    expect(progress.hasAttribute('value')).toBe(true);
+
+    controller.setDownloadProgress({ pct: null });
+    expect(elements.root.hidden).toBe(false);
+    expect(elements.root.dataset.phase).toBe('downloading');
+    expect(progress.hidden).toBe(false);
+    expect(progress.hasAttribute('value')).toBe(false);
+    controller.dispose();
+  });
+
+  it('does not hide or clobber downloading footer on incoming background idle update', () => {
+    const { elements, progress, cancelBtn } = createFakeElements();
+    const controller = createStatusFooterController(elements);
+    const onCancel = vi.fn();
+
+    controller.setDownloadProgress({ pct: 42, onCancel });
+    controller.update(makeState({ running: false, kind: null, phase: 'idle' }));
+
+    expect(elements.root.hidden).toBe(false);
+    expect(elements.root.dataset.phase).toBe('downloading');
+    expect(elements.label.textContent).toBe('Downloading Chrome local AI · 42%');
+    expect(progress.hidden).toBe(false);
+    expect(progress.value).toBe(42);
+    expect(cancelBtn.hidden).toBe(false);
+    controller.dispose();
+  });
+
+  it('sets data-download-hold="true" on setDownloadComplete and returns to idle after hold timeout', () => {
+    const { elements, progress, cancelBtn } = createFakeElements();
+    const controller = createStatusFooterController(elements);
+
+    controller.setDownloadProgress({ pct: 75, onCancel: vi.fn() });
+    controller.setDownloadComplete('Chrome local AI ready offline');
+
+    expect(elements.root.hidden).toBe(false);
+    expect(elements.root.dataset.downloadHold).toBe('true');
+    expect(elements.label.textContent).toBe('Chrome local AI ready offline');
+    expect(progress.hidden).toBe(true);
+    expect(cancelBtn.hidden).toBe(true);
+
+    vi.advanceTimersByTime(4_999);
+    expect(elements.root.hidden).toBe(false);
+    expect(elements.root.dataset.downloadHold).toBe('true');
+
+    vi.advanceTimersByTime(1);
+    expect(elements.root.hidden).toBe(true);
+    expect(elements.root.dataset.phase).toBe('idle');
+    expect(elements.root.dataset.downloadHold).toBeUndefined();
+    controller.dispose();
+  });
+
+  it('resets immediately to idle and hides <progress> and cancelBtn on clearDownload()', () => {
+    const { elements, progress, cancelBtn } = createFakeElements();
+    const controller = createStatusFooterController(elements);
+
+    controller.setDownloadProgress({ pct: 42, onCancel: vi.fn() });
+    expect(elements.root.hidden).toBe(false);
+    expect(progress.hidden).toBe(false);
+    expect(cancelBtn.hidden).toBe(false);
+
+    controller.clearDownload();
+
+    expect(elements.root.hidden).toBe(true);
+    expect(elements.root.dataset.phase).toBe('idle');
+    expect(elements.label.textContent).toBe('');
+    expect(progress.hidden).toBe(true);
+    expect(cancelBtn.hidden).toBe(true);
     controller.dispose();
   });
 });

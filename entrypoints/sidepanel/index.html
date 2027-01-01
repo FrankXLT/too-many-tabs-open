@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="./wave7.css" />
     <link rel="stylesheet" href="./wave7e.css" />
     <link rel="stylesheet" href="./wave7f.css" />
+    <link rel="stylesheet" href="./wave8.css" />
   </head>
   <body>
     <div class="panel-shell">
@@ -67,6 +68,8 @@
         <span id="status-footer-dot" class="status-footer-dot" aria-hidden="true"></span>
         <span id="status-footer-label" class="status-footer-label" role="status" aria-live="polite" aria-atomic="true"></span>
         <span id="status-footer-timer" class="status-footer-timer" aria-hidden="true">0.0s</span>
+        <progress id="status-footer-progress" class="status-footer-progress" max="100" value="0" aria-label="Chrome local AI download progress" hidden></progress>
+        <button id="status-footer-cancel" type="button" class="btn-text status-footer-cancel" hidden>Cancel</button>
       </div>
       <aside id="rollup-bar" class="rollup-bar" aria-label="Other windows and devices" hidden>
         <details id="rollup-details" class="rollup-details">
@@ -97,11 +100,13 @@
                 <span id="device-saved-badge" class="saved-badge" role="status" aria-live="polite" hidden>Saved</span>
               </div>
             </section>
-            <section class="settings-section" aria-labelledby="heading-gemini">
+            <section id="section-ai-engine" class="settings-section" aria-labelledby="heading-ai-engine"></section>
+            <section id="section-gemini-api" class="settings-section" aria-labelledby="heading-gemini">
               <div class="section-head-row">
                 <h2 id="heading-gemini" class="section-title">Gemini 4 Model &amp; API Key</h2>
                 <span id="model-status-line" class="status-badge"></span>
               </div>
+              <p id="gemini-helper-copy" class="status-line ai-helper-copy" hidden></p>
               <div class="input-with-chips">
                 <input id="input-api-key" type="password" class="api-key-input" placeholder="Gemini API key" aria-label="Gemini API key" autocomplete="off" spellcheck="false" />
                 <div class="input-chips">

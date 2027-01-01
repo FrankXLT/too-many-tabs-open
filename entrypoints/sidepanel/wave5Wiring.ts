@@ -30,10 +30,17 @@ const DEFAULT_SCOPE: BookmarkReorgScopeOptions = {
   softMaxSubgroupItems: WAVE7_HIERARCHY.DEFAULT_SOFT_MAX_SUBGROUP_ITEMS,
 };
 
-/** Optional split-suggestion callbacks forwarded from Side Panel `main.ts` to the Reorganize UI. */
+/** Request payload forwarded to the optional AI reorg interception callback. */
+export interface Wave5InterceptReq {
+  action: 'preview' | 'tweak';
+  mode: string; scope: Record<string, unknown>; guidance?: string; maxDepth: number; proposal?: ReorgProposal;
+}
+
+/** Optional split-suggestion and AI-interception callbacks forwarded from Side Panel `main.ts` to the Reorganize UI. */
 export interface Wave5WiringCallbacks {
   onPromoteSplit?: (suggestion: CategorySplitSuggestion) => void | boolean | Promise<void | boolean>;
   onDismissSplit?: (suggestion: CategorySplitSuggestion) => void | boolean | Promise<void | boolean>;
+  onInterceptReorg?: (req: Wave5InterceptReq) => Promise<{ handled: true; proposal: ReorgProposal } | { handled: false }>;
 }
 
 /** Host dependencies injected from Side Panel `main.ts` into the Wave 5 controller. */
@@ -117,6 +124,41 @@ function startTimer(ctx: Wave5Ctx): void {
   }, TIMER_TICK_MS);
 }
 
+function buildInterceptReq(request: BackgroundRequest): Wave5InterceptReq | null {
+  if (request.type === 'tmto:previewBookmarkReorg') {
+    return {
+      action: 'preview', mode: request.mode, scope: request.scope as unknown as Record<string, unknown>,
+      ...(request.guidance !== undefined ? { guidance: request.guidance } : {}),
+      maxDepth: clampMaxDepth(request.scope.maxDepth, 'bookmarks'),
+    };
+  }
+  if (request.type === 'tmto:tweakBookmarkReorg') {
+    return {
+      action: 'tweak', mode: request.proposal.mode, scope: request.proposal.scope as unknown as Record<string, unknown>,
+      guidance: request.instruction,
+      maxDepth: clampMaxDepth(request.proposal.maxDepth ?? request.proposal.scope.maxDepth, 'bookmarks'),
+      proposal: request.proposal,
+    };
+  }
+  return null;
+}
+
+function applyProposalSuccess(ctx: Wave5Ctx, proposal: ReorgProposal, donePhase: 'proposed' | 'tweaked', closeSheetOnDone: boolean): void {
+  ctx.proposal = proposal; ctx.sheet.phase = donePhase; ctx.sheet.elapsedMs = proposal.elapsedMs;
+  ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = ''; ctx.sheet.error = null;
+  if (closeSheetOnDone) ctx.sheet.open = false;
+  ctx.renderChrome(); ctx.host.onRerenderBookmarks();
+}
+
+function applyOrFailProposal(ctx: Wave5Ctx, data: ReorgProposal, donePhase: 'proposed' | 'tweaked', closeSheetOnDone: boolean): void {
+  if (donePhase === 'tweaked' && data.fallbackReason && (!data.tweaked || data.guidance === ctx.proposal?.guidance)) {
+    ctx.proposal = data; ctx.sheet.phase = 'error'; ctx.sheet.error = data.fallbackReason; ctx.sheet.elapsedMs = data.elapsedMs;
+    ctx.renderChrome();
+    return;
+  }
+  applyProposalSuccess(ctx, data, donePhase, closeSheetOnDone);
+}
+
 async function runProposalPhase(
   ctx: Wave5Ctx, initialPhase: ReorgProgressPhase, request: BackgroundRequest,
   donePhase: 'proposed' | 'tweaked', closeSheetOnDone: boolean,
@@ -124,6 +166,25 @@ async function runProposalPhase(
   const seq = ++ctx.runSeq;
   ctx.sheet.busy = true; ctx.sheet.phase = initialPhase; ctx.sheet.error = null;
   startTimer(ctx); ctx.renderChrome();
+  const interceptReq = ctx.callbacks.onInterceptReorg ? buildInterceptReq(request) : null;
+  if (interceptReq && ctx.callbacks.onInterceptReorg) {
+    try {
+      const intercepted = await ctx.callbacks.onInterceptReorg(interceptReq);
+      if (ctx.disposed || seq !== ctx.runSeq) return;
+      if (intercepted.handled) {
+        stopTimer(ctx); ctx.sheet.busy = false;
+        applyOrFailProposal(ctx, intercepted.proposal, donePhase, closeSheetOnDone);
+        return;
+      }
+    } catch (err) {
+      if (ctx.disposed || seq !== ctx.runSeq) return;
+      stopTimer(ctx); ctx.sheet.busy = false;
+      ctx.sheet.phase = 'error'; ctx.sheet.error = err instanceof Error ? err.message : 'Preview failed.';
+      ctx.sheet.elapsedMs = Math.max(0, Date.now() - ctx.runStartedMs);
+      ctx.renderChrome();
+      return;
+    }
+  }
   const res = await sendBg<ReorgProposal>(request);
   if (ctx.disposed || seq !== ctx.runSeq) return;
   stopTimer(ctx); ctx.sheet.busy = false;
@@ -133,45 +194,25 @@ async function runProposalPhase(
     ctx.renderChrome();
     return;
   }
-  if (donePhase === 'tweaked' && res.data.fallbackReason && (!res.data.tweaked || res.data.guidance === ctx.proposal?.guidance)) {
-    ctx.proposal = res.data; ctx.sheet.phase = 'error'; ctx.sheet.error = res.data.fallbackReason; ctx.sheet.elapsedMs = res.data.elapsedMs;
-    ctx.renderChrome();
-    return;
-  }
-  ctx.proposal = res.data; ctx.sheet.phase = donePhase; ctx.sheet.elapsedMs = res.data.elapsedMs;
-  ctx.sheet.tweakOpen = false; ctx.sheet.tweakText = ''; ctx.sheet.error = null;
-  if (closeSheetOnDone) ctx.sheet.open = false;
-  ctx.renderChrome(); ctx.host.onRerenderBookmarks();
+  applyOrFailProposal(ctx, res.data, donePhase, closeSheetOnDone);
 }
 
-const resolveHierarchyScope = (
-  prefs?: Preferences | null,
-): Pick<BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems' | 'softMaxSubgroupItems'> => ({
+const resolveHierarchyScope = (prefs?: Preferences | null): Pick<BookmarkReorgScopeOptions, 'maxDepth' | 'minSubgroupItems' | 'softMaxSubgroupItems'> => ({
   maxDepth: clampMaxDepth(prefs?.bookmarksMaxDepth, 'bookmarks'),
   ...normalizeSubgroupBounds(prefs?.minSubgroupItems, prefs?.softMaxSubgroupItems),
 });
-
-const buildDefaultScope = (prefs?: Preferences | null): BookmarkReorgScopeOptions => ({
-  ...DEFAULT_SCOPE,
-  ...resolveHierarchyScope(prefs),
-});
+const buildDefaultScope = (prefs?: Preferences | null): BookmarkReorgScopeOptions => ({ ...DEFAULT_SCOPE, ...resolveHierarchyScope(prefs) });
 
 function refreshHierarchyDefaults(ctx: Wave5Ctx): void {
   const { maxDepth, minSubgroupItems, softMaxSubgroupItems } = resolveHierarchyScope(ctx.host.getLatestData()?.preferences);
   const next = { ...ctx.sheet.scope };
   let changed = false;
   if (!ctx.depthOverridden && next.maxDepth !== maxDepth) { next.maxDepth = maxDepth; changed = true; }
-  if (!ctx.minSubgroupOverridden && next.minSubgroupItems !== minSubgroupItems) {
-    next.minSubgroupItems = minSubgroupItems; changed = true;
-  }
-  if (!ctx.softMaxOverridden && next.softMaxSubgroupItems !== softMaxSubgroupItems) {
-    next.softMaxSubgroupItems = softMaxSubgroupItems; changed = true;
-  }
+  if (!ctx.minSubgroupOverridden && next.minSubgroupItems !== minSubgroupItems) { next.minSubgroupItems = minSubgroupItems; changed = true; }
+  if (!ctx.softMaxOverridden && next.softMaxSubgroupItems !== softMaxSubgroupItems) { next.softMaxSubgroupItems = softMaxSubgroupItems; changed = true; }
   const bounds = normalizeSubgroupBounds(next.minSubgroupItems, next.softMaxSubgroupItems);
   if (next.minSubgroupItems !== bounds.minSubgroupItems || next.softMaxSubgroupItems !== bounds.softMaxSubgroupItems) {
-    next.minSubgroupItems = bounds.minSubgroupItems;
-    next.softMaxSubgroupItems = bounds.softMaxSubgroupItems;
-    changed = true;
+    next.minSubgroupItems = bounds.minSubgroupItems; next.softMaxSubgroupItems = bounds.softMaxSubgroupItems; changed = true;
   }
   if (changed) ctx.sheet.scope = next;
 }
@@ -340,12 +381,37 @@ function handleControllerEscape(ctx: Wave5Ctx): boolean {
   return false;
 }
 
+const isDownloadingFooter = (footer: HTMLElement): boolean =>
+  footer.dataset.phase === 'downloading' || footer.dataset.downloadHold === 'true';
+
+function restoreStatusFooter(ctx: Wave5Ctx): void {
+  if (!ctx.hidStatusFooter) return;
+  ctx.hidStatusFooter = false;
+  const f = ctx.host.statusFooter;
+  if (isDownloadingFooter(f) || (f.dataset.phase && f.dataset.phase !== 'idle')) f.hidden = false;
+}
+
+function syncWave5Visibility(ctx: Wave5Ctx, sheetCb: ReorgSheetCallbacks, mode: 'tabs' | 'bookmarks' | 'settings'): void {
+  ctx.lastMode = mode;
+  const { host } = ctx;
+  if (mode !== 'bookmarks') { host.reorgSheet.hidden = true; host.proposalBar.hidden = true; restoreStatusFooter(ctx); }
+  else {
+    if (!ctx.sheet.open && !ctx.proposal) refreshHierarchyDefaults(ctx);
+    renderReorgSheet(host.reorgSheet, ctx.sheet, sheetCb);
+    renderProposalBar(host.proposalBar, ctx.sheet, ctx.proposal, sheetCb);
+    if (!host.proposalBar.hidden && !isDownloadingFooter(host.statusFooter)) { host.statusFooter.hidden = true; ctx.hidStatusFooter = true; }
+    else restoreStatusFooter(ctx);
+  }
+  host.onUpdateOffsets();
+}
+
 /** Creates the Side Panel Wave 5 controller managing Reorganize sheet, proposal bar, and toolbar state. */
 export function createWave5Controller(host: Wave5Host, options?: Wave5WiringCallbacks): Wave5Controller {
   host.bookmarksViewState.viewMode = readViewMode();
   const callbacks: Wave5WiringCallbacks = {
     onPromoteSplit: options?.onPromoteSplit ?? host.onPromoteSplit,
     onDismissSplit: options?.onDismissSplit ?? host.onDismissSplit,
+    onInterceptReorg: options?.onInterceptReorg ?? host.onInterceptReorg,
   };
   const ctx: Wave5Ctx = {
     host, callbacks, proposal: null, lastMode: host.isBookmarksView() ? 'bookmarks' : 'tabs',
@@ -359,24 +425,7 @@ export function createWave5Controller(host: Wave5Host, options?: Wave5WiringCall
   };
   const splitCb = buildSplitCallbacks(ctx);
   const sheetCb = buildSheetCallbacks(ctx, splitCb);
-
-  const restoreStatusFooter = (): void => {
-    if (!ctx.hidStatusFooter) return;
-    ctx.hidStatusFooter = false;
-    if (host.statusFooter.dataset.phase && host.statusFooter.dataset.phase !== 'idle') host.statusFooter.hidden = false;
-  };
-  const syncVisibility = (mode: 'tabs' | 'bookmarks' | 'settings'): void => {
-    ctx.lastMode = mode;
-    if (mode !== 'bookmarks') { host.reorgSheet.hidden = true; host.proposalBar.hidden = true; restoreStatusFooter(); }
-    else {
-      if (!ctx.sheet.open && !ctx.proposal) refreshHierarchyDefaults(ctx);
-      renderReorgSheet(host.reorgSheet, ctx.sheet, sheetCb);
-      renderProposalBar(host.proposalBar, ctx.sheet, ctx.proposal, sheetCb);
-      if (!host.proposalBar.hidden) { host.statusFooter.hidden = true; ctx.hidStatusFooter = true; }
-      else restoreStatusFooter();
-    }
-    host.onUpdateOffsets();
-  };
+  const syncVisibility = (mode: 'tabs' | 'bookmarks' | 'settings'): void => syncWave5Visibility(ctx, sheetCb, mode);
   ctx.renderChrome = () => {
     host.btnReorg.setAttribute('aria-expanded', String(ctx.sheet.open));
     syncVisibility(host.isBookmarksView() ? 'bookmarks' : ctx.lastMode === 'bookmarks' ? 'tabs' : ctx.lastMode);

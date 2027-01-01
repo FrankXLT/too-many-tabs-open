@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#FFFFFF">
-<meta name="description" content="Read the Docs for TMTO - Tab Manager (v0.7.0): setup, 9 default categories, Live Tabs and Mobile Sync, four-section Bookmarks and Guided Reorganize, routing design, and Chrome MV3 privacy.">
+<meta name="description" content="Read the Docs for TMTO - Tab Manager (v0.8.0): setup, 9 default categories, Live Tabs and Mobile Sync, four-section Bookmarks and Guided Reorganize, routing design, and Chrome MV3 privacy.">
 <title>Too Many Tabs Open &middot; Read the Docs</title>
 <link rel="canonical" href="https://projects.oaworkbench.org/too-many-tabs-open/docs/">
 <meta property="og:type" content="article">
@@ -212,11 +212,11 @@
       </div>
     </noscript>
     <header class="docs-hero">
-      <p class="section-kicker">Guide &middot; TMTO - Tab Manager &middot; v0.7.0</p>
+      <p class="section-kicker">Guide &middot; TMTO - Tab Manager &middot; v0.8.0</p>
       <h1 class="section-title">Read the Docs</h1>
       <p class="section-lead">Complete user and design documentation for <strong>TMTO - Tab Manager</strong>: Chrome Manifest V3 installation, nine default categories, virtual Live Tabs, on-demand Mobile Sync, four-section Bookmarks, Guided Reorganize, and minimal permissions.</p>
       <div class="docs-meta-line">
-        <span class="docs-chip">v0.7.0</span>
+        <span class="docs-chip">v0.8.0</span>
         <span class="docs-chip">4 chapters</span>
         <span class="docs-chip">Chrome MV3</span>
         <span class="docs-chip">MIT</span>
@@ -242,17 +242,17 @@
       </div>
     </section>
 
-    <section id="install-setup" class="doc-chapter" tabindex="-1" data-keywords="install setup release zip wxt build pin tmto tab manager side panel docking alt shift g 9 categories subgroup size min 3 soft max 12 gemini-4-helium settings">
+    <section id="install-setup" class="doc-chapter" tabindex="-1" data-keywords="install setup release zip wxt build pin tmto tab manager side panel docking alt shift g 9 categories subgroup size min 3 soft max 12 ai engine auto built-in chrome ai offline languagemodel gemini nano gemini-4-helium download local ai cancel settings">
       <header class="docs-chapter-header">
         <span class="docs-chapter-kicker">01 &middot; Setup</span>
         <h2 class="docs-chapter-title">Install &amp; Setup</h2>
-        <p class="docs-chapter-summary">Load the Chrome MV3 release zip or local WXT build, dock the Side Panel, and configure categories, Subgroup size bounds, and optional Gemini 4.</p>
+        <p class="docs-chapter-summary">Load the Chrome MV3 release zip or local WXT build, dock the Side Panel, and configure categories, Subgroup size bounds, and the 4-mode AI Engine.</p>
       </header>
       <div class="docs-subgrid">
         <article class="docs-mini-card">
           <span class="docs-badge">Option 1</span>
           <h3>Prebuilt Release Zip</h3>
-          <p>Download <code>too-many-tabs-open-0.7.0-chrome.zip</code> from <a href="https://github.com/FrankXLT/too-many-tabs-open/releases/latest" rel="noopener noreferrer">GitHub Releases</a>, unzip to a permanent folder, open <code>chrome://extensions</code>, enable <strong>Developer mode</strong>, and choose <strong>Load unpacked</strong>.</p>
+          <p>Download <code>too-many-tabs-open-0.8.0-chrome.zip</code> from <a href="https://github.com/FrankXLT/too-many-tabs-open/releases/latest" rel="noopener noreferrer">GitHub Releases</a>, unzip to a permanent folder, open <code>chrome://extensions</code>, enable <strong>Developer mode</strong>, and choose <strong>Load unpacked</strong>.</p>
         </article>
         <article class="docs-mini-card">
           <span class="docs-badge">Option 2</span>
@@ -283,10 +283,12 @@
         </table>
       </div>
       <div class="docs-prose">
-        <h3>Subgroup Size &amp; Optional Gemini 4</h3>
+        <h3>Subgroup Size &amp; 4-Mode AI Engine</h3>
         <ul>
           <li><strong>Subgroup size:</strong> Defaults to <strong>Min</strong> <code>3</code> (range <code>3&ndash;8</code>) and <strong>Soft max</strong> <code>12</code> (<code>8/10/12/15/20</code>). Hierarchy depth stays <code>1&ndash;2</code> for Live Tabs and <code>1&ndash;3</code> (default <code>2</code>) for Bookmarks.</li>
-          <li><strong>Optional Gemini 4 key:</strong> Paste a Google AI Studio key in Settings and click <strong>Verify</strong> to enable single-call <code>gemini-4-helium</code> clustering when triggered. Chrome&rsquo;s built-in local <code>LanguageModel</code> is planned only and is not active in <code>0.7.0</code>.</li>
+          <li><strong>Active Offline Built-in AI (<code>LanguageModel</code>):</strong> Chrome&rsquo;s local <code>LanguageModel</code> (Gemini Nano) runs directly inside the Side Panel&mdash;with no Google Account sign-in, no API key, and no network traffic after Chrome&rsquo;s one-time on-device model download.</li>
+          <li><strong>4-Mode <code>AI Engine</code> Setting:</strong> Pick <strong>Auto</strong> (default: runs Built-in Chrome AI first for up to <code>40</code> unresolved items, routing <code>&gt; 40</code> items or failover to single-call <code>gemini-4-helium</code> if a verified key is saved), <strong>Built-in Chrome AI (Offline)</strong>, <strong>Gemini API Key (Cloud)</strong> (paste a Google AI Studio key in Settings and click <strong>Verify</strong>), or <strong>Off (Local Rules Only)</strong>.</li>
+          <li><strong>Download Local AI &amp; Footer Progress:</strong> When Chrome&rsquo;s on-device model is downloadable, click <strong>Download Local AI</strong> to start the one-time setup. A live <code>0&ndash;100%</code> progress bar appears in the Side Panel footer with an inline <strong>Cancel</strong> button.</li>
         </ul>
       </div>
       <div id="settings-gallery" class="tmto-shot-grid" aria-label="Settings view in dark and light themes">
@@ -368,7 +370,7 @@
       </div>
     </section>
 
-    <section id="design-privacy" class="doc-chapter" tabindex="-1" data-keywords="design privacy virtual tree zombie chips 4-tier routing dwell 1500 ms search epoch co-dwell bond chrome sync quotas 7 permissions tabs tabGroups storage sidePanel bookmarks alarms favicon generativelanguage never requests">
+    <section id="design-privacy" class="doc-chapter" tabindex="-1" data-keywords="design privacy virtual tree zombie chips 4-tier routing dwell 1500 ms search epoch co-dwell bond chrome sync quotas 7 permissions tabs tabGroups storage sidePanel bookmarks alarms favicon generativelanguage languagemodel gemini nano built-in ai offline ailanduagemodelorigintrial never requests">
       <header class="docs-chapter-header">
         <span class="docs-chapter-kicker">04 &middot; Design &amp; Privacy</span>
         <h2 class="docs-chapter-title">Design &amp; Privacy</h2>
@@ -398,7 +400,7 @@
         <li>
           <span class="tmto-routing-tier">Tier 4</span>
           <span class="tmto-routing-title">Broad Host Rule &amp; Fallback</span>
-          <p class="tmto-routing-desc">Standalone tabs match the <code>350</code>-rule cache before invoking single-call <code>gemini-4-helium</code> or local fallback heuristics.</p>
+          <p class="tmto-routing-desc">Standalone tabs match the <code>350</code>-rule cache before routing through the active <strong>AI Engine</strong> (offline <code>LanguageModel</code> / Gemini Nano up to <code>40</code> items and/or single-call <code>gemini-4-helium</code>) or local fallback heuristics.</p>
         </li>
       </ol>
       <div class="docs-prose">
@@ -412,7 +414,7 @@
           </thead>
           <tbody>
             <tr><td><code>chrome.storage.sync</code></td><td>Taxonomy, 3-shard <code>350</code>-rule cache, folder colors, device snapshots (<code>tmto:sync:dev:&lt;deviceId&gt;:cN</code>).</td><td><code>8,192 B</code> per-item (<code>7,600 B</code> safe chunk), <code>102,400 B</code> total, <code>0.5 min</code> alarm debounce, <code>80</code> tabs/device.</td></tr>
-            <tr><td><code>chrome.storage.local</code></td><td>Device ID, local Gemini key, correction ledger, Multi-Topic Sites (<code>64</code> max), window fingerprints.</td><td>Local only; API keys and live IDs are stripped before sync writes and secrets are scrubbed from URLs.</td></tr>
+            <tr><td><code>chrome.storage.local</code></td><td>Device ID, <strong>AI Engine</strong> mode, local Gemini key, correction ledger, Multi-Topic Sites (<code>64</code> max), window fingerprints.</td><td>Local only; API keys and live IDs are stripped before sync writes and secrets are scrubbed from URLs.</td></tr>
             <tr><td><code>chrome.storage.session</code></td><td>Virtual tree, 5-step Undo stack, <code>30 s</code> mutation lock, activity log (<code>60</code> max), dwell state.</td><td>Cleared on browser close; never synced externally.</td></tr>
           </tbody>
         </table>
@@ -438,8 +440,9 @@
       </div>
       <div class="docs-prose">
         <ul>
-          <li><strong>Single-origin host grant:</strong> Only <code>https://generativelanguage.googleapis.com/*</code> is declared, and it is contacted only when you verify a Gemini key or trigger an AI pass.</li>
-          <li><strong>Never Requests:</strong> Zero <code>&lt;all_urls&gt;</code> broad host access, zero <code>history</code> permission, zero injected content scripts, and zero external OAuth or third-party sync accounts.</li>
+          <li><strong>Exact 7 permissions + 1 host permission:</strong> Running Chrome&rsquo;s built-in <code>LanguageModel</code> (Gemini Nano) directly in the Side Panel adds zero new MV3 permissions and zero <code>aiLanguageModelOriginTrial</code> declaration.</li>
+          <li><strong>Single-origin host grant &amp; offline boundary:</strong> Only <code>https://generativelanguage.googleapis.com/*</code> is declared, contacted solely when verifying a Gemini key or running a cloud pass. Offline <strong>Built-in Chrome AI</strong> needs no Google Account sign-in, no API key, and no network after Chrome&rsquo;s one-time download.</li>
+          <li><strong>Never Requests:</strong> Zero <code>aiLanguageModelOriginTrial</code>, zero <code>&lt;all_urls&gt;</code> broad host access, zero <code>history</code> permission, zero injected content scripts, and zero external OAuth or third-party sync accounts.</li>
           <li><strong>Source &amp; Engineering Docs:</strong> Review <a href="https://github.com/FrankXLT/too-many-tabs-open/blob/main/README.md" rel="noopener noreferrer">README.md</a>, <a href="https://github.com/FrankXLT/too-many-tabs-open/blob/main/docs/ARCHITECTURE.md" rel="noopener noreferrer">ARCHITECTURE.md</a>, <a href="https://github.com/FrankXLT/too-many-tabs-open/blob/main/docs/WORKFLOWS.md" rel="noopener noreferrer">WORKFLOWS.md</a>, <a href="https://github.com/FrankXLT/too-many-tabs-open/blob/main/CONTRIBUTING.md" rel="noopener noreferrer">CONTRIBUTING.md</a>, <a href="https://github.com/FrankXLT/too-many-tabs-open/blob/main/CHANGELOG.md" rel="noopener noreferrer">CHANGELOG.md</a>, and <a href="../llms.txt">llms.txt</a>.</li>
         </ul>
       </div>
@@ -462,7 +465,7 @@
 </dialog>
 <footer class="oaw-site-footer">
   <div class="oaw-footer-inner">
-    <span>Too Many Tabs Open &middot; v0.7.0 &middot; MIT Open Source</span>
+    <span>Too Many Tabs Open &middot; v0.8.0 &middot; MIT Open Source</span>
     <nav class="oaw-footer-links" aria-label="Footer navigation">
       <a href="../">Overview</a>
       <a href="./" aria-current="page">Read the Docs</a>

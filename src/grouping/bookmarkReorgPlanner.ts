@@ -2,7 +2,7 @@
  * Non-destructive dry-run bookmark reorganization planner and tweak loop.
  * Strictly read-only: never mutates Chrome bookmarks anywhere in this module.
  */
-import { DEFAULT_GEMINI_MODEL } from '../config/constants';
+import { BUILT_IN_AI_ACTIVITY_LABEL, DEFAULT_GEMINI_MODEL, GROUP_TITLE_MAX_LEN } from '../config/constants';
 import type {
   BookmarkReorgMode, BookmarkReorgScopeOptions, CategoryEntry, CategorySplitSuggestion,
   ChromeBookmarkRoot, ChromeBookmarkTreeItem, DepthLevel, DomainRule, ReorgProgressPhase,
@@ -10,34 +10,50 @@ import type {
   SubcategoryPersistenceEntry, TaxonomyEnvelope,
 } from '../models/types';
 import type { RetainedToolbarItem } from '../models/wave5Types';
+import type { AiEngineSource, PreparedBookmarkItem, Wave8PrecomputedBookmarkFolder } from '../models/wave8Types';
 import { filterCachedModels, isUsableGeminiTextModel, redactSecret, requestGeminiRawJson } from '../ai/geminiAdapter';
 import { type ReorgCandidateBookmark, buildReorgJsonSchema, buildReorgPromptText, buildReorgSystemInstruction, buildTweakPromptText, detectDuplicateBookmarks, matchLocalBookmarkCategory, redactBookmarkForPrompt, validateAndMaterializeFolders } from '../ai/bookmarkReorgSchema';
+import { truncateAtWordBoundary } from '../ai/promptBuilder';
 import { isExcludedTmtoFolderTitle, listChromeBookmarkRootsExcludingSaved } from '../bookmarks/bookmarkTree';
 import { buildFolderColorKey } from '../bookmarks/unifiedBookmarkTree';
 import { listDomainRules, normalizeRuleDomain } from '../storage/domainRuleStore';
-import { generateUuid, getModelCache, getSecrets, getTaxonomy } from '../storage/localStore';
+import { generateUuid, getModelCache, getPreferences, getSecrets, getTaxonomy } from '../storage/localStore';
 import { updateActiveRunPhase } from '../storage/activityLog';
 import { filterCategoriesByScope, resolveCategoryKeyAlias } from '../storage/taxonomyMigration';
 import * as wave7Store from '../storage/wave7Store';
+import { extractUrlSignals, redactUrl, scrubSecretsFromText } from '../utils/urlUtils';
 import { evaluateCategorySplits, type SplitCategoryCandidate, type SplitSliceCandidate } from './categorySplitAdvisor';
-import { clampMaxDepth, inferSubgroupLens, normalizeSubgroupBounds } from './hierarchyPolicy';
+import { clampMaxDepth, inferSubgroupLens, isJunkSubgroupLabel, normalizeSubgroupBounds } from './hierarchyPolicy';
 import { buildToolbarLeafMeta, computeToolbarBarMeta, partitionToolbarRootItems } from './toolbarRootRetention';
 import {
   LOOSE_FOLDER_RE, applySoftMaxReorgPressure, buildLocalReorgFolders, clusterItemsByLabel,
   collectProposalLeaves, computeToolbarState, extractDepth3Label, extractPurposeCue,
-  extractSubcategoryLabel, normLabel, pathsEqual,
+  extractSubcategoryLabel, makeProposalFolder, normLabel, pathsEqual,
 } from './bookmarkReorgClustering';
 
-export {
-  applySoftMaxReorgPressure, buildLocalReorgFolders, clusterItemsByLabel,
-  extractDepth3Label, extractPurposeCue, extractSubcategoryLabel,
-};
+export { applySoftMaxReorgPressure, buildLocalReorgFolders, clusterItemsByLabel, extractDepth3Label, extractPurposeCue, extractSubcategoryLabel };
 
 const RENAME_RE = /^\s*rename\s+(?:folder\s+)?["']?([^"']+?)["']?\s+to\s+["']?([^"']+?)["']?\s*$/i;
 const ROOT_SPECS: ReadonlyArray<readonly ['bookmarks-bar' | 'mobile' | 'other', string, string]> = [['bookmarks-bar', 'bookmarks bar', '1'], ['mobile', 'mobile bookmarks', '3'], ['other', 'other bookmarks', '2']];
 
 /** Options controlling a non-destructive bookmark reorganization dry-run preview. */
-export interface PreviewReorgOptions { mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance?: string; onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch; protectedFolderKeys?: string[] | ReadonlySet<string>; }
+export interface PreviewReorgOptions {
+  mode: BookmarkReorgMode; scope: BookmarkReorgScopeOptions; guidance?: string;
+  onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch;
+  protectedFolderKeys?: string[] | ReadonlySet<string>;
+  skipCloud?: boolean; precomputedFolders?: Wave8PrecomputedBookmarkFolder[];
+  engineSource?: AiEngineSource; notice?: string;
+}
+
+/** Options controlling a bookmark reorganization proposal tweak. */
+export type TweakReorgOptions = Omit<PreviewReorgOptions, 'mode' | 'scope' | 'guidance'>;
+
+/** Read-only AI batch payload prepared for Chrome Built-in AI (`LanguageModel`). */
+export interface PreparedBookmarkReorgBatch {
+  scopeKey: string; mode: BookmarkReorgMode; maxDepth: DepthLevel;
+  items: PreparedBookmarkItem[]; categories: Array<{ key: string; label: string }>;
+  hasGeminiKey: boolean; totalCandidates: number; duplicateCount: number;
+}
 
 type ProtectedKeysStore = { getProtectedFolderKeys?: () => Promise<readonly string[]>; getWave7State: () => Promise<{ protectedFolderKeys?: readonly string[] }> };
 const toProtectedKeySet = (raw?: Iterable<string>): ReadonlySet<string> => new Set(Array.from(raw ?? [], (k) => (typeof k === 'string' ? k.trim() : '')).filter(Boolean));
@@ -286,7 +302,91 @@ async function requestAiFolders(
   } finally { active = false; }
 }
 
-/** Runs a non-destructive dry-run bookmark reorganization preview using Gemini when configured, else local rules. */
+const buildScopeKey = (mode: BookmarkReorgMode, s: BookmarkReorgScopeOptions, maxDepth: DepthLevel): string =>
+  `reorg:${mode}:bar=${+s.includeBookmarksBar}:mob=${+s.includeMobile}:drain=${+s.drainLoose}:dedupe=${+s.mergeDuplicates}:purpose=${+s.purposeSubfolders}:rename=${+s.renameExisting}:depth=${maxDepth}`;
+
+function toPreparedBookmarkItem(item: ReorgCandidateBookmark): PreparedBookmarkItem {
+  const redacted = redactBookmarkForPrompt(item);
+  const { sanitizedUrl } = redactUrl(item.url);
+  const signals = extractUrlSignals(sanitizedUrl);
+  const proto = sanitizedUrl.startsWith('http://') ? 'http:' : 'https:';
+  const safeUrl = signals.subdomainHost ? `${proto}//${signals.subdomainHost}${signals.pathStem === '/' ? '' : signals.pathStem}` : scrubSecretsFromText(sanitizedUrl);
+  return { bookmarkId: item.bookmarkId, title: redacted.title, domain: redacted.host || signals.registrableDomain, url: safeUrl, parentPath: redacted.folder };
+}
+
+/** Strictly read-only bookmark batch preparation for Chrome Built-in AI (`LanguageModel`). */
+export async function prepareBookmarkReorgAiBatch(options: PreviewReorgOptions): Promise<PreparedBookmarkReorgBatch> {
+  const effectiveScope = scopeForMode(options.mode, options.scope);
+  const maxDepth = clampMaxDepth(effectiveScope.maxDepth, 'bookmarks');
+  const protectedKeys = await loadProtectedFolderKeys(options.protectedFolderKeys);
+  const [roots, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), getTaxonomy(), readGeminiCreds()]);
+  const enabledCats = filterCategoriesByScope(taxonomy.categories, 'bookmarks');
+  const { candidates } = collectCandidatesFromRoots(roots, effectiveScope, protectedKeys);
+  const { keepers, duplicateIds } = effectiveScope.mergeDuplicates ? detectDuplicateBookmarks(candidates) : { keepers: candidates, duplicateIds: [] };
+  return {
+    scopeKey: buildScopeKey(options.mode, effectiveScope, maxDepth), mode: options.mode, maxDepth, items: keepers.map(toPreparedBookmarkItem),
+    categories: enabledCats.map((c) => ({ key: resolveCategoryKeyAlias(c.categoryKey), label: c.label })),
+    hasGeminiKey: Boolean(creds.apiKey), totalCandidates: candidates.length, duplicateCount: duplicateIds.length,
+  };
+}
+
+const toProposalLeaf = (item: ReorgCandidateBookmark, categoryKey: string | null, folderPath: readonly string[]): ReorgProposalBookmark => ({
+  kind: 'bookmark', bookmarkId: item.bookmarkId, title: item.title, url: item.url, categoryKey,
+  toolbarPromoted: item.sourceRoot === 'bookmarks-bar', sourceRoot: item.sourceRoot,
+  action: item.inNamedFolder && pathsEqual(item.folderPath, folderPath) ? 'keep' : 'move',
+  ...(item.originToolbarRoot === true ? { originToolbarRoot: true, ...(item.rootIndex !== undefined ? { rootIndex: item.rootIndex } : {}),
+    ...(item.lastFolderIndex !== undefined ? { lastFolderIndex: item.lastFolderIndex } : {}), ...(item.hasFollowingFolder !== undefined ? { hasFollowingFolder: item.hasFollowingFolder } : {}),
+    ...(item.isAfterLastFolder !== undefined ? { isAfterLastFolder: item.isAfterLastFolder } : {}) } : {}),
+});
+
+function materializePrecomputedFolders(
+  precomputed: readonly Wave8PrecomputedBookmarkFolder[], keepersById: ReadonlyMap<string, ReorgCandidateBookmark>,
+  mode: BookmarkReorgMode, scope: BookmarkReorgScopeOptions, cats: readonly CategoryEntry[], rules: readonly DomainRule[],
+  existingTitles: readonly string[], bounds: { maxDepth: DepthLevel; minSubgroupItems: number; softMaxSubgroupItems: number },
+): ReorgProposalFolder[] {
+  const catLookup = new Map<string, string>();
+  for (const c of cats) {
+    const canon = resolveCategoryKeyAlias(c.categoryKey);
+    catLookup.set(normLabel(c.categoryKey), canon); catLookup.set(normLabel(canon), canon);
+    if (c.label.trim()) catLookup.set(normLabel(c.label), canon);
+  }
+  const existingByLower = new Map<string, string>();
+  for (const t of existingTitles) { const clean = t.trim(); if (clean && !existingByLower.has(normLabel(clean))) existingByLower.set(normLabel(clean), clean); }
+  const seenIds = new Set<string>();
+  const buckets = new Map<string, { title: string; categoryKey: string | null; action: 'keep' | 'create'; items: ReorgCandidateBookmark[] }>();
+  for (const entry of precomputed) {
+    if (!entry || typeof entry !== 'object') continue;
+    const trimmed = truncateAtWordBoundary(scrubSecretsFromText(typeof entry.folderName === 'string' ? entry.folderName : ''), GROUP_TITLE_MAX_LEN);
+    if (!trimmed || isJunkSubgroupLabel(trimmed)) continue;
+    const rawCat = typeof entry.categoryKey === 'string' ? normLabel(resolveCategoryKeyAlias(entry.categoryKey)) : '';
+    const categoryKey = (rawCat && catLookup.get(rawCat)) || catLookup.get(normLabel(trimmed)) || null;
+    const items = (Array.isArray(entry.bookmarkIds) ? entry.bookmarkIds : []).flatMap((id) => {
+      if (typeof id !== 'string' || seenIds.has(id)) return [];
+      const cand = keepersById.get(id);
+      if (!cand) return [];
+      seenIds.add(id); return [cand];
+    });
+    if (items.length === 0) continue;
+    const key = normLabel(trimmed); const existingTitle = existingByLower.get(key);
+    const title = existingTitle ? truncateAtWordBoundary(existingTitle, GROUP_TITLE_MAX_LEN) : trimmed;
+    const prev = buckets.get(key);
+    if (prev) { prev.items.push(...items); if (!prev.categoryKey && categoryKey) prev.categoryKey = categoryKey; }
+    else buckets.set(key, { title, categoryKey, action: existingTitle ? 'keep' : 'create', items });
+  }
+  const rootFolders = Array.from(buckets.values(), (b) => makeProposalFolder(b.title, b.categoryKey, b.action, b.items.map((it) => toProposalLeaf(it, b.categoryKey, [b.title]))));
+  const omitted = Array.from(keepersById.values()).filter((k) => !seenIds.has(k.bookmarkId));
+  if (omitted.length > 0) {
+    const byTitle = new Map(rootFolders.map((f, idx) => [normLabel(f.title), idx]));
+    for (const fb of buildLocalReorgFolders(omitted, mode, scope, cats, rules, bounds)) {
+      const idx = byTitle.get(normLabel(fb.title));
+      if (idx === undefined) { byTitle.set(normLabel(fb.title), rootFolders.length); rootFolders.push(fb); }
+      else { const cur = rootFolders[idx]!; rootFolders[idx] = makeProposalFolder(cur.title, cur.categoryKey ?? fb.categoryKey, cur.action === 'keep' || fb.action === 'keep' ? 'keep' : cur.action, [...cur.children, ...fb.children], cur.isPurposeSubfolder, cur.originalTitle); }
+    }
+  }
+  return applySoftMaxReorgPressure(rootFolders, { mode, scope, ...bounds, keepersById, existingTitles: new Set(existingTitles) });
+}
+
+/** Runs a non-destructive dry-run bookmark reorganization preview using Gemini, precomputed Built-in AI folders, or local rules. */
 export async function previewBookmarkReorganization(options: PreviewReorgOptions): Promise<ReorgProposal> {
   const startedAt = Date.now(); const guidance = (options.guidance ?? '').trim(); const effectiveScope = scopeForMode(options.mode, options.scope);
   const maxDepth = clampMaxDepth(effectiveScope.maxDepth, 'bookmarks');
@@ -296,14 +396,20 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
   await emitPhase('local_rules', options.onPhase, 'Scanning bookmarks and local rules...');
   try {
     const protectedKeys = await loadProtectedFolderKeys(options.protectedFolderKeys);
-    const [roots, excludedCount, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), countExcludedNonHttpBookmarks(protectedKeys), getTaxonomy(), readGeminiCreds()]);
+    const [roots, excludedCount, taxonomy, creds, prefs] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), countExcludedNonHttpBookmarks(protectedKeys), getTaxonomy(), readGeminiCreds(), getPreferences()]);
     apiKey = creds.apiKey;
     const rules = await listDomainRules(taxonomy); const enabledCats = filterCategoriesByScope(taxonomy.categories, 'bookmarks');
     const { candidates, existingFolderTitles } = collectCandidatesFromRoots(roots, effectiveScope, protectedKeys);
     const { keepers, duplicateIds } = effectiveScope.mergeDuplicates ? detectDuplicateBookmarks(candidates) : { keepers: candidates, duplicateIds: [] };
     const keepersById = new Map(keepers.map((k) => [k.bookmarkId, k]));
     let engine: 'ai' | 'local' = 'local'; let modelId = 'local-rules'; let fallbackReason: string | undefined; let rootFolders: ReorgProposalFolder[];
-    if (creds.apiKey && keepers.length > 0) {
+    const hasPrecomputed = Array.isArray(options.precomputedFolders) && options.precomputedFolders.length > 0 && (options.engineSource === 'builtin' || options.engineSource === 'cloud');
+    const blockCloud = Boolean(options.skipCloud) || prefs.aiEngineMode === 'builtin' || prefs.aiEngineMode === 'off' || (options.engineSource !== undefined && options.engineSource !== 'cloud');
+    if (hasPrecomputed && options.precomputedFolders && keepers.length > 0) {
+      rootFolders = materializePrecomputedFolders(options.precomputedFolders, keepersById, options.mode, effectiveScope, enabledCats, rules, existingFolderTitles, bounds);
+      engine = 'ai'; modelId = options.engineSource === 'builtin' ? 'chrome-local-ai' : creds.modelId;
+      fallbackReason = options.notice;
+    } else if (!blockCloud && creds.apiKey && keepers.length > 0) {
       try {
         const ai = await requestAiFolders(creds.apiKey, creds.modelId, options.mode, effectiveScope, enabledCats, rules, keepersById, existingFolderTitles, options.fetchImpl, options.onPhase, (items) => buildReorgPromptText(items, options.mode, effectiveScope, guidance, existingFolderTitles), bounds, () => active);
         rootFolders = ai.rootFolders; engine = 'ai'; modelId = ai.modelId;
@@ -311,17 +417,18 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
         fallbackReason = redactSecret(error instanceof Error ? error.message : 'Gemini request failed.', creds.apiKey) || 'Gemini request failed.';
         rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, bounds);
       }
-    } else rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, bounds);
+    } else {
+      rootFolders = buildLocalReorgFolders(keepers, options.mode, effectiveScope, enabledCats, rules, bounds);
+    }
     active = false;
     const retainEnabled = Boolean(effectiveScope.includeBookmarksBar) && effectiveScope.retainToolbarQuickLaunch !== false;
     let retainedToolbarItems: RetainedToolbarItem[] | undefined;
     if (retainEnabled) {
       const partitioned = partitionToolbarRootItems(rootFolders, keepersById);
-      rootFolders = partitioned.rootFolders;
-      retainedToolbarItems = partitioned.retainedToolbarItems;
+      rootFolders = partitioned.rootFolders; retainedToolbarItems = partitioned.retainedToolbarItems;
     }
     const splitSuggestions = await computeBookmarkSplitSuggestions(rootFolders, taxonomy, existingFolderTitles);
-    await emitPhase('proposed', options.onPhase, 'Dry-run proposal ready.');
+    await emitPhase('proposed', options.onPhase, options.engineSource === 'builtin' && engine === 'ai' ? BUILT_IN_AI_ACTIVITY_LABEL : 'Dry-run proposal ready.');
     return {
       proposalId: generateUuid(), mode: options.mode, scope: effectiveScope, guidance, engine, modelId, tweaked: false,
       stats: computeReorgStats(rootFolders, keepersById, duplicateIds.length, retainedToolbarItems?.length),
@@ -336,28 +443,28 @@ export async function previewBookmarkReorganization(options: PreviewReorgOptions
   }
 }
 
-/** Refines an existing dry-run proposal via Gemini or deterministic local rename/flatten commands. */
-export async function tweakBookmarkReorganization(
-  proposal: ReorgProposal, instruction: string, options?: { onPhase?: (phase: ReorgProgressPhase) => void; fetchImpl?: typeof fetch; protectedFolderKeys?: string[] | ReadonlySet<string> },
-): Promise<ReorgProposal> {
+/** Refines an existing dry-run proposal via Gemini, precomputed Built-in AI folders, or deterministic local commands. */
+export async function tweakBookmarkReorganization(proposal: ReorgProposal, instruction: string, options?: TweakReorgOptions): Promise<ReorgProposal> {
   const startedAt = Date.now(); const clean = instruction.trim(); const effectiveScope = scopeForMode(proposal.mode, proposal.scope);
   const maxDepth = clampMaxDepth(effectiveScope.maxDepth ?? proposal.maxDepth, 'bookmarks');
-  const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(
-    effectiveScope.minSubgroupItems ?? proposal.minSubgroupItems,
-    effectiveScope.softMaxSubgroupItems ?? proposal.softMaxSubgroupItems,
-  );
+  const { minSubgroupItems, softMaxSubgroupItems } = normalizeSubgroupBounds(effectiveScope.minSubgroupItems ?? proposal.minSubgroupItems, effectiveScope.softMaxSubgroupItems ?? proposal.softMaxSubgroupItems);
   const bounds = { maxDepth, minSubgroupItems, softMaxSubgroupItems };
   let active = true; let apiKey = '';
   await emitPhase('local_rules', options?.onPhase, 'Preparing proposal tweak...');
   try {
-    const [roots, protectedKeys, taxonomy, creds] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), loadProtectedFolderKeys(options?.protectedFolderKeys), getTaxonomy(), readGeminiCreds()]);
+    const [roots, protectedKeys, taxonomy, creds, prefs] = await Promise.all([listChromeBookmarkRootsExcludingSaved(), loadProtectedFolderKeys(options?.protectedFolderKeys), getTaxonomy(), readGeminiCreds(), getPreferences()]);
     apiKey = creds.apiKey;
     const rules = await listDomainRules(taxonomy); const enabledCats = filterCategoriesByScope(taxonomy.categories, 'bookmarks');
     const { keepersById, existingTitles } = collectProposalCandidates(proposal, roots, protectedKeys);
     const nextGuidance = clean ? (proposal.guidance ? `${proposal.guidance}\n${clean}` : clean) : proposal.guidance;
     let finalFolders = proposal.rootFolders; let phase: ReorgProgressPhase = 'error'; let phaseMsg = ''; let patch: Partial<ReorgProposal>;
-
-    if (creds.apiKey && keepersById.size > 0 && clean.length > 0) {
+    const hasPrecomputed = Boolean(options && Array.isArray(options.precomputedFolders) && options.precomputedFolders.length > 0 && (options.engineSource === 'builtin' || options.engineSource === 'cloud'));
+    const blockCloud = Boolean(options?.skipCloud) || prefs.aiEngineMode === 'builtin' || prefs.aiEngineMode === 'off' || (options?.engineSource !== undefined && options.engineSource !== 'cloud');
+    if (hasPrecomputed && options?.precomputedFolders && keepersById.size > 0) {
+      finalFolders = materializePrecomputedFolders(options.precomputedFolders, keepersById, proposal.mode, effectiveScope, enabledCats, rules, existingTitles, bounds);
+      phase = 'tweaked'; phaseMsg = options.engineSource === 'builtin' ? BUILT_IN_AI_ACTIVITY_LABEL : 'Proposal updated.';
+      patch = { guidance: nextGuidance, engine: 'ai', modelId: options.engineSource === 'builtin' ? 'chrome-local-ai' : creds.modelId, tweaked: true, ...(options.notice ? { fallbackReason: options.notice } : {}) };
+    } else if (!blockCloud && creds.apiKey && keepersById.size > 0 && clean.length > 0) {
       try {
         const ai = await requestAiFolders(creds.apiKey, creds.modelId, proposal.mode, effectiveScope, enabledCats, rules, keepersById, existingTitles, options?.fetchImpl, options?.onPhase, (items) => buildTweakPromptText(proposal.rootFolders, items, proposal.mode, effectiveScope, clean), bounds, () => active);
         finalFolders = ai.rootFolders; phase = 'tweaked'; phaseMsg = 'Proposal updated.';
@@ -375,7 +482,7 @@ export async function tweakBookmarkReorganization(
         finalFolders = local.folders; phase = 'tweaked'; phaseMsg = 'Proposal tweaked locally.';
         patch = { guidance: nextGuidance, engine: 'local', modelId: 'local-rules', tweaked: true };
       } else {
-        const fallbackReason = !clean ? 'Enter a tweak instruction first.' : 'Add a Gemini API key in Settings to tweak proposals.';
+        const fallbackReason = !clean ? 'Enter a tweak instruction first.' : (blockCloud ? 'Could not apply tweak locally.' : 'Add a Gemini API key in Settings to tweak proposals.');
         phase = 'error'; phaseMsg = fallbackReason; patch = { fallbackReason };
       }
     }

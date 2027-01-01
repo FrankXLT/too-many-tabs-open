@@ -23,7 +23,7 @@ User terminology, core workflows (`WF-01` through `WF-06`), drag-and-drop/contex
 
 ### `WF-01` — Metadata-Only Dwell Provenance
 
-1. Focusing an active window tab for `>= 1500 ms` promotes it to a qualified dwell in `chrome.storage.session`; no page DOM or screenshots are captured (`0.7.0` leaves thumbnails inactive).
+1. Focusing an active window tab for `>= 1500 ms` promotes it to a qualified dwell in `chrome.storage.session`; no page DOM or screenshots are captured (`0.8.0` leaves thumbnails inactive).
 2. Link opens inherit opener ancestry, while a new search query rotates a fresh **Search Epoch** so earlier results stay separate.
 3. Back-and-forth switching within a `10 min` TTL creates a co-dwell bond (up to `24` switches per window); unrelated domain pivots sever the bond cleanly.
 4. Mail portals, team chat apps, and OAuth/SSO endpoints are quarantined as neutral launchpads/auth sinks and never bridge children or learn rules.
@@ -32,20 +32,22 @@ User terminology, core workflows (`WF-01` through `WF-06`), drag-and-drop/contex
 
 1. Use the split **Organize** button for categories only, **Organize + Intents** for level-2 subgroups, or the **All Windows** variants.
 2. Tabs route through a 4-tier precedence ladder: session drag locks > scoped compound rules (`r > h > p > t`) > active tethers > broad host rules.
-3. Remaining tabs batch into one redacted `gemini-4-helium` call or fall back locally when offline or unconfigured.
-4. Subgroups follow **Subgroup size** (**Min** `3`, **Soft max** `12` defaults), and oversized categories offer a two-stage split banner below the 12-category cap.
+3. Remaining unresolved tabs follow the configured **AI Engine** mode (`Auto`, `Built-in Chrome AI (Offline)`, `Gemini API Key (Cloud)`, or `Off (Local Rules Only)`): `Auto` runs local-first with Side Panel Built-in Chrome AI for `<= 40` unresolved items (`<= 25`-item per-category batches), escalates to saved `gemini-4-helium` cloud batching for `> 40` items or failover, and falls back to `0 ms` local heuristic clustering.
+4. When `LanguageModel` is `downloadable` and no Gemini API key is configured, a non-blocking `Offline Chrome AI available — Download` toast lets users initiate the download without blocking fallback grouping; runs resolved on-device record `Grouped with Chrome local AI` in **Activity**.
+5. Subgroups follow **Subgroup size** (**Min** `3`, **Soft max** `12` defaults), and oversized categories offer a two-stage split banner below the 12-category cap.
 
 ### `WF-03` — Side Panel Tab Manager
 
 1. Press `Alt+Shift+G` or click the extension icon to open **TMTO - Tab Manager** with its `42 px` header (**Organize**, search, 5-step **Undo**, new tab, Bookmarks toggle, **Settings | Activity**).
 2. Manage live tabs in the virtual two-level tree, drag onto the **Drop into** shelf, use **Move to category**, or hold **500 ms spring-loaded** over collapsed headers to auto-expand.
 3. Use **Sync to Mobile (Chrome Group)** to wrap a group natively, **Mobile ×** (**Ungroup from Chrome & Mobile**) to dissolve it cleanly, and **Chrome-aligned right-click context menus** for row/header actions.
+4. In **Settings**, the **AI Engine** row selects `Auto`, `Built-in Chrome AI (Offline)`, `Gemini API Key (Cloud)`, or `Off (Local Rules Only)` and surfaces on-device model status; while downloading, the bottom status footer displays a `Downloading Chrome local AI · <NN>%` progress bar and **Cancel** button (visible even inside Settings).
 
 ### `WF-04` — Bookmarks View, Guided Reorganize, and Sync
 
 1. View four sections: **Saved & Unloaded**, **Bookmarks Toolbar**, **Other Bookmarks**, and collapsed **Mobile Bookmarks**, with drag reordering, **Folder color**, and **Protect from Reorganize**.
 2. Restore bundles as a `Subgroup`, **Open in** a category, or run `Auto-Sort` (`40`-tab pass cap).
-3. Click **Reorganize** for a dry-run preview with **Kept on Toolbar Root** (`File` / `Keep on bar` flips) and **Accept · Tweak · Reject** gating a rolling 2-backup `TMTO Backups` snapshot and **Undo**.
+3. Click **Reorganize** for offline or cloud clustering according to **AI Engine** (`Auto` vs `builtin` vs `cloud` vs `off`): Built-in Chrome AI runs in the Side Panel over `<= 25` integer-index batches with a `36`-character folder title trim, then returns proposals to the background worker for re-validation before opening the dry-run **Kept on Toolbar Root** (`File` / `Keep on bar` flips) and **Accept · Tweak · Reject** preview gating a rolling 2-backup `TMTO Backups` snapshot and **Undo**.
 4. Startup `0 ms` window rehydration, **Recently Closed Windows** (up to `3`), and **Other Windows and Devices** restore sessions across restarts and synced profiles.
 
 ### `WF-05` — Legacy Toolbar Popup (Replaced)

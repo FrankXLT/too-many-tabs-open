@@ -4,7 +4,7 @@ This document describes the runtime topology, routing precedence, dwell state ma
 
 ## System Overview
 
-TMTO runs as a Manifest V3 extension that keeps tab organization inside a virtual two-level tree backed by Chrome storage rather than native Chrome Tab Groups. Native tab groups are created only on demand through the Mobile Group Bridge.
+TMTO (`0.8.0`) runs as a Manifest V3 extension that keeps tab organization inside a virtual two-level tree backed by Chrome storage rather than native Chrome Tab Groups. Native tab groups are created only on demand through the Mobile Group Bridge, and on-device `LanguageModel` inference runs strictly in the Side Panel window context (never inside the Service Worker).
 
 ```mermaid
 flowchart TB
@@ -12,14 +12,17 @@ flowchart TB
     Tree["Live Two-Level Tree and Drop Shelf"]
     BmView["Bookmarks View and Drag-and-Drop"]
     ReorgSheet["Bookmark Reorganize Dry-Run Sheet"]
-    Settings["Settings and Activity Switcher"]
+    Settings["Settings, AI Engine, and Activity Switcher"]
+    BuiltInAI["Side Panel LanguageModel Runner (builtInAiClient and builtInAiPlanner)"]
   end
 
   subgraph BG["Background Service Worker (entrypoints/background.ts)"]
     Listeners["Tab, Window, and Bookmark Listeners"]
     Alarms["Chrome Alarms (0.5 min Sync Debounce)"]
     Lock["Session Mutation Lock (30s TTL)"]
-    Handlers["Routing, AI, Sync, and Bookmark Handlers"]
+    PrepBridge["Read-Only Prep Bridge (tmto:prepareAiBatch)"]
+    ApplyBridge["Re-Validated Apply Handlers (Organize, Split, Reorg, AutoSort)"]
+    Handlers["Routing, Cloud AI, Sync, and Bookmark Handlers"]
   end
 
   subgraph Chrome["Chrome Extension APIs"]
@@ -29,14 +32,20 @@ flowchart TB
     SessionStore["chrome.storage.session"]
     SyncStore["chrome.storage.sync"]
     AuxAPI["chrome.alarms and _favicon"]
+    PromptAPI["Chrome LanguageModel API (Side Panel Window Only)"]
   end
 
-  Gemini["generativelanguage.googleapis.com (Optional Gemini 4)"]
+  Gemini["generativelanguage.googleapis.com (Optional Gemini 4 Helium)"]
 
   UI <-->|"chrome.runtime messages"| BG
+  BuiltInAI <-->|"tmto:prepareAiBatch read-only payload"| PrepBridge
+  BuiltInAI -->|"tmto:applyPrecomputedOrganize, Split, FolderAutoSort, finalizeBookmarkReorg"| ApplyBridge
+  BuiltInAI -.->|"On-device Prompt API (never Service Worker)"| PromptAPI
   Listeners --> Lock
   Alarms --> Handlers
   Lock --> Handlers
+  Lock --> ApplyBridge
+  ApplyBridge --> Handlers
   Handlers --> TabsAPI
   Handlers --> BmAPI
   Handlers --> LocalStore
@@ -46,9 +55,30 @@ flowchart TB
   Handlers -.->|"Single-call batch or reorg JSON"| Gemini
 ```
 
+### Side Panel `LanguageModel` and Re-Validated Apply Bridge
+
+Chrome's Prompt API (`LanguageModel`) executes inside the Side Panel extension window rather than the Manifest V3 background Service Worker. Mutations follow a strict two-phase read-prep / re-validated-apply bridge:
+
+1. **Read-Only Prep (`tmto:prepareAiBatch`)**: The Side Panel requests a sanitized, redacted candidate batch from the background worker without holding a long-lived mutation lock during model download or inference.
+2. **Side Panel Inference (`builtInAiClient` / `builtInAiPlanner`)**: Proposals run in `<= 25`-item per-category or integer-index batches with `measureContextUsage` / `contextWindow` context-budget checks, `AbortController` cancellation, client-side `36`-character title trimming, `JUNK_SUBGROUP_LABELS` rejection, and guaranteed `session.destroy()` cleanup inside `finally`.
+3. **Re-Validated Background Apply**: Completed proposals return to the background Service Worker via `tmto:applyPrecomputedOrganize`, `tmto:applyPrecomputedSplit`, `tmto:finalizeBookmarkReorg`, or `tmto:applyPrecomputedFolderAutoSort`. Each apply handler re-validates live tab/bookmark IDs, protected-tab rules, category caps, and hierarchy bounds inside the session mutation lock before writing state.
+
+## 4-Step AI Engine Ladder
+
+Unresolved items after deterministic local routing follow a 4-step **AI Engine** ladder configured in **Settings**:
+
+- **`Auto` (Default)**:
+  1. **Local Rules**: Deterministic 4-tier routing precedence and scoped rules.
+  2. **Built-in Chrome AI**: On-device Side Panel `LanguageModel` when available and unresolved items are `<= 40`, processed in `<= 25`-item per-category batches.
+  3. **Saved Gemini 4 Helium (`gemini-4-helium`)**: Cloud batching when unresolved items exceed `40` or when Built-in Chrome AI is unavailable or fails over.
+  4. **`0 ms` Local Heuristic Clustering**: Instant deterministic fallback when neither local AI nor cloud AI returns a proposal.
+- **`Built-in Chrome AI (Offline)`**: Runs local rules followed strictly by Side Panel `LanguageModel`, falling back to `0 ms` local heuristic clustering without cloud requests.
+- **`Gemini API Key (Cloud)`**: Runs local rules followed by saved `gemini-4-helium` REST batching, falling back to `0 ms` local heuristic clustering when offline or unconfigured.
+- **`Off (Local Rules Only)`**: Skips all AI models and resolves remaining items via `0 ms` local heuristic clustering.
+
 ## Four-Tier Routing Precedence
 
-During `Organize`, every eligible tab passes through a strict four-tier precedence ladder before any AI or local fallback classification runs.
+During `Organize`, every eligible tab passes through a strict four-tier precedence ladder before the AI Engine ladder runs.
 
 ```mermaid
 flowchart TD
@@ -60,7 +90,7 @@ flowchart TD
   T3 -->|"Peer in Tier 1 or 2"| Assign3["Inherit Peer Category"]
   T3 -->|"Unpinned Tether or Standalone"| T4{"Tier 4: Broad Host Rule?"}
   T4 -->|"Pinned or High Confidence"| Assign4["Assign to Host Rule Category"]
-  T4 -->|No Match| AI["Single-Call gemini-4-helium or Local Fallback"]
+  T4 -->|No Match| AI["4-Step AI Engine Ladder (Built-in Chrome AI, Gemini 4 Helium, or Local)"]
 ```
 
 - **Tier 1 (Session Drag Lock)**: Manual tab drags and **Move to category** assignments lock the tab in `chrome.storage.session` so later organizes respect user placement.
@@ -103,7 +133,7 @@ Bookmark reorganization scores Bookmarks Bar leaves deterministically before opt
 ```mermaid
 flowchart LR
   Collect["Collect Non-Protected Bookmarks"] --> Score["Score Toolbar Root Leaves"]
-  Score --> Cluster["Optional gemini-4-helium or Local Clustering"]
+  Score --> Cluster["AI Engine Ladder (Built-in Chrome AI, Gemini 4 Helium, or Local)"]
   Cluster --> Preview["Dry-Run Preview with Kept on Toolbar Root"]
   Preview --> Review["Accept - Tweak - Reject Controls"]
   Review --> Backup["Write Rolling 2-Backup in TMTO Backups"]
@@ -138,12 +168,12 @@ The Mobile Group Bridge maps virtual Side Panel groups to native Chrome Tab Grou
 ## Directory Layout
 
 - `entrypoints/background.ts`: Service worker lifecycle, tab/window/bookmark listeners, alarm handlers, and `0 ms` auto-route dispatch.
-- `entrypoints/sidepanel/`: Side Panel HTML/CSS shell, virtual tree renderers, **Drop into** shelf, **Move to category** popover, **500 ms spring-loaded** drag handlers, **Chrome-aligned right-click context menus**, Bookmarks View, Reorganize sheet, and Settings/Activity UI.
-- `src/ai/`: Gemini REST adapter (`gemini-4-helium`), prompt sanitization, JSON schemas, local intent fallback planner, and provenance hint builder.
+- `entrypoints/sidepanel/`: Side Panel HTML/CSS shell, virtual tree renderers, **Drop into** shelf, **Move to category** popover, **500 ms spring-loaded** drag handlers, **Chrome-aligned right-click context menus**, Bookmarks View, Reorganize sheet, Settings/Activity UI, `settingsAiEngine.ts` (**AI Engine** controls), and `wave8BuiltInAiWiring.ts` (Side Panel `LanguageModel` execution and download progress wiring).
+- `src/ai/`: Gemini REST adapter (`gemini-4-helium`), `builtInAiClient.ts` (Side Panel `LanguageModel` session lifecycle, `measureContextUsage` / `contextWindow` checks, `AbortController`, and `session.destroy()` in `finally`), `builtInAiPlanner.ts` (`<= 25`-item batching, `36`-char title trim, `JUNK_SUBGROUP_LABELS` rejection), prompt sanitization, JSON schemas, local intent fallback planner, and provenance hint builder.
 - `src/bookmarks/`: Chrome Bookmarks tree normalization, unified 4-section store, toolbar slice helpers, and bookmark undo operations.
 - `src/config/`: Canonical constants, default 9-category taxonomy, storage keys, hierarchy bounds, and protected-tab defaults.
-- `src/grouping/`: Four-tier precedence resolver, **Multi-Topic Sites** token extractors, subgroup hierarchy policy, category split advisor, Mobile Group Bridge, bookmark reorganization planner/executor, toolbar root retention scoring, and message handlers.
-- `src/models/`: TypeScript interfaces for virtual trees, domain rules, scoped rules, dwell provenance, and bookmark reorganization proposals.
+- `src/grouping/`: Four-tier precedence resolver, **Multi-Topic Sites** token extractors, subgroup hierarchy policy, category split advisor, Mobile Group Bridge, bookmark reorganization planner/executor, toolbar root retention scoring, message handlers, and `wave8MessageHandler.ts` (`tmto:prepareAiBatch` and re-validated apply handlers `tmto:applyPrecomputedOrganize`, `tmto:applyPrecomputedSplit`, `tmto:finalizeBookmarkReorg`, `tmto:applyPrecomputedFolderAutoSort`).
+- `src/models/`: TypeScript interfaces for virtual trees, domain rules, scoped rules, dwell provenance, bookmark reorganization proposals, and `wave8Types.ts` (**AI Engine** mode and Side Panel prep/apply contracts).
 - `src/storage/`: Session/local/sync storage envelopes, sharded rule and device sync stores, dwell provenance tracker, window restart rehydration, activity log, and folder color store.
 - `src/ui/`: Shared favicon lookup, SVG icon helpers, active-run footer controller, and toast timer utilities.
 - `src/utils/`: URL parsing, registrable domain normalization, and query/secret redaction helpers.

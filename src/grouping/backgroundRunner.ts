@@ -41,6 +41,7 @@ import { handleWave5Message } from './wave5MessageHandler';
 import { handleWave6Message } from './wave6MessageHandler';
 import { handleWave7Message } from './wave7MessageHandler';
 import { handleWave7fMessage } from './wave7fMessageHandler';
+import { handleWave8Message } from './wave8MessageHandler';
 
 const STALE_RUN_MS = 150_000;
 const IDLE_RUN: ActiveRunState = { running: false, kind: null, startedAt: null };
@@ -460,6 +461,7 @@ export async function handleBackgroundMessage(raw: unknown): Promise<BackgroundR
     ?? (await handleWave6Message(raw))
     ?? (await handleWave7Message(raw))
     ?? (await handleWave7fMessage(raw))
+    ?? (await handleWave8Message(raw, { runWithActive: runWithActiveState }))
     ?? (await handleActiveRunMessage(raw, raw.type))
     ?? (await handleInstantTreeMessage(raw, raw.type))
     ?? (await handleCrossSourceMessage(raw, raw.type))

@@ -4,6 +4,24 @@ All notable changes to **Too Many Tabs Open (TMTO)** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-31
+
+Adds an active offline Chrome Built-in AI (`LanguageModel` — Gemini Nano) tier inside the Side Panel alongside a local-first 4-mode **AI Engine** setting, download progress controls, and zero new Manifest V3 permissions.
+
+### Added
+
+- **Offline Chrome Built-in AI (`LanguageModel` — Gemini Nano):** Added a Side Panel Chrome Built-in AI adapter and per-category `<= 25`-item chunked planner requiring zero API key, zero Google Account sign-in, and zero network access after the one-time browser model download.
+- **Local-first 4-mode AI Engine setting:** Added **Auto**, **Built-in Chrome AI (Offline)**, **Gemini API Key (Cloud)**, and **Off (Local Rules Only)** modes—preferring offline Built-in AI for up to `40` unresolved items in **Auto**, routing `> 40` items or failovers to a saved **Gemini 4 Helium** key, and falling back to `0 ms` local rules.
+- **CR2023 AI Engine Settings & download UI:** Added a flat CR2023 **AI Engine** Settings row showing 4 live availability states, a **Download Local AI** action, a non-blocking `Offline Chrome AI available — Download` toast, and a `0–100%` bottom status footer progress bar with **Cancel**.
+
+### Changed
+
+- **Conditional Gemini API key card:** Collapsed and hidden the Gemini key card when **AI Engine** is set to **Built-in Chrome AI (Offline)** (`builtin`) or **Off (Local Rules Only)** (`off`).
+
+### Security
+
+- **Zero new MV3 permissions:** Kept the manifest at the exact 7 permissions and 1 single-origin `host_permissions` entry (`https://generativelanguage.googleapis.com/*`) with offline Built-in AI enabled.
+
 ## [0.7.0] - 2026-12-30
 
 Local release-ready build introducing scoped provenance routing, the 9-category taxonomy, adaptive subgroup sizing, and flat Chrome-aligned controls. No separate `0.6.0` tag was cut, so provenance, **Multi-Topic Sites**, four-section Bookmarks, and folder color updates ship inside this release.

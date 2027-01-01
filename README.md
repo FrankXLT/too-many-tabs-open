@@ -25,7 +25,7 @@ View all 8 dark and light walkthrough screenshots—covering Bookmarks View, Gui
 
 ## Core Features
 
-TMTO combines deterministic local sorting, intent-aware provenance, bookmark maintenance, and optional AI clustering in one Side Panel.
+TMTO combines deterministic `0 ms` local rules, intent-aware provenance, bookmark maintenance, and local-first AI clustering—using offline Chrome Built-in AI (`LanguageModel`) with an optional **Gemini 4 Helium** cloud tier and `0 ms` local rules fallback—in one Side Panel.
 
 ### Virtual Two-Level Tab Tree
 
@@ -46,10 +46,12 @@ TMTO combines deterministic local sorting, intent-aware provenance, bookmark mai
 - **Direct bookmark management:** Reorder links with drag-and-drop, open **Chrome-aligned right-click context menus**, and set **Folder color** or **Protect from Reorganize**.
 - **Toolbar protection and dry-run cleanup:** Keep daily shortcuts pinned as **Kept on Toolbar Root**, review proposed moves in an **Accept · Tweak · Reject** preview, and rely on rolling 2-backup `TMTO Backups` retention.
 
-### Offline-First & Optional Gemini 4
+### Offline Built-in Chrome AI & Optional Gemini 4
 
 - **Zero-latency local sorting:** Local rules, scoped rules, and dwell provenance organize tabs in `0 ms` with zero background AI calls while browsing.
-- **Bring-your-own Gemini key:** Provide a local Gemini API key to run single-call **Gemini 4 Helium** (`gemini-4-helium`) intent clustering strictly when triggered.
+- **Offline Chrome Built-in AI (`LanguageModel`):** Run on-device Gemini Nano (`LanguageModel`) clustering inside the Side Panel with zero API key, zero Google Account sign-in, and zero network traffic after the one-time browser model download, with `0–100%` bottom status footer progress and **Cancel**.
+- **4-mode AI Engine setting:** Choose **Auto** (prefers offline Built-in AI up to `40` unresolved items, using a saved **Gemini 4 Helium** key for `> 40` items or failover), **Built-in Chrome AI (Offline)**, **Gemini API Key (Cloud)**, or **Off (Local Rules Only)**—falling back cleanly to `0 ms` local rules.
+- **Optional Gemini 4 Helium key:** Provide a local Gemini API key to run single-call **Gemini 4 Helium** (`gemini-4-helium`) cloud clustering strictly when triggered or needed for larger batches.
 
 ### Zero-OAuth Cross-Device Sync
 
@@ -58,11 +60,11 @@ TMTO combines deterministic local sorting, intent-aware provenance, bookmark mai
 
 ## Install & Quick Setup
 
-Load TMTO unpacked in under a minute from a prebuilt release archive or a local source build.
+Load TMTO unpacked in under a minute from a prebuilt release archive or a local source build. When your Chrome build supports `LanguageModel`, AI clustering runs offline with zero API key or Google Account sign-in—use the `Offline Chrome AI available — Download` toast or **Download Local AI** in Settings.
 
 ### Option 1: Prebuilt Release Zip
 
-1. Download `too-many-tabs-open-0.7.0-chrome.zip` from [GitHub Releases](https://github.com/FrankXLT/too-many-tabs-open/releases) and extract the folder to a permanent location.
+1. Download `too-many-tabs-open-0.8.0-chrome.zip` from [GitHub Releases](https://github.com/FrankXLT/too-many-tabs-open/releases) and extract the folder to a permanent location.
 2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted folder.
 3. Open the Chrome toolbar Extensions menu and pin **TMTO - Tab Manager**.
 4. Dock the Side Panel left or right in Chrome Settings and toggle TMTO anytime with `Alt+Shift+G`.
@@ -75,7 +77,7 @@ Load TMTO unpacked in under a minute from a prebuilt release archive or a local 
 
 ## Privacy & Permissions
 
-TMTO declares seven Manifest V3 permissions to manage tabs, bookmarks, and local extension state.
+TMTO declares seven Manifest V3 permissions—requiring zero new permissions for offline Chrome Built-in AI—to manage tabs, bookmarks, and local extension state.
 
 | Permission | Purpose |
 | --- | --- |
